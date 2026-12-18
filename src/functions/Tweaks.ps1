@@ -100,6 +100,7 @@ function Invoke-WSTweaks {
     #>
     param([string[]]$Keys, [switch]$Undo)
     $keys = @($Keys | Where-Object { $_ })
+    if ($keys | Where-Object { $_ -ne 'TweakRestorePoint' }) { $sync.RestartNeeded = $true }
     # O ponto de restauracao sempre vem primeiro
     if (-not $Undo -and $keys -contains 'TweakRestorePoint') {
         $keys = @('TweakRestorePoint') + @($keys | Where-Object { $_ -ne 'TweakRestorePoint' })

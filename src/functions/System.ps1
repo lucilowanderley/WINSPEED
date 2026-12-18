@@ -4,6 +4,7 @@
 
 function Install-WSFeatures {
     param([string[]]$Keys)
+    $sync.RestartNeeded = $true
     $keys = @($Keys | Where-Object { $_ })
     $i = 0
     foreach ($key in $keys) {
@@ -51,11 +52,13 @@ function Invoke-WSSystemRepair {
             Write-WSLog "$($step.Label): terminou com código $($p.ExitCode)" -Level WARN
         }
     }
+    $sync.RestartNeeded = $true
     Write-WSLog "Reparo do sistema finalizado. Se algo foi corrigido, reinicie o computador." -Level OK
 }
 
 function Reset-WSWindowsUpdate {
     param([switch]$Aggressive)
+    $sync.RestartNeeded = $true
     if ($Aggressive) { Invoke-WSSystemRepair }
     Set-WSStatus -Text "Parando serviços do Windows Update" -Percent 10
     foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue }
@@ -115,6 +118,7 @@ function Set-WSUpdates {
         Modo das atualizacoes: Default (padrao do Windows), Security (recomendado) ou Disable.
     #>
     param([ValidateSet('Default', 'Security', 'Disable')][string]$Mode)
+    $sync.RestartNeeded = $true
     $wu = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
     $au = "$wu\AU"
     $tasks = '\Microsoft\Windows\InstallService\*', '\Microsoft\Windows\UpdateOrchestrator\*', '\Microsoft\Windows\UpdateAssistant\*',
@@ -267,6 +271,7 @@ function Reset-WSNetwork {
     netsh winsock reset | Out-Null
     netsh int ip reset | Out-Null
     ipconfig /flushdns | Out-Null
+    $sync.RestartNeeded = $true
     Write-WSLog "Configurações de rede redefinidas. Reinicie o computador." -Level OK
 }
 

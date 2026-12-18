@@ -1,0 +1,429 @@
+# ============================================================================
+#  Paginas: Drivers e ISO personalizada
+# ============================================================================
+
+# --------------------------------------------------------------- Drivers ----
+function Update-WSDriverProblems {
+    $host_ = $sync.UI.DriverProblems
+    $host_.Children.Clear()
+    [void]$host_.Children.Add((New-WSText -Text "Verificando dispositivos..." -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Verificando dispositivos" -ScriptBlock { @(Get-WSProblemDevices) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $h = $sync.UI.DriverProblems
+        $h.Children.Clear()
+        if ($list.Count -eq 0) {
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhum problema encontrado" -Detail "Todos os dispositivos estão funcionando e com driver instalado."))
+            $sync.UI.DriverSummary.Text = "Todos os dispositivos estão funcionando"
+            return
+        }
+        $sync.UI.DriverSummary.Text = "$($list.Count) dispositivo(s) com problema"
+        foreach ($d in $list) {
+            $brush = if ($d.Code -eq 22) { 'SubTextBrush' } elseif ($d.Missing) { 'DangerBrush' } else { 'WarningBrush' }
+            $detail = $d.Message
+            if ($d.Missing) { $detail += ". Clique em Procurar atualizações: o Windows Update costuma ter o driver." }
+            $cls = if ($d.Class) { $d.Class } else { "Sem classe" }
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE7BA -IconBrush $brush -Title $d.Name -Detail $detail -Badge $cls))
+        }
+    } | Out-Null
+}
+
+function Update-WSInstalledDrivers {
+    $h = $sync.UI.DriverList
+    $h.Children.Clear()
+    [void]$h.Children.Add((New-WSText -Text "Lendo drivers instalados..." -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Lendo drivers instalados" -ScriptBlock { @(Get-WSInstalledDrivers) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $h = $sync.UI.DriverList
+        $h.Children.Clear()
+        $old = @($list | Where-Object { $_.Years -ge 4 }).Count
+        $sync.UI.DriverListInfo.Text = "$($list.Count) drivers de fabricantes instalados" + $(if ($old) { ", $old com mais de 4 anos" } else { "" }) + "."
+        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+        foreach ($d in $list) {
+            $badge = $null; $bb = 'SubTextBrush'
+            if ($d.Years -ge 4) { $badge = "Antigo"; $bb = 'WarningBrush' }
+            $detail = "$($d.Provider)  |  versão $($d.Version)" + $(if ($d.Date) { "  |  $($d.Date)" } else { "" })
+            $row = New-WSListRow -Icon 0xE772 -IconBrush AccentBrush -Title $d.Name -Detail $detail -Badge $badge -BadgeBrush $bb -Margin '0,0,10,8'
+            $row.ToolTip = "$($d.Class)  -  $($d.Inf)"
+            [void]$grid.Children.Add($row)
+        }
+        [void]$h.Children.Add($grid)
+    } | Out-Null
+}
+
+function Start-WSDriverSearch {
+    $h = $sync.UI.DriverUpdates
+    $h.Children.Clear()
+    [void]$h.Children.Add((New-WSListRow -Icon 0xE895 -Title "Procurando no Windows Update..." -Detail "Isso costuma levar de 1 a 3 minutos."))
+    $sync.UI.DriverInstallButton.Visibility = 'Collapsed'
+    Start-WSJob -Name "Procurando drivers no Windows Update" -ScriptBlock { @(Find-WSDriverUpdates) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $h = $sync.UI.DriverUpdates
+        $h.Children.Clear()
+        $sync.Controls['drivers'] = @{}
+        if ($list.Count -eq 0) {
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhuma atualização de driver disponível" -Detail "O Windows Update não tem drivers mais novos para este computador. Para placas de vídeo, use também a ferramenta do fabricante abaixo."))
+            return
+        }
+        foreach ($u in $list) {
+            $desc = @($u.Manufacturer, $u.Class, $u.Date, $(if ($u.SizeMB) { "$($u.SizeMB) MB" })) | Where-Object { $_ }
+            $row = New-WSCheckRow -Group drivers -Key $u.Id -Title $u.Title -Description ($desc -join '  |  ') -Margin '0,0,0,8'
+            $sync.Controls['drivers'][$u.Id].IsChecked = $true
+            [void]$h.Children.Add($row)
+        }
+        $sync.UI.DriverInstallButton.Visibility = 'Visible'
+    } | Out-Null
+}
+
+function Build-WSDriversPage {
+    param($Page)
+    $actions = New-WSWrap
+    [void]$actions.Children.Add((New-WSButton -Text "Procurar atualizações" -Icon 0xE895 -Kind Primary -OnClick { Start-WSDriverSearch }))
+    [void]$actions.Children.Add((New-WSButton -Text "Verificar de novo" -Icon 0xE72C -ToolTip "Procura alterações de hardware e atualiza as listas" -OnClick {
+                Start-WSJob -Background -Name "Verificando hardware" -ScriptBlock { Update-WSDeviceScan } -OnComplete {
+                    Update-WSDriverProblems
+                    Update-WSInstalledDrivers
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Fazer backup" -Icon 0xE78C -ToolTip "Salva uma cópia dos drivers para reinstalar depois de formatar" -OnClick {
+                $start = [Environment]::GetFolderPath('MyDocuments')
+                $folder = Select-WSFolder -Description "Escolha onde salvar o backup dos drivers (uma subpasta será criada)" -Start $start
+                if (-not $folder) { return }
+                $dest = Join-Path $folder ("Drivers_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+                Start-WSJob -Name "Fazendo backup dos drivers" -Arguments @{ Destination = $dest } -ScriptBlock { param($Destination) Backup-WSDrivers -Destination $Destination } -OnComplete {
+                    $r = @($args[0])[-1]
+                    if ($r -and $r.Count) {
+                        Show-WSMessage -Message "$($r.Count) drivers salvos em:`n$($r.Path)`n`nDepois de formatar, use Restaurar backup e escolha essa pasta." -Title "Backup dos drivers" | Out-Null
+                    }
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Restaurar backup" -Icon 0xE777 -OnClick {
+                $folder = Select-WSFolder -Description "Escolha a pasta do backup dos drivers" -Start ([Environment]::GetFolderPath('MyDocuments'))
+                if (-not $folder) { return }
+                if (-not (Confirm-WSAction -Message "Instalar todos os drivers encontrados em:`n$folder ?" -Title "Restaurar drivers")) { return }
+                Start-WSJob -Name "Restaurando drivers" -Arguments @{ Path = $folder } -ScriptBlock { param($Path) Restore-WSDrivers -Path $Path } -OnComplete {
+                    Update-WSDriverProblems
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Gerenciador de Dispositivos" -Icon 0xE7F8 -OnClick { Start-Process devmgmt.msc }))
+    [void]$Page.Toolbar.Children.Add($actions)
+    $sync.UI.DriverSummary = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '0,4,0,0'
+    [void]$Page.Toolbar.Children.Add($sync.UI.DriverSummary)
+
+    $body = $Page.Body
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Dispositivos com problema" -Subtitle "Itens que aparecem com alerta no Gerenciador de Dispositivos." -Icon 0xE7BA))
+    $sync.UI.DriverProblems = New-WSStack
+    [void]$body.Children.Add($sync.UI.DriverProblems)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Atualizações de drivers" -Subtitle "Drivers mais novos publicados pelos fabricantes no Windows Update (os mesmos de Configurações > Windows Update > Atualizações opcionais)." -Icon 0xE895))
+    $sync.UI.DriverUpdates = New-WSStack
+    [void]$sync.UI.DriverUpdates.Children.Add((New-WSListRow -Icon 0xE895 -IconBrush SubTextBrush -Title "Ainda não verificado" -Detail "Clique em Procurar atualizações para ver se há drivers novos."))
+    [void]$body.Children.Add($sync.UI.DriverUpdates)
+    $sync.UI.DriverInstallButton = New-WSButton -Text "Instalar drivers selecionados" -Icon 0xE896 -Kind Primary -Margin '0,4,0,8' -OnClick {
+        $ids = @($sync.Controls['drivers'].Keys | Where-Object { $sync.Controls['drivers'][$_].IsChecked })
+        if ($ids.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um driver." | Out-Null; return }
+        Start-WSJob -Name "Instalando drivers" -Arguments @{ Ids = [string[]]$ids } -ScriptBlock { param($Ids) Install-WSDriverUpdates -Ids $Ids } -OnComplete {
+            $r = @($args[0])[-1]
+            if ($r) {
+                $msg = "$($r.Installed) de $($r.Total) driver(s) instalados."
+                if ($r.Reboot) { $msg += "`n`nReinicie o computador para concluir (botão Reiniciar, no canto inferior direito)." }
+                Show-WSMessage -Message $msg -Title "Drivers" | Out-Null
+            }
+            Start-WSDriverSearch
+            Update-WSDriverProblems
+        } | Out-Null
+    }
+    $sync.UI.DriverInstallButton.HorizontalAlignment = 'Left'
+    $sync.UI.DriverInstallButton.Visibility = 'Collapsed'
+    [void]$body.Children.Add($sync.UI.DriverInstallButton)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas dos fabricantes" -Subtitle "Para placa de vídeo, o driver do fabricante costuma ser mais novo que o do Windows Update." -Icon 0xE7F4))
+    $wrap = New-WSWrap
+    foreach ($t in @(
+            @{ T = "NVIDIA App"; D = "Drivers GeForce e RTX (site oficial)"; U = 'https://www.nvidia.com/pt-br/software/nvidia-app/' },
+            @{ T = "AMD Software: Adrenalin"; D = "Drivers Radeon e Ryzen (site oficial)"; U = 'https://www.amd.com/pt/support/download/drivers.html' },
+            @{ T = "Intel Driver & Support Assistant"; D = "Mantém drivers Intel (vídeo, Wi-Fi, chipset) em dia"; K = 'inteldsa' },
+            @{ T = "Snappy Driver Installer"; D = "Pacote de drivers offline, útil sem internet"; K = 'sdio' },
+            @{ T = "Display Driver Uninstaller"; D = "Remove completamente o driver de vídeo antes de reinstalar"; K = 'ddu' })) {
+        [void]$wrap.Children.Add((New-WSActionTile -Title $t.T -Description $t.D -Icon 0xE7F4 -Tag $t -Width 300 -OnClick {
+                    $t = $this.Tag
+                    if ($t.U) { Start-Process $t.U; return }
+                    if ($t.K) {
+                        Start-WSJob -Name "Instalando $($t.T)" -Arguments @{ Key = $t.K } -ScriptBlock { param($Key) Invoke-WSApps -Keys @($Key) -Action install } | Out-Null
+                        return
+                    }
+                    Start-WSJob -Name "Instalando $($t.T)" -Arguments @{ Id = $t.A } -ScriptBlock { param($Id) Invoke-WSWingetPackage -Id $Id -Action install } | Out-Null
+                }))
+    }
+    [void]$body.Children.Add($wrap)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Drivers instalados" -Subtitle "Drivers de fabricantes neste computador. Os marcados como antigos podem ter versão nova no site do fabricante." -Icon 0xE772))
+    $sync.UI.DriverListInfo = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Margin '0,0,0,8'
+    [void]$body.Children.Add($sync.UI.DriverListInfo)
+    $sync.UI.DriverList = New-WSStack
+    [void]$body.Children.Add($sync.UI.DriverList)
+
+    Update-WSDriverProblems
+    Update-WSInstalledDrivers
+}
+
+# ----------------------------------------------------- ISO personalizada ----
+function New-WSStepCard {
+    param([int]$Number, [string]$Title, [string]$Subtitle)
+    $card = New-WSCard -Padding '22,18' -Margin '0,0,0,14'
+    $s = New-WSStack
+    $head = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$head.ColumnDefinitions.Add($c0); [void]$head.ColumnDefinitions.Add($c1)
+    $circle = New-Object System.Windows.Controls.Border
+    $circle.Width = 30; $circle.Height = 30; $circle.CornerRadius = 15; $circle.VerticalAlignment = 'Top'
+    $circle.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $num = New-WSText -Text ([string]$Number) -Weight Bold -Brush AccentBrush
+    $num.HorizontalAlignment = 'Center'
+    $circle.Child = $num
+    [void]$head.Children.Add($circle)
+    $t = New-WSStack -Margin '14,2,0,0'
+    [void]$t.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold -Wrap))
+    if ($Subtitle) { [void]$t.Children.Add((New-WSText -Text $Subtitle -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0')) }
+    [System.Windows.Controls.Grid]::SetColumn($t, 1)
+    [void]$head.Children.Add($t)
+    [void]$s.Children.Add($head)
+    $content = New-WSStack -Margin '44,14,0,0'
+    [void]$s.Children.Add($content)
+    $card.Child = $s
+    return [pscustomobject]@{ Card = $card; Content = $content }
+}
+
+function Get-WSIsoOptions {
+    $c = $sync.Controls['iso']
+    $opt = @{}
+    foreach ($k in $c.Keys) { $opt[$k] = [bool]$c[$k].IsChecked }
+    $opt.UserName = $sync.UI.IsoUser.Text.Trim()
+    $opt.Password = $sync.UI.IsoPassword.Password
+    $skip = 'AppxMicrosoft_WindowsCalculator', 'AppxMicrosoft_WindowsAlarms', 'AppxMicrosoft_MicrosoftStickyNotes'
+    $opt.AppxList = @($sync.configs.appx.recommended | Where-Object { $_ -notin $skip } | ForEach-Object { $sync.configs.appx.items.$_.packageId } | Where-Object { $_ })
+    $info = $sync.IsoInfo
+    $ed = $info.Editions[$sync.UI.IsoEdition.SelectedIndex]
+    $opt.IsoPath = $info.IsoPath
+    $opt.Drive = $info.Drive
+    $opt.Wim = $info.Wim
+    $opt.Index = $ed.Index
+    $opt.Arch = $ed.Arch
+    $opt.WorkDir = $sync.UI.IsoWorkDir.Text.Trim()
+    return $opt
+}
+
+function Test-WSIsoReady {
+    if (-not $sync.IsoInfo) { Show-WSMessage -Message "Escolha primeiro o arquivo ISO do Windows (etapa 1)." -Title "ISO personalizada" -Icon Warning | Out-Null; return $false }
+    if ($sync.Controls['iso']['LocalAccount'].IsChecked) {
+        $u = $sync.UI.IsoUser.Text.Trim()
+        if ($u -and ($u -match '["/\\\[\]:;|=,+*?<>@%]' -or $u.Length -gt 20)) {
+            Show-WSMessage -Message "O nome de usuário não pode ter mais de 20 caracteres nem usar estes símbolos: `" / \ [ ] : ; | = , + * ? < > @ %" -Title "Nome de usuário" -Icon Warning | Out-Null
+            return $false
+        }
+    }
+    if (-not $sync.UI.IsoWorkDir.Text.Trim()) { Show-WSMessage -Message "Informe a pasta de trabalho." -Icon Warning | Out-Null; return $false }
+    return $true
+}
+
+function Update-WSIsoUsbList {
+    $sync.UI.IsoUsb.Items.Clear()
+    [void]$sync.UI.IsoUsb.Items.Add("Procurando pendrives...")
+    $sync.UI.IsoUsb.SelectedIndex = 0
+    Start-WSJob -Background -Name "Procurando pendrives" -ScriptBlock { @(Get-WSIsoUsbDisks) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $sync.IsoUsbDisks = $list
+        $sync.UI.IsoUsb.Items.Clear()
+        if ($list.Count -eq 0) { [void]$sync.UI.IsoUsb.Items.Add("Nenhum pendrive de 8 GB ou mais encontrado") }
+        foreach ($d in $list) { [void]$sync.UI.IsoUsb.Items.Add(("Disco {0}: {1} ({2} GB)" -f $d.Number, $d.Name, $d.SizeGB)) }
+        $sync.UI.IsoUsb.SelectedIndex = 0
+    } | Out-Null
+}
+
+function Start-WSIsoBuild {
+    param([ValidateSet('Iso', 'Usb')][string]$Target)
+    if (-not (Test-WSIsoReady)) { return }
+    $opt = Get-WSIsoOptions
+    $args_ = @{ Options = $opt; Output = $null; Disk = -1; Reuse = $null }
+    if ($Target -eq 'Iso') {
+        $name = "Windows_WINSPEED_{0}.iso" -f (Get-Date -Format 'yyyy-MM-dd')
+        $out = Select-WSSaveFile -Filter "Imagem ISO (*.iso)|*.iso" -Title "Salvar a ISO personalizada" -FileName $name -Folder ([Environment]::GetFolderPath('Desktop'))
+        if (-not $out) { return }
+        $args_.Output = $out
+    } else {
+        $idx = $sync.UI.IsoUsb.SelectedIndex
+        if (-not $sync.IsoUsbDisks -or $idx -lt 0 -or $idx -ge @($sync.IsoUsbDisks).Count) {
+            Show-WSMessage -Message "Conecte um pendrive de pelo menos 8 GB e clique em Atualizar." -Title "Pendrive" -Icon Warning | Out-Null; return
+        }
+        $disk = @($sync.IsoUsbDisks)[$idx]
+        $msg = "TODOS os arquivos do pendrive serão APAGADOS:`n`nDisco $($disk.Number): $($disk.Name) ($($disk.SizeGB) GB)`n`nTem certeza?"
+        if ((Show-WSMessage -Message $msg -Title "Apagar o pendrive" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
+        $args_.Disk = [int]$disk.Number
+    }
+    if ($sync.IsoBuilt -and (Test-Path (Join-Path $sync.IsoBuilt 'sources\install.wim'))) {
+        $answer = Show-WSMessage -Message "Os arquivos da instalação já foram preparados antes. Usar os mesmos arquivos (mais rápido)?`n`nEscolha Não se você mudou as opções." -Title "ISO personalizada" -Buttons YesNo -Icon Question
+        if ($answer -eq 'Yes') { $args_.Reuse = $sync.IsoBuilt }
+    }
+    Start-WSJob -Name "Criando a instalação personalizada do Windows" -Arguments $args_ -ScriptBlock {
+        param($Options, $Output, $Disk, $Reuse)
+        $folder = $Reuse
+        if (-not $folder) {
+            $r = New-WSCustomIso -Options $Options
+            $folder = $r.Folder
+            $sync.IsoBuilt = $folder
+            $sync.IsoInfo = $null
+        }
+        if ($Output) { $result = Export-WSIsoFile -Folder $folder -Output $Output; return "ISO criada com sucesso:`n$result" }
+        if ($Disk -ge 0) { $usb = Write-WSIsoUsb -Folder $folder -DiskNumber $Disk; return "Pendrive pronto ($usb).`n`nPara instalar, ligue o computador pelo pendrive (menu de boot: F8, F11, F12 ou Esc, depende do fabricante)." }
+    } -OnComplete {
+        $msg = @($args[0] | Where-Object { $_ -is [string] })[-1]
+        if (-not $sync.IsoInfo) {
+            $sync.UI.IsoPath.Text = "A ISO original foi desmontada. Escolha de novo para criar outra versão."
+            $sync.UI.IsoEdition.Items.Clear()
+        }
+        if ($msg) { Show-WSMessage -Message $msg -Title "ISO personalizada" | Out-Null }
+    } | Out-Null
+}
+
+function Build-WSIsoPage {
+    param($Page)
+    $body = $Page.Body
+    [void]$body.Children.Add((New-WSText -Text "Monte um instalador do Windows 10/11 sem bloatware, sem exigência de TPM e com conta local. Nada muda neste computador: o resultado é um arquivo ISO ou um pendrive para instalar onde quiser. A escolha do disco durante a instalação continua manual, por segurança." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,14'))
+
+    # 1. ISO
+    $s1 = New-WSStepCard -Number 1 -Title "Escolha a ISO oficial do Windows" -Subtitle "Baixe no site da Microsoft (gratuito) e selecione o arquivo aqui."
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Escolher arquivo ISO" -Icon 0xE8E5 -Kind Primary -OnClick {
+                $file = Select-WSOpenFile -Filter "Imagem ISO (*.iso)|*.iso" -Title "Escolha a ISO do Windows"
+                if (-not $file) { return }
+                $old = $sync.IsoInfo
+                $sync.IsoInfo = $null
+                $sync.UI.IsoPath.Text = "Abrindo $file ..."
+                $sync.UI.IsoEdition.Items.Clear()
+                Start-WSJob -Name "Lendo a ISO" -Arguments @{ Path = $file; Old = $(if ($old) { $old.IsoPath }) } -ScriptBlock {
+                    param($Path, $Old)
+                    if ($Old -and $Old -ne $Path) { Dismount-WSIso -IsoPath $Old }
+                    Get-WSIsoInfo -IsoPath $Path
+                } -OnComplete {
+                    $info = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Editions'] })[-1]
+                    if (-not $info) { $sync.UI.IsoPath.Text = "Não foi possível ler a ISO. Veja o registro para detalhes."; return }
+                    $sync.IsoInfo = $info
+                    $sync.UI.IsoPath.Text = "$($info.IsoPath)  (montada em $($info.Drive))"
+                    $sync.UI.IsoEdition.Items.Clear()
+                    $sel = 0; $i = 0
+                    foreach ($e in $info.Editions) {
+                        [void]$sync.UI.IsoEdition.Items.Add(("{0}  ({1}, {2}, {3} GB)" -f $e.Name, $e.Arch, $e.Language, $e.SizeGB))
+                        if ($e.EditionId -eq 'Professional') { $sel = $i }
+                        $i++
+                    }
+                    $sync.UI.IsoEdition.SelectedIndex = $sel
+                    $sync.UI.IsoEditionRow.Visibility = 'Visible'
+                    if (-not $info.Win11) { Write-WSLog "A ISO não parece ser do Windows 11. As opções de requisitos só se aplicam ao Windows 11." -Level WARN }
+                } | Out-Null
+            }))
+    $dl = New-WSButton -Text "Baixar a ISO no site da Microsoft" -Icon 0xE896 -OnClick { Start-Process 'https://www.microsoft.com/pt-br/software-download/windows11' }
+    [void]$row.Children.Add($dl)
+    [void]$s1.Content.Children.Add($row)
+    $sync.UI.IsoPath = New-WSText -Text "Nenhuma ISO escolhida." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'
+    [void]$s1.Content.Children.Add($sync.UI.IsoPath)
+    $edRow = New-WSStack -Margin '0,10,0,0'
+    [void]$edRow.Children.Add((New-WSText -Text "Edição que será instalada" -Weight SemiBold -Margin '0,0,0,6'))
+    $sync.UI.IsoEdition = New-Object System.Windows.Controls.ComboBox
+    $sync.UI.IsoEdition.MaxWidth = 520
+    $sync.UI.IsoEdition.HorizontalAlignment = 'Left'
+    $sync.UI.IsoEdition.MinWidth = 360
+    [void]$edRow.Children.Add($sync.UI.IsoEdition)
+    [void]$edRow.Children.Add((New-WSText -Text "Só essa edição fica no instalador, o que deixa o arquivo bem menor. Com licença digital (já ativada antes), a mesma edição ativa sozinha." -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,6,0,0'))
+    $edRow.Visibility = 'Collapsed'
+    $sync.UI.IsoEditionRow = $edRow
+    [void]$s1.Content.Children.Add($edRow)
+    [void]$body.Children.Add($s1.Card)
+
+    # 2. Opcoes
+    $s2 = New-WSStepCard -Number 2 -Title "Personalize o Windows" -Subtitle "Tudo é aplicado na própria imagem, antes da instalação."
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
+    $sync.Controls['iso'] = @{}
+    foreach ($o in @(
+            @{ K = 'Bypass'; T = "Instalar em qualquer PC"; D = "Sem exigir TPM 2.0, Secure Boot, processador da lista e 4 GB de RAM (Windows 11)."; On = $true; B = "Popular" },
+            @{ K = 'LocalAccount'; T = "Conta local, sem conta Microsoft"; D = "Cria o usuário abaixo e pula as telas de login online."; On = $true },
+            @{ K = 'RemoveBloat'; T = "Remover bloatware"; D = "Clipchamp, Notícias, Clima, Solitaire, Copilot, Dev Home, Power Automate e outros."; On = $true },
+            @{ K = 'Privacy'; T = "Privacidade e sem anúncios"; D = "Telemetria mínima, sem Copilot, sem sugestões no Iniciar e sem apps instalados sozinhos."; On = $true },
+            @{ K = 'Brazil'; T = "Padrão brasileiro"; D = "Teclado ABNT2, horário de Brasília e formatos de data e moeda do Brasil."; On = $true },
+            @{ K = 'NoBitLocker'; T = "Sem criptografia automática do disco"; D = "Evita perder arquivos se a chave de recuperação do BitLocker for esquecida."; On = $true },
+            @{ K = 'ShowExtensions'; T = "Mostrar extensões de arquivo"; D = "Exibe .exe, .pdf, .docx e evita cair em arquivos falsos."; On = $true },
+            @{ K = 'RemoveOneDrive'; T = "Sem OneDrive"; D = "O OneDrive não é instalado para os usuários."; On = $false },
+            @{ K = 'TaskbarLeft'; T = "Menu Iniciar à esquerda"; D = "Barra de tarefas alinhada como no Windows 10."; On = $false },
+            @{ K = 'ClassicMenu'; T = "Menu de contexto clássico"; D = "Botão direito completo, sem o `"Mostrar mais opções`"."; On = $false },
+            @{ K = 'Drivers'; T = "Incluir os drivers deste PC"; D = "Ideal para reinstalar neste mesmo computador: Wi-Fi, rede e SSD funcionam na hora."; On = $false })) {
+        $row = New-WSCheckRow -Group iso -Key $o.K -Title $o.T -Description $o.D -Badge $o.B -BadgeBrush SuccessBrush
+        $sync.Controls['iso'][$o.K].IsChecked = $o.On
+        [void]$grid.Children.Add($row)
+    }
+    [void]$s2.Content.Children.Add($grid)
+
+    $acc = New-WSWrap -Margin '0,6,0,0'
+    $u = New-WSStack -Margin '0,0,16,8'
+    [void]$u.Children.Add((New-WSText -Text "Nome do usuário" -Weight SemiBold -Margin '0,0,0,6'))
+    $sync.UI.IsoUser = New-Object System.Windows.Controls.TextBox
+    $sync.UI.IsoUser.Width = 240
+    $sync.UI.IsoUser.Text = 'Usuario'
+    $sync.UI.IsoUser.MaxLength = 20
+    [void]$u.Children.Add($sync.UI.IsoUser)
+    [void]$acc.Children.Add($u)
+    $pw = New-WSStack -Margin '0,0,16,8'
+    [void]$pw.Children.Add((New-WSText -Text "Senha (opcional)" -Weight SemiBold -Margin '0,0,0,6'))
+    $sync.UI.IsoPassword = New-Object System.Windows.Controls.PasswordBox
+    $sync.UI.IsoPassword.Width = 240
+    [void]$pw.Children.Add($sync.UI.IsoPassword)
+    [void]$acc.Children.Add($pw)
+    [void]$s2.Content.Children.Add($acc)
+    [void]$s2.Content.Children.Add((New-WSText -Text "A senha fica gravada no arquivo de instalação: use uma senha provisória e troque depois. Deixe em branco para entrar sem senha." -Size 11.5 -Brush SubTextBrush -Wrap))
+    $sync.Controls['iso']['LocalAccount'].Add_Click({ $sync.UI.IsoUser.IsEnabled = $sync.UI.IsoPassword.IsEnabled = [bool]$this.IsChecked })
+    [void]$body.Children.Add($s2.Card)
+
+    # 3. Gerar
+    $s3 = New-WSStepCard -Number 3 -Title "Crie o instalador" -Subtitle "Leva de 15 a 40 minutos e precisa de cerca de 20 GB livres na pasta de trabalho."
+    $wd = New-WSWrap
+    [void]$wd.Children.Add((New-WSText -Text "Pasta de trabalho" -Weight SemiBold -Margin '0,0,12,8'))
+    $sync.UI.IsoWorkDir = New-Object System.Windows.Controls.TextBox
+    $sync.UI.IsoWorkDir.Width = 300
+    $sync.UI.IsoWorkDir.Margin = '0,0,8,8'
+    $sync.UI.IsoWorkDir.Text = Join-Path $env:SystemDrive 'WINSPEED_ISO'
+    [void]$wd.Children.Add($sync.UI.IsoWorkDir)
+    [void]$wd.Children.Add((New-WSButton -Text "Alterar" -Icon 0xE8DA -OnClick {
+                $f = Select-WSFolder -Description "Escolha a pasta de trabalho (precisa de uns 20 GB livres)"
+                if ($f) { $sync.UI.IsoWorkDir.Text = Join-Path $f 'WINSPEED_ISO' }
+            }))
+    [void]$s3.Content.Children.Add($wd)
+
+    $out = New-WSUniformGrid -Columns 2 -MinItemWidth 330
+    $isoCard = New-WSCard -Padding '16' -Margin '0,6,10,0'
+    $ic = New-WSStack
+    [void]$ic.Children.Add((New-WSText -Text "Arquivo ISO" -Size 14 -Weight SemiBold))
+    [void]$ic.Children.Add((New-WSText -Text "Para usar no Ventoy, Rufus, máquina virtual ou guardar para depois." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,12'))
+    $b = New-WSButton -Text "Criar arquivo ISO" -Icon 0xEDA2 -Kind Primary -Margin '0' -OnClick { Start-WSIsoBuild -Target Iso }
+    $b.HorizontalAlignment = 'Left'
+    [void]$ic.Children.Add($b)
+    $isoCard.Child = $ic
+    [void]$out.Children.Add($isoCard)
+    $usbCard = New-WSCard -Padding '16' -Margin '0,6,10,0'
+    $uc = New-WSStack
+    [void]$uc.Children.Add((New-WSText -Text "Pendrive de instalação" -Size 14 -Weight SemiBold))
+    [void]$uc.Children.Add((New-WSText -Text "Mínimo de 8 GB. Todo o conteúdo do pendrive será apagado." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,10'))
+    $usbRow = New-WSWrap
+    $sync.UI.IsoUsb = New-Object System.Windows.Controls.ComboBox
+    $sync.UI.IsoUsb.Width = 250
+    $sync.UI.IsoUsb.Margin = '0,0,8,8'
+    [void]$usbRow.Children.Add($sync.UI.IsoUsb)
+    [void]$usbRow.Children.Add((New-WSButton -Text "Atualizar" -Icon 0xE72C -OnClick { Update-WSIsoUsbList }))
+    [void]$uc.Children.Add($usbRow)
+    $b2 = New-WSButton -Text "Gravar no pendrive" -Icon 0xE88E -Kind Primary -Margin '0' -OnClick { Start-WSIsoBuild -Target Usb }
+    $b2.HorizontalAlignment = 'Left'
+    [void]$uc.Children.Add($b2)
+    $usbCard.Child = $uc
+    [void]$out.Children.Add($usbCard)
+    [void]$s3.Content.Children.Add($out)
+    [void]$body.Children.Add($s3.Card)
+
+    Update-WSIsoUsbList
+}

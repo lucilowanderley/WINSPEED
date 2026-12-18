@@ -28,7 +28,7 @@ Se o PowerShell não estiver como administrador, o WINSPEED pede a permissão e 
 | Tela | Funções |
 |---|---|
 | **Início** | Resumo do PC (Windows, CPU, GPU, RAM, disco, tempo ligado) e **otimização rápida com um clique** |
-| **Instalar apps** | 268 programas em 10 categorias, com pesquisa, filtros, detecção dos já instalados, instalar, desinstalar e atualizar tudo (WinGet ou Chocolatey) |
+| **Instalar apps** | 269 programas em 10 categorias, com pesquisa, filtros, detecção dos já instalados, instalar, desinstalar e atualizar tudo (WinGet ou Chocolatey) |
 | **Ajustes** | 56 ajustes em 4 grupos (essenciais, privacidade, desempenho e jogos, avançados), perfis prontos (Recomendado, Mínimo, Jogos, Privacidade, Avançado) e opção de desfazer |
 | **Personalizar** | 29 preferências aplicadas na hora: tema escuro, extensões de arquivos, barra de tarefas, segundos no relógio, aceleração do mouse, Bing no Iniciar, MPO e mais |
 | **Remover bloatware** | 34 apps nativos (Copilot, Xbox, Notícias, Clima, Teams...) com status de instalado e opção de reinstalar |
@@ -36,7 +36,9 @@ Se o PowerShell não estiver como administrador, o WINSPEED pede a permissão e 
 | **Inicialização** | Liga e desliga os programas que abrem com o Windows (mesmo método do Gerenciador de Tarefas) |
 | **Recursos e reparos** | SFC/DISM/chkdsk, reparo do Windows Update, redefinição de rede, WinGet, OpenSSH, Autologon, O&O ShutUp10++, relatório da bateria, recursos opcionais (.NET, WSL, Hyper-V, Sandbox...) e painéis clássicos |
 | **Atualizações** | Windows Update no modo padrão, recomendado (segurança em dia, recursos adiados) ou desativado |
+| **Drivers** | Dispositivos com problema (driver ausente, erro 43...), atualizações de drivers pelo Windows Update com instalação seletiva, lista de drivers instalados com alerta de versões antigas, backup e restauração dos drivers (para depois de formatar) e atalhos para NVIDIA, AMD, Intel, Snappy Driver e DDU |
 | **Rede e energia** | Troca de DNS com DoH (Cloudflare, Google, Quad9, AdGuard...), teste de velocidade dos DNS, ferramentas de rede e planos de energia (inclui Desempenho Máximo) |
+| **ISO personalizada** | Cria um instalador do Windows 10/11 a partir da ISO oficial: só a edição escolhida, sem exigência de TPM/Secure Boot/CPU, conta local, sem bloatware, sem telemetria e anúncios, padrão brasileiro (ABNT2, horário de Brasília), sem BitLocker automático, sem OneDrive, drivers deste PC incluídos. Gera arquivo **ISO** ou grava direto no **pendrive** |
 | **Configurações** | Tema, gerenciador de pacotes, exportar/importar seleções e execução automática |
 
 ### Novidades em relação ao WinUtil
@@ -45,6 +47,8 @@ Se o PowerShell não estiver como administrador, o WINSPEED pede a permissão e 
 - Tela inicial com informações do computador e otimização rápida
 - **Limpeza de disco** com cálculo do espaço antes de apagar
 - **Gerenciador de inicialização**
+- **Central de drivers**: problemas, atualizações, backup e restauração
+- **Botão Reiniciar** sempre à mão (reiniciar, abrir a BIOS/UEFI, opções avançadas de inicialização ou desligar), com aviso quando há reinício pendente
 - 16 ajustes extras de **privacidade** e **jogos** (Game DVR, otimizações de tela cheia, prioridade de GPU/CPU para jogos, HAGS, ID de publicidade, anúncios da tela de bloqueio, Recall, Copilot...)
 - Teste de velocidade dos servidores DNS, com escolha automática do mais rápido
 - Apps populares no Brasil: Firefox em português, Spotify, Deezer, Opera GX, CapCut, Canva, League of Legends (BR), Valorant (BR), Java (exigido por bancos e governo) e outros

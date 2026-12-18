@@ -26,6 +26,7 @@ $window.Add_ContentRendered({
     })
 
 Show-WSPage -Name 'Home'
+Start-WSPendingRebootCheck
 $sync.Timer.Start()
 [void]$window.ShowDialog()
 

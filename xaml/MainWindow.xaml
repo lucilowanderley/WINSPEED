@@ -374,6 +374,28 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style TargetType="PasswordBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource InputBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <!-- ===== ComboBox ===== -->
         <Style x:Key="ComboToggle" TargetType="ToggleButton">
@@ -543,7 +565,10 @@
                             <TextBlock Text="SISTEMA" Style="{StaticResource NavHeader}"/>
                             <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavUpdates" Content="Atualizações" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavDrivers" Content="Drivers" Tag="&#xE772;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavNetwork" Content="Rede e energia" Tag="&#xE968;" Style="{StaticResource NavButton}"/>
+                            <TextBlock Text="FERRAMENTAS" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavIso" Content="ISO personalizada" Tag="&#xEDA2;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavSettings" Content="Configurações" Tag="&#xE713;" Style="{StaticResource NavButton}"/>
                         </StackPanel>
                     </ScrollViewer>
@@ -611,17 +636,49 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
-                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
+                        <Button x:Name="BtnRestart" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
+                                Margin="0,0,8,0" ToolTip="Reiniciar, abrir a BIOS/UEFI ou desligar o computador">
+                            <StackPanel Orientation="Horizontal">
+                                <Grid>
+                                    <TextBlock Text="&#xE7E8;" Style="{StaticResource Icon}" FontSize="13"/>
+                                    <Ellipse x:Name="RestartDot" Width="7" Height="7" Fill="{DynamicResource WarningBrush}" HorizontalAlignment="Right"
+                                             VerticalAlignment="Top" Margin="0,-3,-4,0" Visibility="Collapsed"/>
+                                </Grid>
+                                <TextBlock x:Name="RestartButtonText" Text="Reiniciar" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnToggleLog" Grid.Column="4" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
                                 <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>
                             </StackPanel>
                         </Button>
                     </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ================= Reiniciar / desligar ================= -->
+            <Grid x:Name="RestartOverlay" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#99000000">
+                <Border Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="14"
+                        Padding="24,20,24,14" HorizontalAlignment="Center" VerticalAlignment="Center" Width="460">
+                    <StackPanel>
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE7E8;" Style="{StaticResource Icon}" FontSize="18" Foreground="{DynamicResource AccentBrush}"/>
+                                <TextBlock Text="Reiniciar ou desligar" FontSize="18" FontWeight="SemiBold" Margin="12,0,0,0"/>
+                            </StackPanel>
+                            <Button x:Name="BtnRestartClose" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" ToolTip="Fechar (Esc)">
+                                <TextBlock Text="&#xE8BB;" Style="{StaticResource Icon}" FontSize="10"/>
+                            </Button>
+                        </Grid>
+                        <TextBlock x:Name="RestartInfo" Style="{StaticResource SubText}" TextWrapping="Wrap" FontSize="12.5" Margin="0,10,0,16"/>
+                        <StackPanel x:Name="RestartOptions"/>
+                    </StackPanel>
                 </Border>
             </Grid>
         </Grid>

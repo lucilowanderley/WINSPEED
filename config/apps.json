@@ -1853,6 +1853,15 @@
     "link": "https://slack.com/",
     "foss": false
   },
+  "inteldsa": {
+    "name": "Intel Driver & Support Assistant",
+    "category": "Utilitários",
+    "description": "Encontra e instala drivers Intel atualizados (vídeo, Wi-Fi, Bluetooth, chipset).",
+    "winget": "Intel.IntelDriverAndSupportAssistant",
+    "choco": "intel-dsa",
+    "link": "https://www.intel.com.br/content/www/br/pt/support/detect.html",
+    "foss": false
+  },
   "sdio": {
     "name": "Snappy Driver Installer Origin",
     "category": "Utilitários",

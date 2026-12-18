@@ -669,6 +669,9 @@ function Update-WSJobs {
         if ($job.OnComplete) {
             try { & $job.OnComplete $result } catch { Write-WSLog "Erro ao atualizar a interface: $($_.Exception.Message)" -Level ERROR }
         }
+        if (-not $job.Background -and -not $sync.RestartNeeded -and (Get-Command Start-WSPendingRebootCheck -ErrorAction SilentlyContinue)) {
+            Start-WSPendingRebootCheck
+        }
     }
 }
 
@@ -787,6 +790,743 @@ function Test-WSLaptop {
 
 #endregion
 
+#region Drivers.ps1
+# ============================================================================
+#  Drivers: dispositivos com problema, atualizacoes, backup e restauracao
+# ============================================================================
+
+function Get-WSProblemDevices {
+    <#
+    .SYNOPSIS
+        Lista os dispositivos com erro no Gerenciador de Dispositivos.
+    #>
+    $messages = @{
+        1  = "N$([char]0x00E3)o est$([char]0x00E1) configurado corretamente"
+        3  = "Driver corrompido ou sem mem$([char]0x00F3)ria suficiente"
+        10 = "O dispositivo n$([char]0x00E3)o pode ser iniciado"
+        12 = "N$([char]0x00E3)o h$([char]0x00E1) recursos livres suficientes"
+        14 = "Precisa reiniciar o computador"
+        18 = "Os drivers precisam ser reinstalados"
+        19 = "Configura$([char]0x00E7)$([char]0x00E3)o no registro corrompida"
+        21 = "O Windows est$([char]0x00E1) removendo o dispositivo"
+        22 = "Dispositivo desativado"
+        24 = "Dispositivo ausente ou com driver incompleto"
+        28 = "Driver n$([char]0x00E3)o instalado"
+        29 = "Desativado pelo firmware (BIOS)"
+        31 = "N$([char]0x00E3)o est$([char]0x00E1) funcionando corretamente"
+        32 = "O servi$([char]0x00E7)o do driver est$([char]0x00E1) desativado"
+        37 = "O driver n$([char]0x00E3)o p$([char]0x00F4)de ser iniciado"
+        39 = "Driver corrompido ou ausente"
+        43 = "O dispositivo relatou um problema (erro 43)"
+        48 = "Driver bloqueado por incompatibilidade"
+        52 = "A assinatura digital do driver n$([char]0x00E3)o foi verificada"
+    }
+    $devices = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop |
+        Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 0, 45 }
+    foreach ($d in $devices) {
+        $code = [int]$d.ConfigManagerErrorCode
+        $msg = if ($messages.ContainsKey($code)) { $messages[$code] } else { "Problema no dispositivo" }
+        [pscustomobject]@{
+            Name     = if ($d.Name) { $d.Name } else { "Dispositivo desconhecido" }
+            Class    = [string]$d.PNPClass
+            Code     = $code
+            Message  = "$msg (c$([char]0x00F3)digo $code)"
+            DeviceId = [string]$d.PNPDeviceID
+            Missing  = ($code -eq 28)
+        }
+    }
+}
+
+function Get-WSInstalledDrivers {
+    <#
+    .SYNOPSIS
+        Drivers de fabricantes (exceto os genericos da Microsoft), com versao e data.
+    #>
+    $now = Get-Date
+    Get-CimInstance -ClassName Win32_PnPSignedDriver -ErrorAction Stop |
+        Where-Object { $_.DeviceName -and $_.DriverProviderName -and $_.DriverProviderName -notmatch '^(Microsoft|Generic|\(Standard)' } |
+        Sort-Object DeviceClass, DeviceName -Unique |
+        ForEach-Object {
+            $date = $_.DriverDate
+            $age = if ($date) { [Math]::Round((($now - $date).TotalDays / 365), 1) } else { $null }
+            [pscustomobject]@{
+                Name     = [string]$_.DeviceName
+                Class    = [string]$_.DeviceClass
+                Provider = [string]$_.DriverProviderName
+                Version  = [string]$_.DriverVersion
+                Date     = if ($date) { $date.ToString('dd/MM/yyyy') } else { '' }
+                Years    = $age
+                Inf      = [string]$_.InfName
+            }
+        }
+}
+
+function Find-WSDriverUpdates {
+    <#
+    .SYNOPSIS
+        Procura drivers novos no Windows Update (mesma fonte de "Atualizacoes opcionais").
+    #>
+    Write-WSLog "Procurando drivers no Windows Update. Isso pode levar alguns minutos..."
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    $searcher.ServerSelection = 2   # Windows Update (ignora WSUS)
+    $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+    $list = foreach ($u in $result.Updates) {
+        $date = try { ([datetime]$u.DriverVerDate).ToString('dd/MM/yyyy') } catch { '' }
+        [pscustomobject]@{
+            Id           = [string]$u.Identity.UpdateID
+            Title        = [string]$u.Title
+            Class        = [string]$u.DriverClass
+            Manufacturer = [string]$u.DriverManufacturer
+            Model        = [string]$u.DriverModel
+            Date         = $date
+            SizeMB       = [Math]::Round($u.MaxDownloadSize / 1MB, 1)
+        }
+    }
+    Write-WSLog ("Drivers dispon$([char]0x00ED)veis no Windows Update: {0}" -f @($list).Count) -Level OK
+    return $list
+}
+
+function Install-WSDriverUpdates {
+    <#
+    .SYNOPSIS
+        Baixa e instala as atualizacoes de driver escolhidas (pelo UpdateID).
+    #>
+    param([string[]]$Ids)
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    $searcher.ServerSelection = 2
+    Set-WSStatus -Text "Localizando os drivers escolhidos" -Percent 5
+    $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $result.Updates) {
+        if ($Ids -contains [string]$u.Identity.UpdateID) {
+            if (-not $u.EulaAccepted) { $u.AcceptEula() }
+            [void]$coll.Add($u)
+        }
+    }
+    if ($coll.Count -eq 0) { Write-WSLog "Nenhum dos drivers escolhidos est$([char]0x00E1) mais dispon$([char]0x00ED)vel." -Level WARN; return }
+    Set-WSStatus -Text "Baixando $($coll.Count) driver(s)" -Percent 20
+    $dl = $session.CreateUpdateDownloader()
+    $dl.Updates = $coll
+    [void]$dl.Download()
+    Set-WSStatus -Text "Instalando $($coll.Count) driver(s)" -Percent 60
+    $installer = $session.CreateUpdateInstaller()
+    $installer.Updates = $coll
+    $res = $installer.Install()
+    $ok = 0
+    for ($i = 0; $i -lt $coll.Count; $i++) {
+        $code = $res.GetUpdateResult($i).ResultCode
+        $title = $coll.Item($i).Title
+        if ($code -in 2, 3) { $ok++; Write-WSLog "Instalado: $title" -Level OK }
+        else { Write-WSLog "Falhou (c$([char]0x00F3)digo $code): $title" -Level WARN }
+    }
+    if ($res.RebootRequired) { $sync.RestartNeeded = $true; Write-WSLog "Reinicie o computador para concluir a instala$([char]0x00E7)$([char]0x00E3)o dos drivers." -Level WARN }
+    Set-WSStatus -Percent 100
+    return [pscustomobject]@{ Installed = $ok; Total = $coll.Count; Reboot = [bool]$res.RebootRequired }
+}
+
+function Backup-WSDrivers {
+    <#
+    .SYNOPSIS
+        Exporta todos os drivers de terceiros para uma pasta (pnputil /export-driver).
+    #>
+    param([Parameter(Mandatory)][string]$Destination)
+    New-Item -Path $Destination -ItemType Directory -Force | Out-Null
+    Write-WSLog "Exportando drivers para $Destination"
+    $out = & pnputil.exe /export-driver * "$Destination" 2>&1
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        Write-WSLog "pnputil n$([char]0x00E3)o conseguiu exportar ($code). Tentando pelo DISM..." -Level WARN
+        Export-WindowsDriver -Online -Destination $Destination -ErrorAction Stop | Out-Null
+    }
+    $count = @(Get-ChildItem $Destination -Filter *.inf -Recurse -ErrorAction SilentlyContinue).Count
+    Write-WSLog "Backup conclu$([char]0x00ED)do: $count drivers salvos em $Destination" -Level OK
+    return [pscustomobject]@{ Path = $Destination; Count = $count }
+}
+
+function Restore-WSDrivers {
+    <#
+    .SYNOPSIS
+        Instala todos os drivers (.inf) de uma pasta de backup.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Get-ChildItem $Path -Filter *.inf -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        throw "Nenhum arquivo .inf encontrado em $Path"
+    }
+    Write-WSLog "Instalando drivers de $Path"
+    $out = & pnputil.exe /add-driver "$Path\*.inf" /subdirs /install 2>&1
+    foreach ($l in $out) { if ("$l".Trim()) { Write-WSLog "  $l" } }
+    $sync.RestartNeeded = $true
+    Write-WSLog "Restaura$([char]0x00E7)$([char]0x00E3)o dos drivers conclu$([char]0x00ED)da. Reinicie o computador." -Level OK
+}
+
+function Update-WSDeviceScan {
+    <#
+    .SYNOPSIS
+        Procura alteracoes de hardware (como "Verificar se ha alteracoes de hardware").
+    #>
+    & pnputil.exe /scan-devices 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        # Windows mais antigos nao tem /scan-devices
+        Write-WSLog "Esta vers$([char]0x00E3)o do Windows n$([char]0x00E3)o permite verificar o hardware por comando. Use o Gerenciador de Dispositivos (A$([char]0x00E7)$([char]0x00E3)o > Verificar se h$([char]0x00E1) altera$([char]0x00E7)$([char]0x00F5)es de hardware)." -Level WARN
+        return
+    }
+    Write-WSLog "Verifica$([char]0x00E7)$([char]0x00E3)o de hardware conclu$([char]0x00ED)da." -Level OK
+}
+
+#endregion
+
+#region Iso.ps1
+# ============================================================================
+#  ISO personalizada: Windows mais leve, sem exigencias e com conta local
+#  Etapas: montar ISO > copiar > exportar so a edicao escolhida > editar a
+#  imagem offline (bloatware, registro, drivers) > autounattend.xml > ISO/USB
+# ============================================================================
+
+function Get-WSIsoInfo {
+    <#
+    .SYNOPSIS
+        Monta a ISO e le as edicoes disponiveis em install.wim/install.esd.
+    #>
+    param([Parameter(Mandatory)][string]$IsoPath)
+    if (-not (Test-Path -LiteralPath $IsoPath)) { throw "Arquivo n$([char]0x00E3)o encontrado: $IsoPath" }
+    $image = Get-DiskImage -ImagePath $IsoPath -ErrorAction Stop
+    if (-not $image.Attached) {
+        Write-WSLog "Montando $IsoPath"
+        Mount-DiskImage -ImagePath $IsoPath -StorageType ISO -ErrorAction Stop | Out-Null
+    }
+    $letter = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $letter -and $clock.Elapsed.TotalSeconds -lt 60) {
+        Start-Sleep -Milliseconds 500
+        $letter = (Get-DiskImage -ImagePath $IsoPath | Get-Volume).DriveLetter
+    }
+    if (-not $letter) { throw "A ISO foi montada, mas o Windows n$([char]0x00E3)o atribuiu uma letra de unidade." }
+    $drive = "${letter}:"
+    $wim = Join-Path $drive 'sources\install.wim'
+    if (-not (Test-Path $wim)) { $wim = Join-Path $drive 'sources\install.esd' }
+    if (-not (Test-Path $wim)) {
+        Dismount-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue | Out-Null
+        throw "Esta ISO n$([char]0x00E3)o parece ser de instala$([char]0x00E7)$([char]0x00E3)o do Windows (install.wim/install.esd n$([char]0x00E3)o encontrado)."
+    }
+    $editions = foreach ($img in Get-WindowsImage -ImagePath $wim -ErrorAction Stop) {
+        $d = Get-WindowsImage -ImagePath $wim -Index $img.ImageIndex -ErrorAction SilentlyContinue
+        [pscustomobject]@{
+            Index     = [int]$img.ImageIndex
+            Name      = [string]$img.ImageName
+            EditionId = [string]$d.EditionId
+            Version   = [string]$d.Version
+            Language  = [string](@($d.Languages)[0])
+            Arch      = switch ([int]$d.Architecture) { 0 { 'x86' } 9 { 'x64' } 12 { 'ARM64' } default { '' } }
+            SizeGB    = [Math]::Round($img.ImageSize / 1GB, 1)
+        }
+    }
+    Write-WSLog ("ISO montada em {0}: {1} edi$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es)" -f $drive, @($editions).Count) -Level OK
+    return [pscustomobject]@{
+        IsoPath  = $IsoPath
+        Drive    = $drive
+        Wim      = $wim
+        Editions = @($editions)
+        Win11    = [bool](@($editions | Where-Object { $_.Name -match 'Windows 11' -or $_.Version -match '^10\.0\.2[2-9]' }).Count)
+    }
+}
+
+function Dismount-WSIso {
+    param([string]$IsoPath)
+    if ($IsoPath) { Dismount-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue | Out-Null }
+}
+
+function Get-WSIsoUsbDisks {
+    <#
+    .SYNOPSIS
+        Pendrives/discos USB que podem receber o instalador.
+    #>
+    Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem -and $_.Size -ge 7GB } | ForEach-Object {
+        [pscustomobject]@{ Number = $_.Number; Name = $_.FriendlyName; SizeGB = [Math]::Round($_.Size / 1GB, 1) }
+    }
+}
+
+function Find-WSOscdimg {
+    $cmd = Get-Command oscdimg.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits", "$env:ProgramFiles\Windows Kits",
+            "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:ProgramFiles\WinGet\Packages")) {
+        if (-not $root -or -not (Test-Path $root)) { continue }
+        $found = Get-ChildItem $root -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\(x86|arm|arm64)\\' } | Select-Object -First 1
+        if (-not $found) { $found = Get-ChildItem $root -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($found) { return $found.FullName }
+    }
+    foreach ($link in @("$env:LOCALAPPDATA\Microsoft\WinGet\Links\oscdimg.exe", "$env:ProgramFiles\WinGet\Links\oscdimg.exe")) {
+        if (Test-Path -LiteralPath $link) { return $link }
+    }
+    return $null
+}
+
+function Get-WSOscdimg {
+    $exe = Find-WSOscdimg
+    if ($exe) { return $exe }
+    Write-WSLog "Instalando o oscdimg (ferramenta da Microsoft que gera arquivos ISO)..."
+    Set-WSStatus -Text "Instalando o oscdimg" -Percent -1
+    if (Install-WSWinget) { [void](Invoke-WSWingetPackage -Action install -Id 'Microsoft.OSCDIMG') }
+    $exe = Find-WSOscdimg
+    if (-not $exe) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel instalar o oscdimg. Instale manualmente com: winget install -e --id Microsoft.OSCDIMG" }
+    return $exe
+}
+
+function Invoke-WSRobocopy {
+    param([string]$Source, [string]$Destination, [string[]]$Extra = @())
+    $args_ = @("`"$Source`"", "`"$Destination`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
+    $p = Start-Process -FilePath robocopy.exe -ArgumentList $args_ -NoNewWindow -Wait -PassThru
+    if ($p.ExitCode -ge 8) { throw "Falha ao copiar arquivos (robocopy c$([char]0x00F3)digo $($p.ExitCode))." }
+}
+
+function Set-WSOfflineReg {
+    param([string]$Key, [string]$Name, [string]$Type = 'REG_DWORD', [string]$Value)
+    $out = if ($Name) { & reg.exe add $Key /v $Name /t $Type /d $Value /f 2>&1 } else { & reg.exe add $Key /ve /t $Type /d $Value /f 2>&1 }
+    if ($LASTEXITCODE -ne 0) { Write-WSLog "Registro offline: falha em $Key\$Name ($out)" -Level WARN }
+}
+
+function Edit-WSOfflineRegistry {
+    <#
+    .SYNOPSIS
+        Ajustes gravados direto no registro da imagem (valem para todos os usuarios novos).
+    #>
+    param([string]$MountDir, [hashtable]$Options)
+    $hives = @{
+        WS_SOFT = Join-Path $MountDir 'Windows\System32\config\SOFTWARE'
+        WS_SYS  = Join-Path $MountDir 'Windows\System32\config\SYSTEM'
+        WS_DEF  = Join-Path $MountDir 'Users\Default\NTUSER.DAT'
+    }
+    foreach ($h in $hives.Keys) {
+        & reg.exe load "HKLM\$h" $hives[$h] 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel abrir o registro da imagem ($h)." }
+    }
+    try {
+        $S = 'HKLM\WS_SOFT'; $Y = 'HKLM\WS_SYS'; $D = 'HKLM\WS_DEF'
+        if ($Options.Bypass) {
+            Write-WSLog "Imagem: removendo exig$([char]0x00EA)ncias de TPM, Secure Boot, CPU e RAM"
+            foreach ($n in 'BypassTPMCheck', 'BypassSecureBootCheck', 'BypassRAMCheck', 'BypassCPUCheck', 'BypassStorageCheck') { Set-WSOfflineReg "$Y\Setup\LabConfig" $n REG_DWORD 1 }
+            Set-WSOfflineReg "$Y\Setup\MoSetup" 'AllowUpgradesWithUnsupportedTPMOrCPU' REG_DWORD 1
+            Set-WSOfflineReg "$D\Control Panel\UnsupportedHardwareNotificationCache" 'SV1' REG_DWORD 0
+            Set-WSOfflineReg "$D\Control Panel\UnsupportedHardwareNotificationCache" 'SV2' REG_DWORD 0
+        }
+        if ($Options.LocalAccount) {
+            Set-WSOfflineReg "$S\Microsoft\Windows\CurrentVersion\OOBE" 'BypassNRO' REG_DWORD 1
+        }
+        if ($Options.Privacy) {
+            Write-WSLog "Imagem: telemetria, an$([char]0x00FA)ncios e sugest$([char]0x00F5)es desativados"
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\DataCollection" 'AllowTelemetry' REG_DWORD 0
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\AdvertisingInfo" 'DisabledByGroupPolicy' REG_DWORD 1
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\CloudContent" 'DisableWindowsConsumerFeatures' REG_DWORD 1
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\CloudContent" 'DisableConsumerAccountStateContent' REG_DWORD 1
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\System" 'EnableActivityFeed' REG_DWORD 0
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\Windows Chat" 'ChatIcon' REG_DWORD 3
+            Set-WSOfflineReg "$S\Microsoft\Windows\CurrentVersion\Communications" 'ConfigureChatAutoInstall' REG_DWORD 0
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\WindowsCopilot" 'TurnOffWindowsCopilot' REG_DWORD 1
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\WindowsAI" 'DisableAIDataAnalysis' REG_DWORD 1
+            Set-WSOfflineReg "$S\Policies\Microsoft\Dsh" 'AllowNewsAndInterests' REG_DWORD 0
+            Set-WSOfflineReg "$S\Policies\Microsoft\Windows\Explorer" 'DisableSearchBoxSuggestions' REG_DWORD 1
+            foreach ($k in 'DevHomeUpdate', 'OutlookUpdate') {
+                & reg.exe delete "$S\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\$k" /f 2>&1 | Out-Null
+            }
+            $cdm = "$D\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"
+            foreach ($n in 'ContentDeliveryAllowed', 'FeatureManagementEnabled', 'OemPreInstalledAppsEnabled', 'PreInstalledAppsEnabled',
+                'PreInstalledAppsEverEnabled', 'SilentInstalledAppsEnabled', 'SoftLandingEnabled', 'SubscribedContentEnabled',
+                'SystemPaneSuggestionsEnabled', 'SubscribedContent-310093Enabled', 'SubscribedContent-338388Enabled',
+                'SubscribedContent-338389Enabled', 'SubscribedContent-338393Enabled', 'SubscribedContent-353694Enabled',
+                'SubscribedContent-353696Enabled') {
+                Set-WSOfflineReg $cdm $n REG_DWORD 0
+            }
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" 'Enabled' REG_DWORD 0
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" 'Start_IrisRecommendations' REG_DWORD 0
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" 'TaskbarMn' REG_DWORD 0
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' REG_DWORD 0
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\Privacy" 'TailoredExperiencesWithDiagnosticDataEnabled' REG_DWORD 0
+            Set-WSOfflineReg "$D\Software\Microsoft\Siuf\Rules" 'NumberOfSIUFInPeriod' REG_DWORD 0
+        }
+        if ($Options.NoBitLocker) {
+            Write-WSLog "Imagem: criptografia autom$([char]0x00E1)tica do disco (BitLocker) desativada"
+            Set-WSOfflineReg "$Y\ControlSet001\Control\BitLocker" 'PreventDeviceEncryption' REG_DWORD 1
+        }
+        if ($Options.RemoveOneDrive) {
+            Write-WSLog "Imagem: OneDrive n$([char]0x00E3)o ser$([char]0x00E1) instalado para novos usu$([char]0x00E1)rios"
+            & reg.exe delete "$D\Software\Microsoft\Windows\CurrentVersion\Run" /v OneDriveSetup /f 2>&1 | Out-Null
+        }
+        if ($Options.TaskbarLeft) {
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" 'TaskbarAl' REG_DWORD 0
+        }
+        if ($Options.ShowExtensions) {
+            Set-WSOfflineReg "$D\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" 'HideFileExt' REG_DWORD 0
+        }
+        if ($Options.ClassicMenu) {
+            Set-WSOfflineReg "$D\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32" '' REG_SZ ''
+        }
+    } finally {
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+        Start-Sleep -Seconds 1
+        foreach ($h in $hives.Keys) {
+            for ($try = 0; $try -lt 5; $try++) {
+                & reg.exe unload "HKLM\$h" 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0) { break }
+                Start-Sleep -Seconds 2
+            }
+        }
+    }
+}
+
+function ConvertTo-WSXmlText {
+    param([string]$Text)
+    return [System.Security.SecurityElement]::Escape($Text)
+}
+
+function New-WSAutounattend {
+    <#
+    .SYNOPSIS
+        Gera o autounattend.xml (respostas automaticas da instalacao).
+        A escolha do disco continua manual, para ninguem apagar o disco errado.
+    #>
+    param([hashtable]$Options, [string]$Arch = 'amd64', [string]$Language = 'pt-BR')
+    $a = if ($Arch -eq 'ARM64') { 'arm64' } elseif ($Arch -eq 'x86') { 'x86' } else { 'amd64' }
+    $common = "processorArchitecture=`"$a`" publicKeyToken=`"31bf3856ad364e35`" language=`"neutral`" versionScope=`"nonSxS`" xmlns:wcm=`"http://schemas.microsoft.com/WMIConfig/2002/State`""
+    $lang = if ($Language) { $Language } else { 'pt-BR' }
+
+    $pe = New-Object System.Text.StringBuilder
+    if ($Options.Brazil) {
+        [void]$pe.AppendLine("    <component name=`"Microsoft-Windows-International-Core-WinPE`" $common>")
+        [void]$pe.AppendLine("      <SetupUILanguage><UILanguage>$lang</UILanguage></SetupUILanguage>")
+        [void]$pe.AppendLine("      <InputLocale>0416:00010416</InputLocale><SystemLocale>pt-BR</SystemLocale><UILanguage>$lang</UILanguage><UserLocale>pt-BR</UserLocale>")
+        [void]$pe.AppendLine("    </component>")
+    }
+    [void]$pe.AppendLine("    <component name=`"Microsoft-Windows-Setup`" $common>")
+    if ($Options.Bypass) {
+        [void]$pe.AppendLine("      <RunSynchronous>")
+        $order = 1
+        foreach ($n in 'BypassTPMCheck', 'BypassSecureBootCheck', 'BypassRAMCheck', 'BypassCPUCheck', 'BypassStorageCheck') {
+            [void]$pe.AppendLine("        <RunSynchronousCommand wcm:action=`"add`"><Order>$order</Order><Path>reg.exe add HKLM\SYSTEM\Setup\LabConfig /v $n /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>")
+            $order++
+        }
+        [void]$pe.AppendLine("      </RunSynchronous>")
+    }
+    [void]$pe.AppendLine("      <UserData><AcceptEula>true</AcceptEula></UserData>")
+    [void]$pe.AppendLine("    </component>")
+
+    $oobe = New-Object System.Text.StringBuilder
+    if ($Options.Brazil) {
+        [void]$oobe.AppendLine("    <component name=`"Microsoft-Windows-International-Core`" $common>")
+        [void]$oobe.AppendLine("      <InputLocale>0416:00010416</InputLocale><SystemLocale>pt-BR</SystemLocale><UILanguage>$lang</UILanguage><UserLocale>pt-BR</UserLocale>")
+        [void]$oobe.AppendLine("    </component>")
+    }
+    [void]$oobe.AppendLine("    <component name=`"Microsoft-Windows-Shell-Setup`" $common>")
+    if ($Options.Brazil) { [void]$oobe.AppendLine("      <TimeZone>E. South America Standard Time</TimeZone>") }
+    [void]$oobe.AppendLine("      <OOBE>")
+    [void]$oobe.AppendLine("        <HideEULAPage>true</HideEULAPage>")
+    [void]$oobe.AppendLine("        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>")
+    if ($Options.LocalAccount -and $Options.UserName) { [void]$oobe.AppendLine("        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>") }
+    if ($Options.Privacy) { [void]$oobe.AppendLine("        <ProtectYourPC>3</ProtectYourPC>") }
+    [void]$oobe.AppendLine("      </OOBE>")
+    $commands = New-Object System.Collections.Generic.List[string]
+    if ($Options.LocalAccount -and $Options.UserName) {
+        $user = ConvertTo-WSXmlText $Options.UserName
+        $pass = ConvertTo-WSXmlText ([string]$Options.Password)
+        [void]$oobe.AppendLine("      <UserAccounts><LocalAccounts><LocalAccount wcm:action=`"add`">")
+        [void]$oobe.AppendLine("        <Name>$user</Name><DisplayName>$user</DisplayName><Group>Administrators</Group>")
+        [void]$oobe.AppendLine("        <Password><Value>$pass</Value><PlainText>true</PlainText></Password>")
+        [void]$oobe.AppendLine("      </LocalAccount></LocalAccounts></UserAccounts>")
+        # Entra sozinho uma vez para concluir a configuracao
+        [void]$oobe.AppendLine("      <AutoLogon><Username>$user</Username><Enabled>true</Enabled><LogonCount>1</LogonCount><Password><Value>$pass</Value><PlainText>true</PlainText></Password></AutoLogon>")
+        $plainUser = ([string]$Options.UserName) -replace "'", "''"
+        $commands.Add("powershell.exe -NoProfile -Command `"Set-LocalUser -Name '$plainUser' -PasswordNeverExpires `$true`"")
+    }
+    $commands.Add('powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\WINSPEED-PrimeiroLogon.ps1')
+    [void]$oobe.AppendLine("      <FirstLogonCommands>")
+    $order = 1
+    foreach ($c in $commands) {
+        [void]$oobe.AppendLine("        <SynchronousCommand wcm:action=`"add`"><Order>$order</Order><CommandLine>$(ConvertTo-WSXmlText $c)</CommandLine></SynchronousCommand>")
+        $order++
+    }
+    [void]$oobe.AppendLine("      </FirstLogonCommands>")
+    [void]$oobe.AppendLine("    </component>")
+
+    $xml = @"
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gerado pelo WINSPEED: https://github.com/lucilowanderley/WINSPEED -->
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+  <settings pass="windowsPE">
+$($pe.ToString().TrimEnd())
+  </settings>
+  <settings pass="oobeSystem">
+$($oobe.ToString().TrimEnd())
+  </settings>
+</unattend>
+"@
+    [void]([xml]$xml)   # valida
+    return $xml
+}
+
+function Get-WSFirstLogonScript {
+    param([hashtable]$Options)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('# WINSPEED - executado uma vez no primeiro login')
+    $lines.Add('$ErrorActionPreference = ''SilentlyContinue''')
+    $lines.Add('Start-Transcript -Path C:\Windows\Setup\Scripts\WINSPEED-PrimeiroLogon.log -Append | Out-Null')
+    if ($Options.RemoveBloat -and $Options.AppxList) {
+        $list = (@($Options.AppxList) | ForEach-Object { "'$_'" }) -join ','
+        $lines.Add("foreach (`$p in @($list)) { Get-AppxPackage -Name `$p | Remove-AppxPackage }")
+    }
+    if ($Options.RemoveOneDrive) {
+        $lines.Add('Stop-Process -Name OneDrive -Force; foreach ($s in "$env:SystemRoot\System32\OneDriveSetup.exe","$env:SystemRoot\SysWOW64\OneDriveSetup.exe") { if (Test-Path $s) { Start-Process $s -ArgumentList ''/uninstall'' -Wait } }')
+    }
+    if ($Options.Privacy) {
+        $lines.Add('Get-ScheduledTask -TaskPath ''\Microsoft\Windows\Application Experience\'' | Disable-ScheduledTask | Out-Null')
+        $lines.Add('Get-ScheduledTask -TaskPath ''\Microsoft\Windows\Customer Experience Improvement Program\'' | Disable-ScheduledTask | Out-Null')
+        $lines.Add('Set-Service -Name DiagTrack -StartupType Disabled; Stop-Service -Name DiagTrack -Force')
+    }
+    $lines.Add('Stop-Process -Name explorer -Force')
+    $lines.Add('Stop-Transcript | Out-Null')
+    return ($lines -join "`r`n")
+}
+
+function New-WSCustomIso {
+    <#
+    .SYNOPSIS
+        Gera a midia personalizada. Retorna a pasta com os arquivos prontos.
+    #>
+    param([Parameter(Mandatory)][hashtable]$Options)
+    $work = $Options.WorkDir
+    $iso = Join-Path $work 'iso'
+    $mount = Join-Path $work 'montagem'
+    $src = $Options.Wim
+    $index = [int]$Options.Index
+    $mounted = $false
+    try {
+        # 0. Espaco livre
+        $driveRoot = [IO.Path]::GetPathRoot($work)
+        $free = (Get-PSDrive -Name $driveRoot.Substring(0, 1)).Free
+        if ($free -lt 20GB) { throw ("Espa$([char]0x00E7)o livre insuficiente em {0}: s$([char]0x00E3)o necess$([char]0x00E1)rios 20 GB (h$([char]0x00E1) {1})." -f $driveRoot, (Format-WSSize $free)) }
+        if (Test-Path $work) {
+            Write-WSLog "Limpando a pasta de trabalho anterior"
+            & dism.exe /Cleanup-Mountpoints 2>&1 | Out-Null
+            Remove-Item $work -Recurse -Force -ErrorAction Stop
+        }
+        New-Item -Path $iso, $mount -ItemType Directory -Force | Out-Null
+
+        # 1. Copia
+        Set-WSStatus -Text "ISO 1/6: copiando os arquivos da ISO" -Percent 5
+        Write-WSLog "Copiando $($Options.Drive) para $iso"
+        Invoke-WSRobocopy -Source "$($Options.Drive)\" -Destination $iso -Extra @('/XF', 'install.wim', 'install.esd')
+        & attrib.exe -r "$iso\*" /s /d 2>&1 | Out-Null
+
+        # 2. So a edicao escolhida (ISO menor; tambem converte ESD em WIM)
+        Set-WSStatus -Text "ISO 2/6: separando a edi$([char]0x00E7)$([char]0x00E3)o escolhida (pode levar 10 minutos)" -Percent 15
+        $dstWim = Join-Path $iso 'sources\install.wim'
+        Write-WSLog "Exportando a edi$([char]0x00E7)$([char]0x00E3)o $index de $src"
+        Export-WindowsImage -SourceImagePath $src -SourceIndex $index -DestinationImagePath $dstWim -CompressionType max -ErrorAction Stop | Out-Null
+        Dismount-WSIso -IsoPath $Options.IsoPath
+        $info = Get-WindowsImage -ImagePath $dstWim -Index 1
+
+        # 3. Edicao offline
+        Set-WSStatus -Text "ISO 3/6: abrindo a imagem do Windows" -Percent 35
+        Write-WSLog "Montando install.wim em $mount"
+        Mount-WindowsImage -ImagePath $dstWim -Index 1 -Path $mount -ErrorAction Stop | Out-Null
+        $mounted = $true
+
+        if ($Options.RemoveBloat -and $Options.AppxList) {
+            Set-WSStatus -Text "ISO 4/6: removendo bloatware" -Percent 45
+            $prov = Get-AppxProvisionedPackage -Path $mount
+            foreach ($name in $Options.AppxList) {
+                foreach ($p in @($prov | Where-Object { $_.DisplayName -eq $name })) {
+                    try {
+                        Remove-AppxProvisionedPackage -Path $mount -PackageName $p.PackageName -ErrorAction Stop | Out-Null
+                        Write-WSLog "  removido: $($p.DisplayName)"
+                    } catch { Write-WSLog "  n$([char]0x00E3)o removido: $($p.DisplayName) ($($_.Exception.Message))" -Level WARN }
+                }
+            }
+        }
+
+        Set-WSStatus -Text "ISO 4/6: aplicando ajustes" -Percent 55
+        Edit-WSOfflineRegistry -MountDir $mount -Options $Options
+        $scripts = Join-Path $mount 'Windows\Setup\Scripts'
+        New-Item -Path $scripts -ItemType Directory -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $scripts 'WINSPEED-PrimeiroLogon.ps1'), (Get-WSFirstLogonScript -Options $Options), (New-Object System.Text.UTF8Encoding($true)))
+
+        if ($Options.Drivers) {
+            Set-WSStatus -Text "ISO 4/6: incluindo os drivers deste computador" -Percent 60
+            $drv = Join-Path $work 'drivers'
+            New-Item -Path $drv -ItemType Directory -Force | Out-Null
+            & pnputil.exe /export-driver * "$drv" 2>&1 | Out-Null
+            if (Get-ChildItem $drv -Filter *.inf -Recurse | Select-Object -First 1) {
+                Add-WindowsDriver -Path $mount -Driver $drv -Recurse -ErrorAction SilentlyContinue | Out-Null
+                Write-WSLog "Drivers adicionados $([char]0x00E0) imagem." -Level OK
+            } else {
+                Write-WSLog "Nenhum driver de terceiros para incluir." -Level WARN
+            }
+        }
+
+        Set-WSStatus -Text "ISO 5/6: salvando a imagem (pode levar alguns minutos)" -Percent 70
+        Dismount-WindowsImage -Path $mount -Save -ErrorAction Stop | Out-Null
+        $mounted = $false
+
+        # Drivers de disco e rede tambem no instalador (boot.wim), para o SSD aparecer
+        if ($Options.Drivers) {
+            $boot = Join-Path $iso 'sources\boot.wim'
+            $critical = @(Get-WindowsDriver -Online -ErrorAction SilentlyContinue | Where-Object { $_.ClassName -in 'SCSIAdapter', 'HDC', 'Net' })
+            if ($critical.Count -and (Test-Path $boot)) {
+                Write-WSLog "Incluindo $($critical.Count) drivers de disco/rede no instalador"
+                Mount-WindowsImage -ImagePath $boot -Index 2 -Path $mount -ErrorAction Stop | Out-Null
+                $mounted = $true
+                foreach ($d in $critical) { Add-WindowsDriver -Path $mount -Driver $d.OriginalFileName -ErrorAction SilentlyContinue | Out-Null }
+                Dismount-WindowsImage -Path $mount -Save -ErrorAction Stop | Out-Null
+                $mounted = $false
+            }
+        }
+
+        # 6. Respostas automaticas e edicao
+        Set-WSStatus -Text "ISO 6/6: criando respostas autom$([char]0x00E1)ticas da instala$([char]0x00E7)$([char]0x00E3)o" -Percent 85
+        $arch = $Options.Arch
+        $xml = New-WSAutounattend -Options $Options -Arch $arch -Language ([string]@($info.Languages)[0])
+        [IO.File]::WriteAllText((Join-Path $iso 'autounattend.xml'), $xml, (New-Object System.Text.UTF8Encoding($false)))
+        Remove-Item (Join-Path $iso 'sources\PID.txt') -Force -ErrorAction SilentlyContinue
+        if ($info.EditionId) {
+            Set-Content -Path (Join-Path $iso 'sources\ei.cfg') -Value "[EditionID]`r`n$($info.EditionId)`r`n[Channel]`r`nRetail`r`n[VL]`r`n0" -Encoding ASCII
+        }
+        Remove-Item $mount -Recurse -Force -ErrorAction SilentlyContinue
+        Set-WSStatus -Percent 100
+        $size = (Get-ChildItem $iso -Recurse -File | Measure-Object Length -Sum).Sum
+        Write-WSLog ("Arquivos da instala$([char]0x00E7)$([char]0x00E3)o prontos em {0} ({1})" -f $iso, (Format-WSSize $size)) -Level OK
+        return [pscustomobject]@{ Folder = $iso; Size = $size; Edition = $info.ImageName }
+    } catch {
+        if ($mounted) {
+            Write-WSLog "Descartando a imagem montada..." -Level WARN
+            Dismount-WindowsImage -Path $mount -Discard -ErrorAction SilentlyContinue | Out-Null
+        }
+        Dismount-WSIso -IsoPath $Options.IsoPath
+        throw
+    }
+}
+
+function Export-WSIsoFile {
+    <#
+    .SYNOPSIS
+        Gera o arquivo .iso inicializavel (BIOS e UEFI) com o oscdimg.
+    #>
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Output)
+    $oscdimg = Get-WSOscdimg
+    Set-WSStatus -Text "Gerando o arquivo ISO" -Percent -1
+    $etfs = Join-Path $Folder 'boot\etfsboot.com'
+    $efi = Join-Path $Folder 'efi\microsoft\boot\efisys.bin'
+    $bootData = if (Test-Path $etfs) { "2#p0,e,b`"$etfs`"#pEF,e,b`"$efi`"" } else { "1#pEF,e,b`"$efi`"" }
+    $label = 'WINSPEED_' + (Get-Date -Format 'yyMMdd')
+    $arguments = @('-m', '-o', '-u2', '-udfver102', "-bootdata:$bootData", "-l$label", "`"$Folder`"", "`"$Output`"")
+    Write-WSLog "oscdimg $($arguments -join ' ')"
+    $p = Start-Process -FilePath $oscdimg -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "O oscdimg terminou com erro (c$([char]0x00F3)digo $($p.ExitCode))." }
+    Write-WSLog ("ISO criada: {0} ({1})" -f $Output, (Format-WSSize (Get-Item $Output).Length)) -Level OK
+    return $Output
+}
+
+function Write-WSIsoUsb {
+    <#
+    .SYNOPSIS
+        Apaga o pendrive e copia o instalador (FAT32/GPT, inicia em UEFI).
+    #>
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][int]$DiskNumber)
+    $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
+    if ($disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem) { throw "Por seguran$([char]0x00E7)a, s$([char]0x00F3) pendrives/discos USB podem ser usados." }
+    Set-WSStatus -Text "Pendrive: apagando o disco $DiskNumber" -Percent 5
+    Write-WSLog "Apagando o disco $DiskNumber ($($disk.FriendlyName))"
+    if ($disk.PartitionStyle -ne 'RAW') { Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }
+    Start-Sleep -Seconds 2
+    Initialize-Disk -Number $DiskNumber -PartitionStyle GPT -ErrorAction Stop
+    $sizeMax = [Math]::Min([int64]$disk.Size - 2MB, 32GB)
+    $part = New-Partition -DiskNumber $DiskNumber -Size $sizeMax -AssignDriveLetter -ErrorAction Stop
+    Start-Sleep -Seconds 2
+    $part | Format-Volume -FileSystem FAT32 -NewFileSystemLabel 'WINSPEED' -Force -Confirm:$false -ErrorAction Stop | Out-Null
+    $letter = (Get-Partition -DiskNumber $DiskNumber -PartitionNumber $part.PartitionNumber).DriveLetter
+    if (-not $letter) { throw "O pendrive n$([char]0x00E3)o recebeu uma letra de unidade." }
+    $usb = "${letter}:"
+    Set-WSStatus -Text "Pendrive: copiando arquivos (pode levar 15 minutos)" -Percent 20
+    $wim = Join-Path $Folder 'sources\install.wim'
+    if ((Get-Item $wim).Length -gt 4000MB) {
+        Write-WSLog "install.wim maior que 4 GB: dividindo para caber no FAT32"
+        New-Item -Path "$usb\sources" -ItemType Directory -Force | Out-Null
+        Split-WindowsImage -ImagePath $wim -SplitImagePath "$usb\sources\install.swm" -FileSize 3800 -ErrorAction Stop | Out-Null
+        Invoke-WSRobocopy -Source $Folder -Destination "$usb\" -Extra @('/XF', 'install.wim')
+    } else {
+        Invoke-WSRobocopy -Source $Folder -Destination "$usb\"
+    }
+    Write-WSLog "Pendrive pronto ($usb). Para instalar, inicie o computador por ele (menu de boot: F8, F11, F12 ou Esc)." -Level OK
+    return $usb
+}
+
+#endregion
+
+#region Power.ps1
+# ============================================================================
+#  Reiniciar / desligar e deteccao de reinicio pendente
+# ============================================================================
+
+function Test-WSPendingReboot {
+    <#
+    .SYNOPSIS
+        Verifica se o Windows esta aguardando um reinicio (atualizacoes, recursos,
+        drivers ou arquivos que so podem ser trocados na inicializacao).
+    #>
+    $reasons = New-Object System.Collections.Generic.List[string]
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $reasons.Add("Componentes do Windows") }
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $reasons.Add("Windows Update") }
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending') { $reasons.Add("Pacotes do sistema") }
+    try {
+        $pending = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations
+        if ($pending) { $reasons.Add("Arquivos em uso") }
+    } catch { }
+    try {
+        $active = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' -ErrorAction Stop).ComputerName
+        $next = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop).ComputerName
+        if ($active -and $next -and $active -ne $next) { $reasons.Add("Nome do computador") }
+    } catch { }
+    if ($sync -and $sync.RestartNeeded) { $reasons.Add("Altera$([char]0x00E7)$([char]0x00F5)es feitas pelo WINSPEED") }
+    return [pscustomobject]@{ Pending = ($reasons.Count -gt 0); Reasons = @($reasons) }
+}
+
+function Restart-WSComputer {
+    <#
+    .SYNOPSIS
+        Reinicia ou desliga o computador.
+    .PARAMETER Mode
+        Restart: reinicio normal. Firmware: reinicia direto na BIOS/UEFI.
+        Advanced: abre as opcoes avancadas de inicializacao (modo de seguranca, reparo).
+        Shutdown: desliga. Cancel: cancela um reinicio agendado.
+    #>
+    param(
+        [ValidateSet('Restart', 'Firmware', 'Advanced', 'Shutdown', 'Cancel')][string]$Mode = 'Restart',
+        [int]$Delay = 0
+    )
+    $arguments = switch ($Mode) {
+        'Restart' { "/r /t $Delay" }
+        'Firmware' { "/r /fw /t $Delay" }
+        'Advanced' { "/r /o /t $Delay" }
+        'Shutdown' { "/s /t $Delay" }
+        'Cancel' { '/a' }
+    }
+    Write-WSLog "Executando: shutdown.exe $arguments"
+    $p = Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+    if ($p.ExitCode -ne 0) {
+        $msg = switch ($Mode) {
+            'Firmware' { "Este computador n$([char]0x00E3)o permite reiniciar direto na BIOS/UEFI pelo Windows (comum em BIOS antigas, no modo Legacy). Reinicie e pressione a tecla indicada pelo fabricante (Del, F2, F10 ou F12)." }
+            'Cancel' { "N$([char]0x00E3)o havia rein$([char]0x00ED)cio agendado." }
+            default { "O Windows recusou o comando (c$([char]0x00F3)digo $($p.ExitCode))." }
+        }
+        throw $msg
+    }
+}
+
+#endregion
+
 #region Selection.ps1
 # ============================================================================
 #  Exportar / importar selecoes e execucao automatica (-Config -Run)
@@ -853,6 +1593,7 @@ function Invoke-WSAutoRun {
 
 function Install-WSFeatures {
     param([string[]]$Keys)
+    $sync.RestartNeeded = $true
     $keys = @($Keys | Where-Object { $_ })
     $i = 0
     foreach ($key in $keys) {
@@ -900,11 +1641,13 @@ function Invoke-WSSystemRepair {
             Write-WSLog "$($step.Label): terminou com c$([char]0x00F3)digo $($p.ExitCode)" -Level WARN
         }
     }
+    $sync.RestartNeeded = $true
     Write-WSLog "Reparo do sistema finalizado. Se algo foi corrigido, reinicie o computador." -Level OK
 }
 
 function Reset-WSWindowsUpdate {
     param([switch]$Aggressive)
+    $sync.RestartNeeded = $true
     if ($Aggressive) { Invoke-WSSystemRepair }
     Set-WSStatus -Text "Parando servi$([char]0x00E7)os do Windows Update" -Percent 10
     foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue }
@@ -964,6 +1707,7 @@ function Set-WSUpdates {
         Modo das atualizacoes: Default (padrao do Windows), Security (recomendado) ou Disable.
     #>
     param([ValidateSet('Default', 'Security', 'Disable')][string]$Mode)
+    $sync.RestartNeeded = $true
     $wu = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
     $au = "$wu\AU"
     $tasks = '\Microsoft\Windows\InstallService\*', '\Microsoft\Windows\UpdateOrchestrator\*', '\Microsoft\Windows\UpdateAssistant\*',
@@ -1116,6 +1860,7 @@ function Reset-WSNetwork {
     netsh winsock reset | Out-Null
     netsh int ip reset | Out-Null
     ipconfig /flushdns | Out-Null
+    $sync.RestartNeeded = $true
     Write-WSLog "Configura$([char]0x00E7)$([char]0x00F5)es de rede redefinidas. Reinicie o computador." -Level OK
 }
 
@@ -1344,6 +2089,7 @@ function Invoke-WSTweaks {
     #>
     param([string[]]$Keys, [switch]$Undo)
     $keys = @($Keys | Where-Object { $_ })
+    if ($keys | Where-Object { $_ -ne 'TweakRestorePoint' }) { $sync.RestartNeeded = $true }
     # O ponto de restauracao sempre vem primeiro
     if (-not $Undo -and $keys -contains 'TweakRestorePoint') {
         $keys = @('TweakRestorePoint') + @($keys | Where-Object { $_ -ne 'TweakRestorePoint' })
@@ -1841,6 +2587,70 @@ function New-WSToggleRow {
     if (-not $sync.Controls['toggles']) { $sync.Controls['toggles'] = @{} }
     $sync.Controls['toggles'][$Key] = $sw
     if ($Page) { Register-WSFilterItem -Page $Page -Container $card -Text "$Title $Description" }
+    return $card
+}
+
+# ------------------------------------------------------------ Dialogos ----
+function Select-WSFolder {
+    param([string]$Description = "Escolha uma pasta", [string]$Start)
+    Add-Type -AssemblyName System.Windows.Forms
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = $Description
+    $dlg.ShowNewFolderButton = $true
+    if ($Start -and (Test-Path $Start)) { $dlg.SelectedPath = $Start }
+    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dlg.SelectedPath }
+    return $null
+}
+
+function Select-WSOpenFile {
+    param([string]$Filter = "Todos os arquivos (*.*)|*.*", [string]$Title = "Abrir")
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Filter = $Filter
+    $dlg.Title = $Title
+    if ($dlg.ShowDialog($sync.Form)) { return $dlg.FileName }
+    return $null
+}
+
+function Select-WSSaveFile {
+    param([string]$Filter = "Todos os arquivos (*.*)|*.*", [string]$Title = "Salvar", [string]$FileName, [string]$Folder)
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Filter = $Filter
+    $dlg.Title = $Title
+    if ($FileName) { $dlg.FileName = $FileName }
+    if ($Folder -and (Test-Path $Folder)) { $dlg.InitialDirectory = $Folder }
+    if ($dlg.ShowDialog($sync.Form)) { return $dlg.FileName }
+    return $null
+}
+
+function New-WSListRow {
+    <#
+    .SYNOPSIS
+        Linha de lista com icone, titulo, detalhe e um elemento opcional a direita.
+    #>
+    param([int]$Icon, [string]$IconBrush = 'AccentBrush', [string]$Title, [string]$Detail, [string]$Badge, [string]$BadgeBrush = 'SubTextBrush', $Right, [string]$Margin = '0,0,0,8')
+    $card = New-WSCard -Padding '16,12' -Margin $Margin
+    $g = New-Object System.Windows.Controls.Grid
+    foreach ($w in 'Auto', '*', 'Auto') {
+        $c = New-Object System.Windows.Controls.ColumnDefinition
+        $c.Width = if ($w -eq '*') { New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::Auto }
+        [void]$g.ColumnDefinitions.Add($c)
+    }
+    [void]$g.Children.Add((New-WSIcon -Code $Icon -Size 18 -Brush $IconBrush -Margin '0,0,14,0'))
+    $text = New-WSStack
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap))
+    if ($Badge) { [void]$row.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
+    [void]$text.Children.Add($row)
+    if ($Detail) { [void]$text.Children.Add((New-WSText -Text $Detail -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,3,0,0')) }
+    [System.Windows.Controls.Grid]::SetColumn($text, 1)
+    [void]$g.Children.Add($text)
+    if ($Right) {
+        $Right.Margin = '14,0,0,0'
+        $Right.VerticalAlignment = 'Center'
+        [System.Windows.Controls.Grid]::SetColumn($Right, 2)
+        [void]$g.Children.Add($Right)
+    }
+    $card.Child = $g
     return $card
 }
 
@@ -2907,6 +3717,439 @@ function Build-WSSettingsPage {
 
 #endregion
 
+#region PagesTools.ps1
+# ============================================================================
+#  Paginas: Drivers e ISO personalizada
+# ============================================================================
+
+# --------------------------------------------------------------- Drivers ----
+function Update-WSDriverProblems {
+    $host_ = $sync.UI.DriverProblems
+    $host_.Children.Clear()
+    [void]$host_.Children.Add((New-WSText -Text "Verificando dispositivos..." -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Verificando dispositivos" -ScriptBlock { @(Get-WSProblemDevices) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $h = $sync.UI.DriverProblems
+        $h.Children.Clear()
+        if ($list.Count -eq 0) {
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhum problema encontrado" -Detail "Todos os dispositivos est$([char]0x00E3)o funcionando e com driver instalado."))
+            $sync.UI.DriverSummary.Text = "Todos os dispositivos est$([char]0x00E3)o funcionando"
+            return
+        }
+        $sync.UI.DriverSummary.Text = "$($list.Count) dispositivo(s) com problema"
+        foreach ($d in $list) {
+            $brush = if ($d.Code -eq 22) { 'SubTextBrush' } elseif ($d.Missing) { 'DangerBrush' } else { 'WarningBrush' }
+            $detail = $d.Message
+            if ($d.Missing) { $detail += ". Clique em Procurar atualiza$([char]0x00E7)$([char]0x00F5)es: o Windows Update costuma ter o driver." }
+            $cls = if ($d.Class) { $d.Class } else { "Sem classe" }
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE7BA -IconBrush $brush -Title $d.Name -Detail $detail -Badge $cls))
+        }
+    } | Out-Null
+}
+
+function Update-WSInstalledDrivers {
+    $h = $sync.UI.DriverList
+    $h.Children.Clear()
+    [void]$h.Children.Add((New-WSText -Text "Lendo drivers instalados..." -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Lendo drivers instalados" -ScriptBlock { @(Get-WSInstalledDrivers) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $h = $sync.UI.DriverList
+        $h.Children.Clear()
+        $old = @($list | Where-Object { $_.Years -ge 4 }).Count
+        $sync.UI.DriverListInfo.Text = "$($list.Count) drivers de fabricantes instalados" + $(if ($old) { ", $old com mais de 4 anos" } else { "" }) + "."
+        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+        foreach ($d in $list) {
+            $badge = $null; $bb = 'SubTextBrush'
+            if ($d.Years -ge 4) { $badge = "Antigo"; $bb = 'WarningBrush' }
+            $detail = "$($d.Provider)  |  vers$([char]0x00E3)o $($d.Version)" + $(if ($d.Date) { "  |  $($d.Date)" } else { "" })
+            $row = New-WSListRow -Icon 0xE772 -IconBrush AccentBrush -Title $d.Name -Detail $detail -Badge $badge -BadgeBrush $bb -Margin '0,0,10,8'
+            $row.ToolTip = "$($d.Class)  -  $($d.Inf)"
+            [void]$grid.Children.Add($row)
+        }
+        [void]$h.Children.Add($grid)
+    } | Out-Null
+}
+
+function Start-WSDriverSearch {
+    $h = $sync.UI.DriverUpdates
+    $h.Children.Clear()
+    [void]$h.Children.Add((New-WSListRow -Icon 0xE895 -Title "Procurando no Windows Update..." -Detail "Isso costuma levar de 1 a 3 minutos."))
+    $sync.UI.DriverInstallButton.Visibility = 'Collapsed'
+    Start-WSJob -Name "Procurando drivers no Windows Update" -ScriptBlock { @(Find-WSDriverUpdates) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $h = $sync.UI.DriverUpdates
+        $h.Children.Clear()
+        $sync.Controls['drivers'] = @{}
+        if ($list.Count -eq 0) {
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhuma atualiza$([char]0x00E7)$([char]0x00E3)o de driver dispon$([char]0x00ED)vel" -Detail "O Windows Update n$([char]0x00E3)o tem drivers mais novos para este computador. Para placas de v$([char]0x00ED)deo, use tamb$([char]0x00E9)m a ferramenta do fabricante abaixo."))
+            return
+        }
+        foreach ($u in $list) {
+            $desc = @($u.Manufacturer, $u.Class, $u.Date, $(if ($u.SizeMB) { "$($u.SizeMB) MB" })) | Where-Object { $_ }
+            $row = New-WSCheckRow -Group drivers -Key $u.Id -Title $u.Title -Description ($desc -join '  |  ') -Margin '0,0,0,8'
+            $sync.Controls['drivers'][$u.Id].IsChecked = $true
+            [void]$h.Children.Add($row)
+        }
+        $sync.UI.DriverInstallButton.Visibility = 'Visible'
+    } | Out-Null
+}
+
+function Build-WSDriversPage {
+    param($Page)
+    $actions = New-WSWrap
+    [void]$actions.Children.Add((New-WSButton -Text "Procurar atualiza$([char]0x00E7)$([char]0x00F5)es" -Icon 0xE895 -Kind Primary -OnClick { Start-WSDriverSearch }))
+    [void]$actions.Children.Add((New-WSButton -Text "Verificar de novo" -Icon 0xE72C -ToolTip "Procura altera$([char]0x00E7)$([char]0x00F5)es de hardware e atualiza as listas" -OnClick {
+                Start-WSJob -Background -Name "Verificando hardware" -ScriptBlock { Update-WSDeviceScan } -OnComplete {
+                    Update-WSDriverProblems
+                    Update-WSInstalledDrivers
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Fazer backup" -Icon 0xE78C -ToolTip "Salva uma c$([char]0x00F3)pia dos drivers para reinstalar depois de formatar" -OnClick {
+                $start = [Environment]::GetFolderPath('MyDocuments')
+                $folder = Select-WSFolder -Description "Escolha onde salvar o backup dos drivers (uma subpasta ser$([char]0x00E1) criada)" -Start $start
+                if (-not $folder) { return }
+                $dest = Join-Path $folder ("Drivers_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+                Start-WSJob -Name "Fazendo backup dos drivers" -Arguments @{ Destination = $dest } -ScriptBlock { param($Destination) Backup-WSDrivers -Destination $Destination } -OnComplete {
+                    $r = @($args[0])[-1]
+                    if ($r -and $r.Count) {
+                        Show-WSMessage -Message "$($r.Count) drivers salvos em:`n$($r.Path)`n`nDepois de formatar, use Restaurar backup e escolha essa pasta." -Title "Backup dos drivers" | Out-Null
+                    }
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Restaurar backup" -Icon 0xE777 -OnClick {
+                $folder = Select-WSFolder -Description "Escolha a pasta do backup dos drivers" -Start ([Environment]::GetFolderPath('MyDocuments'))
+                if (-not $folder) { return }
+                if (-not (Confirm-WSAction -Message "Instalar todos os drivers encontrados em:`n$folder ?" -Title "Restaurar drivers")) { return }
+                Start-WSJob -Name "Restaurando drivers" -Arguments @{ Path = $folder } -ScriptBlock { param($Path) Restore-WSDrivers -Path $Path } -OnComplete {
+                    Update-WSDriverProblems
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Gerenciador de Dispositivos" -Icon 0xE7F8 -OnClick { Start-Process devmgmt.msc }))
+    [void]$Page.Toolbar.Children.Add($actions)
+    $sync.UI.DriverSummary = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '0,4,0,0'
+    [void]$Page.Toolbar.Children.Add($sync.UI.DriverSummary)
+
+    $body = $Page.Body
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Dispositivos com problema" -Subtitle "Itens que aparecem com alerta no Gerenciador de Dispositivos." -Icon 0xE7BA))
+    $sync.UI.DriverProblems = New-WSStack
+    [void]$body.Children.Add($sync.UI.DriverProblems)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Atualiza$([char]0x00E7)$([char]0x00F5)es de drivers" -Subtitle "Drivers mais novos publicados pelos fabricantes no Windows Update (os mesmos de Configura$([char]0x00E7)$([char]0x00F5)es > Windows Update > Atualiza$([char]0x00E7)$([char]0x00F5)es opcionais)." -Icon 0xE895))
+    $sync.UI.DriverUpdates = New-WSStack
+    [void]$sync.UI.DriverUpdates.Children.Add((New-WSListRow -Icon 0xE895 -IconBrush SubTextBrush -Title "Ainda n$([char]0x00E3)o verificado" -Detail "Clique em Procurar atualiza$([char]0x00E7)$([char]0x00F5)es para ver se h$([char]0x00E1) drivers novos."))
+    [void]$body.Children.Add($sync.UI.DriverUpdates)
+    $sync.UI.DriverInstallButton = New-WSButton -Text "Instalar drivers selecionados" -Icon 0xE896 -Kind Primary -Margin '0,4,0,8' -OnClick {
+        $ids = @($sync.Controls['drivers'].Keys | Where-Object { $sync.Controls['drivers'][$_].IsChecked })
+        if ($ids.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um driver." | Out-Null; return }
+        Start-WSJob -Name "Instalando drivers" -Arguments @{ Ids = [string[]]$ids } -ScriptBlock { param($Ids) Install-WSDriverUpdates -Ids $Ids } -OnComplete {
+            $r = @($args[0])[-1]
+            if ($r) {
+                $msg = "$($r.Installed) de $($r.Total) driver(s) instalados."
+                if ($r.Reboot) { $msg += "`n`nReinicie o computador para concluir (bot$([char]0x00E3)o Reiniciar, no canto inferior direito)." }
+                Show-WSMessage -Message $msg -Title "Drivers" | Out-Null
+            }
+            Start-WSDriverSearch
+            Update-WSDriverProblems
+        } | Out-Null
+    }
+    $sync.UI.DriverInstallButton.HorizontalAlignment = 'Left'
+    $sync.UI.DriverInstallButton.Visibility = 'Collapsed'
+    [void]$body.Children.Add($sync.UI.DriverInstallButton)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas dos fabricantes" -Subtitle "Para placa de v$([char]0x00ED)deo, o driver do fabricante costuma ser mais novo que o do Windows Update." -Icon 0xE7F4))
+    $wrap = New-WSWrap
+    foreach ($t in @(
+            @{ T = "NVIDIA App"; D = "Drivers GeForce e RTX (site oficial)"; U = 'https://www.nvidia.com/pt-br/software/nvidia-app/' },
+            @{ T = "AMD Software: Adrenalin"; D = "Drivers Radeon e Ryzen (site oficial)"; U = 'https://www.amd.com/pt/support/download/drivers.html' },
+            @{ T = "Intel Driver & Support Assistant"; D = "Mant$([char]0x00E9)m drivers Intel (v$([char]0x00ED)deo, Wi-Fi, chipset) em dia"; K = 'inteldsa' },
+            @{ T = "Snappy Driver Installer"; D = "Pacote de drivers offline, $([char]0x00FA)til sem internet"; K = 'sdio' },
+            @{ T = "Display Driver Uninstaller"; D = "Remove completamente o driver de v$([char]0x00ED)deo antes de reinstalar"; K = 'ddu' })) {
+        [void]$wrap.Children.Add((New-WSActionTile -Title $t.T -Description $t.D -Icon 0xE7F4 -Tag $t -Width 300 -OnClick {
+                    $t = $this.Tag
+                    if ($t.U) { Start-Process $t.U; return }
+                    if ($t.K) {
+                        Start-WSJob -Name "Instalando $($t.T)" -Arguments @{ Key = $t.K } -ScriptBlock { param($Key) Invoke-WSApps -Keys @($Key) -Action install } | Out-Null
+                        return
+                    }
+                    Start-WSJob -Name "Instalando $($t.T)" -Arguments @{ Id = $t.A } -ScriptBlock { param($Id) Invoke-WSWingetPackage -Id $Id -Action install } | Out-Null
+                }))
+    }
+    [void]$body.Children.Add($wrap)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Drivers instalados" -Subtitle "Drivers de fabricantes neste computador. Os marcados como antigos podem ter vers$([char]0x00E3)o nova no site do fabricante." -Icon 0xE772))
+    $sync.UI.DriverListInfo = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Margin '0,0,0,8'
+    [void]$body.Children.Add($sync.UI.DriverListInfo)
+    $sync.UI.DriverList = New-WSStack
+    [void]$body.Children.Add($sync.UI.DriverList)
+
+    Update-WSDriverProblems
+    Update-WSInstalledDrivers
+}
+
+# ----------------------------------------------------- ISO personalizada ----
+function New-WSStepCard {
+    param([int]$Number, [string]$Title, [string]$Subtitle)
+    $card = New-WSCard -Padding '22,18' -Margin '0,0,0,14'
+    $s = New-WSStack
+    $head = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$head.ColumnDefinitions.Add($c0); [void]$head.ColumnDefinitions.Add($c1)
+    $circle = New-Object System.Windows.Controls.Border
+    $circle.Width = 30; $circle.Height = 30; $circle.CornerRadius = 15; $circle.VerticalAlignment = 'Top'
+    $circle.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $num = New-WSText -Text ([string]$Number) -Weight Bold -Brush AccentBrush
+    $num.HorizontalAlignment = 'Center'
+    $circle.Child = $num
+    [void]$head.Children.Add($circle)
+    $t = New-WSStack -Margin '14,2,0,0'
+    [void]$t.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold -Wrap))
+    if ($Subtitle) { [void]$t.Children.Add((New-WSText -Text $Subtitle -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0')) }
+    [System.Windows.Controls.Grid]::SetColumn($t, 1)
+    [void]$head.Children.Add($t)
+    [void]$s.Children.Add($head)
+    $content = New-WSStack -Margin '44,14,0,0'
+    [void]$s.Children.Add($content)
+    $card.Child = $s
+    return [pscustomobject]@{ Card = $card; Content = $content }
+}
+
+function Get-WSIsoOptions {
+    $c = $sync.Controls['iso']
+    $opt = @{}
+    foreach ($k in $c.Keys) { $opt[$k] = [bool]$c[$k].IsChecked }
+    $opt.UserName = $sync.UI.IsoUser.Text.Trim()
+    $opt.Password = $sync.UI.IsoPassword.Password
+    $skip = 'AppxMicrosoft_WindowsCalculator', 'AppxMicrosoft_WindowsAlarms', 'AppxMicrosoft_MicrosoftStickyNotes'
+    $opt.AppxList = @($sync.configs.appx.recommended | Where-Object { $_ -notin $skip } | ForEach-Object { $sync.configs.appx.items.$_.packageId } | Where-Object { $_ })
+    $info = $sync.IsoInfo
+    $ed = $info.Editions[$sync.UI.IsoEdition.SelectedIndex]
+    $opt.IsoPath = $info.IsoPath
+    $opt.Drive = $info.Drive
+    $opt.Wim = $info.Wim
+    $opt.Index = $ed.Index
+    $opt.Arch = $ed.Arch
+    $opt.WorkDir = $sync.UI.IsoWorkDir.Text.Trim()
+    return $opt
+}
+
+function Test-WSIsoReady {
+    if (-not $sync.IsoInfo) { Show-WSMessage -Message "Escolha primeiro o arquivo ISO do Windows (etapa 1)." -Title "ISO personalizada" -Icon Warning | Out-Null; return $false }
+    if ($sync.Controls['iso']['LocalAccount'].IsChecked) {
+        $u = $sync.UI.IsoUser.Text.Trim()
+        if ($u -and ($u -match '["/\\\[\]:;|=,+*?<>@%]' -or $u.Length -gt 20)) {
+            Show-WSMessage -Message "O nome de usu$([char]0x00E1)rio n$([char]0x00E3)o pode ter mais de 20 caracteres nem usar estes s$([char]0x00ED)mbolos: `" / \ [ ] : ; | = , + * ? < > @ %" -Title "Nome de usu$([char]0x00E1)rio" -Icon Warning | Out-Null
+            return $false
+        }
+    }
+    if (-not $sync.UI.IsoWorkDir.Text.Trim()) { Show-WSMessage -Message "Informe a pasta de trabalho." -Icon Warning | Out-Null; return $false }
+    return $true
+}
+
+function Update-WSIsoUsbList {
+    $sync.UI.IsoUsb.Items.Clear()
+    [void]$sync.UI.IsoUsb.Items.Add("Procurando pendrives...")
+    $sync.UI.IsoUsb.SelectedIndex = 0
+    Start-WSJob -Background -Name "Procurando pendrives" -ScriptBlock { @(Get-WSIsoUsbDisks) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ })
+        $sync.IsoUsbDisks = $list
+        $sync.UI.IsoUsb.Items.Clear()
+        if ($list.Count -eq 0) { [void]$sync.UI.IsoUsb.Items.Add("Nenhum pendrive de 8 GB ou mais encontrado") }
+        foreach ($d in $list) { [void]$sync.UI.IsoUsb.Items.Add(("Disco {0}: {1} ({2} GB)" -f $d.Number, $d.Name, $d.SizeGB)) }
+        $sync.UI.IsoUsb.SelectedIndex = 0
+    } | Out-Null
+}
+
+function Start-WSIsoBuild {
+    param([ValidateSet('Iso', 'Usb')][string]$Target)
+    if (-not (Test-WSIsoReady)) { return }
+    $opt = Get-WSIsoOptions
+    $args_ = @{ Options = $opt; Output = $null; Disk = -1; Reuse = $null }
+    if ($Target -eq 'Iso') {
+        $name = "Windows_WINSPEED_{0}.iso" -f (Get-Date -Format 'yyyy-MM-dd')
+        $out = Select-WSSaveFile -Filter "Imagem ISO (*.iso)|*.iso" -Title "Salvar a ISO personalizada" -FileName $name -Folder ([Environment]::GetFolderPath('Desktop'))
+        if (-not $out) { return }
+        $args_.Output = $out
+    } else {
+        $idx = $sync.UI.IsoUsb.SelectedIndex
+        if (-not $sync.IsoUsbDisks -or $idx -lt 0 -or $idx -ge @($sync.IsoUsbDisks).Count) {
+            Show-WSMessage -Message "Conecte um pendrive de pelo menos 8 GB e clique em Atualizar." -Title "Pendrive" -Icon Warning | Out-Null; return
+        }
+        $disk = @($sync.IsoUsbDisks)[$idx]
+        $msg = "TODOS os arquivos do pendrive ser$([char]0x00E3)o APAGADOS:`n`nDisco $($disk.Number): $($disk.Name) ($($disk.SizeGB) GB)`n`nTem certeza?"
+        if ((Show-WSMessage -Message $msg -Title "Apagar o pendrive" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
+        $args_.Disk = [int]$disk.Number
+    }
+    if ($sync.IsoBuilt -and (Test-Path (Join-Path $sync.IsoBuilt 'sources\install.wim'))) {
+        $answer = Show-WSMessage -Message "Os arquivos da instala$([char]0x00E7)$([char]0x00E3)o j$([char]0x00E1) foram preparados antes. Usar os mesmos arquivos (mais r$([char]0x00E1)pido)?`n`nEscolha N$([char]0x00E3)o se voc$([char]0x00EA) mudou as op$([char]0x00E7)$([char]0x00F5)es." -Title "ISO personalizada" -Buttons YesNo -Icon Question
+        if ($answer -eq 'Yes') { $args_.Reuse = $sync.IsoBuilt }
+    }
+    Start-WSJob -Name "Criando a instala$([char]0x00E7)$([char]0x00E3)o personalizada do Windows" -Arguments $args_ -ScriptBlock {
+        param($Options, $Output, $Disk, $Reuse)
+        $folder = $Reuse
+        if (-not $folder) {
+            $r = New-WSCustomIso -Options $Options
+            $folder = $r.Folder
+            $sync.IsoBuilt = $folder
+            $sync.IsoInfo = $null
+        }
+        if ($Output) { $result = Export-WSIsoFile -Folder $folder -Output $Output; return "ISO criada com sucesso:`n$result" }
+        if ($Disk -ge 0) { $usb = Write-WSIsoUsb -Folder $folder -DiskNumber $Disk; return "Pendrive pronto ($usb).`n`nPara instalar, ligue o computador pelo pendrive (menu de boot: F8, F11, F12 ou Esc, depende do fabricante)." }
+    } -OnComplete {
+        $msg = @($args[0] | Where-Object { $_ -is [string] })[-1]
+        if (-not $sync.IsoInfo) {
+            $sync.UI.IsoPath.Text = "A ISO original foi desmontada. Escolha de novo para criar outra vers$([char]0x00E3)o."
+            $sync.UI.IsoEdition.Items.Clear()
+        }
+        if ($msg) { Show-WSMessage -Message $msg -Title "ISO personalizada" | Out-Null }
+    } | Out-Null
+}
+
+function Build-WSIsoPage {
+    param($Page)
+    $body = $Page.Body
+    [void]$body.Children.Add((New-WSText -Text "Monte um instalador do Windows 10/11 sem bloatware, sem exig$([char]0x00EA)ncia de TPM e com conta local. Nada muda neste computador: o resultado $([char]0x00E9) um arquivo ISO ou um pendrive para instalar onde quiser. A escolha do disco durante a instala$([char]0x00E7)$([char]0x00E3)o continua manual, por seguran$([char]0x00E7)a." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,14'))
+
+    # 1. ISO
+    $s1 = New-WSStepCard -Number 1 -Title "Escolha a ISO oficial do Windows" -Subtitle "Baixe no site da Microsoft (gratuito) e selecione o arquivo aqui."
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Escolher arquivo ISO" -Icon 0xE8E5 -Kind Primary -OnClick {
+                $file = Select-WSOpenFile -Filter "Imagem ISO (*.iso)|*.iso" -Title "Escolha a ISO do Windows"
+                if (-not $file) { return }
+                $old = $sync.IsoInfo
+                $sync.IsoInfo = $null
+                $sync.UI.IsoPath.Text = "Abrindo $file ..."
+                $sync.UI.IsoEdition.Items.Clear()
+                Start-WSJob -Name "Lendo a ISO" -Arguments @{ Path = $file; Old = $(if ($old) { $old.IsoPath }) } -ScriptBlock {
+                    param($Path, $Old)
+                    if ($Old -and $Old -ne $Path) { Dismount-WSIso -IsoPath $Old }
+                    Get-WSIsoInfo -IsoPath $Path
+                } -OnComplete {
+                    $info = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Editions'] })[-1]
+                    if (-not $info) { $sync.UI.IsoPath.Text = "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ler a ISO. Veja o registro para detalhes."; return }
+                    $sync.IsoInfo = $info
+                    $sync.UI.IsoPath.Text = "$($info.IsoPath)  (montada em $($info.Drive))"
+                    $sync.UI.IsoEdition.Items.Clear()
+                    $sel = 0; $i = 0
+                    foreach ($e in $info.Editions) {
+                        [void]$sync.UI.IsoEdition.Items.Add(("{0}  ({1}, {2}, {3} GB)" -f $e.Name, $e.Arch, $e.Language, $e.SizeGB))
+                        if ($e.EditionId -eq 'Professional') { $sel = $i }
+                        $i++
+                    }
+                    $sync.UI.IsoEdition.SelectedIndex = $sel
+                    $sync.UI.IsoEditionRow.Visibility = 'Visible'
+                    if (-not $info.Win11) { Write-WSLog "A ISO n$([char]0x00E3)o parece ser do Windows 11. As op$([char]0x00E7)$([char]0x00F5)es de requisitos s$([char]0x00F3) se aplicam ao Windows 11." -Level WARN }
+                } | Out-Null
+            }))
+    $dl = New-WSButton -Text "Baixar a ISO no site da Microsoft" -Icon 0xE896 -OnClick { Start-Process 'https://www.microsoft.com/pt-br/software-download/windows11' }
+    [void]$row.Children.Add($dl)
+    [void]$s1.Content.Children.Add($row)
+    $sync.UI.IsoPath = New-WSText -Text "Nenhuma ISO escolhida." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'
+    [void]$s1.Content.Children.Add($sync.UI.IsoPath)
+    $edRow = New-WSStack -Margin '0,10,0,0'
+    [void]$edRow.Children.Add((New-WSText -Text "Edi$([char]0x00E7)$([char]0x00E3)o que ser$([char]0x00E1) instalada" -Weight SemiBold -Margin '0,0,0,6'))
+    $sync.UI.IsoEdition = New-Object System.Windows.Controls.ComboBox
+    $sync.UI.IsoEdition.MaxWidth = 520
+    $sync.UI.IsoEdition.HorizontalAlignment = 'Left'
+    $sync.UI.IsoEdition.MinWidth = 360
+    [void]$edRow.Children.Add($sync.UI.IsoEdition)
+    [void]$edRow.Children.Add((New-WSText -Text "S$([char]0x00F3) essa edi$([char]0x00E7)$([char]0x00E3)o fica no instalador, o que deixa o arquivo bem menor. Com licen$([char]0x00E7)a digital (j$([char]0x00E1) ativada antes), a mesma edi$([char]0x00E7)$([char]0x00E3)o ativa sozinha." -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,6,0,0'))
+    $edRow.Visibility = 'Collapsed'
+    $sync.UI.IsoEditionRow = $edRow
+    [void]$s1.Content.Children.Add($edRow)
+    [void]$body.Children.Add($s1.Card)
+
+    # 2. Opcoes
+    $s2 = New-WSStepCard -Number 2 -Title "Personalize o Windows" -Subtitle "Tudo $([char]0x00E9) aplicado na pr$([char]0x00F3)pria imagem, antes da instala$([char]0x00E7)$([char]0x00E3)o."
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
+    $sync.Controls['iso'] = @{}
+    foreach ($o in @(
+            @{ K = 'Bypass'; T = "Instalar em qualquer PC"; D = "Sem exigir TPM 2.0, Secure Boot, processador da lista e 4 GB de RAM (Windows 11)."; On = $true; B = "Popular" },
+            @{ K = 'LocalAccount'; T = "Conta local, sem conta Microsoft"; D = "Cria o usu$([char]0x00E1)rio abaixo e pula as telas de login online."; On = $true },
+            @{ K = 'RemoveBloat'; T = "Remover bloatware"; D = "Clipchamp, Not$([char]0x00ED)cias, Clima, Solitaire, Copilot, Dev Home, Power Automate e outros."; On = $true },
+            @{ K = 'Privacy'; T = "Privacidade e sem an$([char]0x00FA)ncios"; D = "Telemetria m$([char]0x00ED)nima, sem Copilot, sem sugest$([char]0x00F5)es no Iniciar e sem apps instalados sozinhos."; On = $true },
+            @{ K = 'Brazil'; T = "Padr$([char]0x00E3)o brasileiro"; D = "Teclado ABNT2, hor$([char]0x00E1)rio de Bras$([char]0x00ED)lia e formatos de data e moeda do Brasil."; On = $true },
+            @{ K = 'NoBitLocker'; T = "Sem criptografia autom$([char]0x00E1)tica do disco"; D = "Evita perder arquivos se a chave de recupera$([char]0x00E7)$([char]0x00E3)o do BitLocker for esquecida."; On = $true },
+            @{ K = 'ShowExtensions'; T = "Mostrar extens$([char]0x00F5)es de arquivo"; D = "Exibe .exe, .pdf, .docx e evita cair em arquivos falsos."; On = $true },
+            @{ K = 'RemoveOneDrive'; T = "Sem OneDrive"; D = "O OneDrive n$([char]0x00E3)o $([char]0x00E9) instalado para os usu$([char]0x00E1)rios."; On = $false },
+            @{ K = 'TaskbarLeft'; T = "Menu Iniciar $([char]0x00E0) esquerda"; D = "Barra de tarefas alinhada como no Windows 10."; On = $false },
+            @{ K = 'ClassicMenu'; T = "Menu de contexto cl$([char]0x00E1)ssico"; D = "Bot$([char]0x00E3)o direito completo, sem o `"Mostrar mais op$([char]0x00E7)$([char]0x00F5)es`"."; On = $false },
+            @{ K = 'Drivers'; T = "Incluir os drivers deste PC"; D = "Ideal para reinstalar neste mesmo computador: Wi-Fi, rede e SSD funcionam na hora."; On = $false })) {
+        $row = New-WSCheckRow -Group iso -Key $o.K -Title $o.T -Description $o.D -Badge $o.B -BadgeBrush SuccessBrush
+        $sync.Controls['iso'][$o.K].IsChecked = $o.On
+        [void]$grid.Children.Add($row)
+    }
+    [void]$s2.Content.Children.Add($grid)
+
+    $acc = New-WSWrap -Margin '0,6,0,0'
+    $u = New-WSStack -Margin '0,0,16,8'
+    [void]$u.Children.Add((New-WSText -Text "Nome do usu$([char]0x00E1)rio" -Weight SemiBold -Margin '0,0,0,6'))
+    $sync.UI.IsoUser = New-Object System.Windows.Controls.TextBox
+    $sync.UI.IsoUser.Width = 240
+    $sync.UI.IsoUser.Text = 'Usuario'
+    $sync.UI.IsoUser.MaxLength = 20
+    [void]$u.Children.Add($sync.UI.IsoUser)
+    [void]$acc.Children.Add($u)
+    $pw = New-WSStack -Margin '0,0,16,8'
+    [void]$pw.Children.Add((New-WSText -Text "Senha (opcional)" -Weight SemiBold -Margin '0,0,0,6'))
+    $sync.UI.IsoPassword = New-Object System.Windows.Controls.PasswordBox
+    $sync.UI.IsoPassword.Width = 240
+    [void]$pw.Children.Add($sync.UI.IsoPassword)
+    [void]$acc.Children.Add($pw)
+    [void]$s2.Content.Children.Add($acc)
+    [void]$s2.Content.Children.Add((New-WSText -Text "A senha fica gravada no arquivo de instala$([char]0x00E7)$([char]0x00E3)o: use uma senha provis$([char]0x00F3)ria e troque depois. Deixe em branco para entrar sem senha." -Size 11.5 -Brush SubTextBrush -Wrap))
+    $sync.Controls['iso']['LocalAccount'].Add_Click({ $sync.UI.IsoUser.IsEnabled = $sync.UI.IsoPassword.IsEnabled = [bool]$this.IsChecked })
+    [void]$body.Children.Add($s2.Card)
+
+    # 3. Gerar
+    $s3 = New-WSStepCard -Number 3 -Title "Crie o instalador" -Subtitle "Leva de 15 a 40 minutos e precisa de cerca de 20 GB livres na pasta de trabalho."
+    $wd = New-WSWrap
+    [void]$wd.Children.Add((New-WSText -Text "Pasta de trabalho" -Weight SemiBold -Margin '0,0,12,8'))
+    $sync.UI.IsoWorkDir = New-Object System.Windows.Controls.TextBox
+    $sync.UI.IsoWorkDir.Width = 300
+    $sync.UI.IsoWorkDir.Margin = '0,0,8,8'
+    $sync.UI.IsoWorkDir.Text = Join-Path $env:SystemDrive 'WINSPEED_ISO'
+    [void]$wd.Children.Add($sync.UI.IsoWorkDir)
+    [void]$wd.Children.Add((New-WSButton -Text "Alterar" -Icon 0xE8DA -OnClick {
+                $f = Select-WSFolder -Description "Escolha a pasta de trabalho (precisa de uns 20 GB livres)"
+                if ($f) { $sync.UI.IsoWorkDir.Text = Join-Path $f 'WINSPEED_ISO' }
+            }))
+    [void]$s3.Content.Children.Add($wd)
+
+    $out = New-WSUniformGrid -Columns 2 -MinItemWidth 330
+    $isoCard = New-WSCard -Padding '16' -Margin '0,6,10,0'
+    $ic = New-WSStack
+    [void]$ic.Children.Add((New-WSText -Text "Arquivo ISO" -Size 14 -Weight SemiBold))
+    [void]$ic.Children.Add((New-WSText -Text "Para usar no Ventoy, Rufus, m$([char]0x00E1)quina virtual ou guardar para depois." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,12'))
+    $b = New-WSButton -Text "Criar arquivo ISO" -Icon 0xEDA2 -Kind Primary -Margin '0' -OnClick { Start-WSIsoBuild -Target Iso }
+    $b.HorizontalAlignment = 'Left'
+    [void]$ic.Children.Add($b)
+    $isoCard.Child = $ic
+    [void]$out.Children.Add($isoCard)
+    $usbCard = New-WSCard -Padding '16' -Margin '0,6,10,0'
+    $uc = New-WSStack
+    [void]$uc.Children.Add((New-WSText -Text "Pendrive de instala$([char]0x00E7)$([char]0x00E3)o" -Size 14 -Weight SemiBold))
+    [void]$uc.Children.Add((New-WSText -Text "M$([char]0x00ED)nimo de 8 GB. Todo o conte$([char]0x00FA)do do pendrive ser$([char]0x00E1) apagado." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,10'))
+    $usbRow = New-WSWrap
+    $sync.UI.IsoUsb = New-Object System.Windows.Controls.ComboBox
+    $sync.UI.IsoUsb.Width = 250
+    $sync.UI.IsoUsb.Margin = '0,0,8,8'
+    [void]$usbRow.Children.Add($sync.UI.IsoUsb)
+    [void]$usbRow.Children.Add((New-WSButton -Text "Atualizar" -Icon 0xE72C -OnClick { Update-WSIsoUsbList }))
+    [void]$uc.Children.Add($usbRow)
+    $b2 = New-WSButton -Text "Gravar no pendrive" -Icon 0xE88E -Kind Primary -Margin '0' -OnClick { Start-WSIsoBuild -Target Usb }
+    $b2.HorizontalAlignment = 'Left'
+    [void]$uc.Children.Add($b2)
+    $usbCard.Child = $uc
+    [void]$out.Children.Add($usbCard)
+    [void]$s3.Content.Children.Add($out)
+    [void]$body.Children.Add($s3.Card)
+
+    Update-WSIsoUsbList
+}
+
+#endregion
+
 #region Window.ps1
 # ============================================================================
 #  Janela principal: navegacao, pesquisa, registro e temporizador
@@ -2922,7 +4165,9 @@ $WSPages = [ordered]@{
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicializa$([char]0x00E7)$([char]0x00E3)o"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e pain$([char]0x00E9)is cl$([char]0x00E1)ssicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualiza$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
+    Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e fa$([char]0x00E7)a backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
     Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
+    Iso       = @{ Nav = 'NavIso'; Title = "ISO personalizada"; Subtitle = "Crie uma instala$([char]0x00E7)$([char]0x00E3)o do Windows mais leve, sem bloatware e sem exig$([char]0x00EA)ncias"; Build = 'Build-WSIsoPage'; Search = $false }
     Settings  = @{ Nav = 'NavSettings'; Title = "Configura$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Prefer$([char]0x00EA)ncias do WINSPEED, backup das sele$([char]0x00E7)$([char]0x00F5)es e informa$([char]0x00E7)$([char]0x00F5)es"; Build = 'Build-WSSettingsPage'; Search = $false }
 }
 
@@ -3038,6 +4283,76 @@ function Update-WSUi {
         $sync.LastDot = $dot
     }
     Update-WSJobs
+    Update-WSRestartIndicator
+}
+
+# ---------------------------------------------------- Reiniciar/desligar ----
+function Update-WSRestartIndicator {
+    $pending = [bool]$sync.RestartNeeded
+    if ($sync.RestartShown -eq $pending) { return }
+    $sync.RestartShown = $pending
+    if ($pending) {
+        $sync.UI.RestartDot.Visibility = 'Visible'
+        $sync.UI.RestartButtonText.Text = "Reiniciar (pendente)"
+        $sync.UI.BtnRestart.ToolTip = "Algumas altera$([char]0x00E7)$([char]0x00F5)es s$([char]0x00F3) ter$([char]0x00E3)o efeito depois de reiniciar o computador"
+    } else {
+        $sync.UI.RestartDot.Visibility = 'Collapsed'
+        $sync.UI.RestartButtonText.Text = "Reiniciar"
+        $sync.UI.BtnRestart.ToolTip = "Reiniciar, abrir a BIOS/UEFI ou desligar o computador"
+    }
+}
+
+function Start-WSPendingRebootCheck {
+    Start-WSJob -Background -Name "Verificando rein$([char]0x00ED)cio pendente" -ScriptBlock { Test-WSPendingReboot } -OnComplete {
+        $r = @($args[0])[0]
+        if ($r -and $r.Pending) {
+            $sync.RestartNeeded = $true
+            $sync.RestartReasons = @($r.Reasons)
+        }
+    } | Out-Null
+}
+
+function Show-WSRestartPanel {
+    $info = "Salve seus arquivos abertos antes de continuar."
+    if ($sync.RestartNeeded) {
+        $why = if ($sync.RestartReasons) { " (" + ((@($sync.RestartReasons) | Select-Object -Unique) -join ', ') + ")" } else { "" }
+        $info = "O Windows est$([char]0x00E1) aguardando um rein$([char]0x00ED)cio para concluir altera$([char]0x00E7)$([char]0x00F5)es$why. " + $info
+    }
+    $sync.UI.RestartInfo.Text = $info
+    $opts = $sync.UI.RestartOptions
+    if ($opts.Children.Count -eq 0) {
+        foreach ($o in @(
+                @{ T = "Reiniciar agora"; D = "Fecha os programas e reinicia o Windows"; I = 0xE777; M = 'Restart'; K = 'Primary' },
+                @{ T = "Reiniciar na BIOS/UEFI"; D = "Abre a configura$([char]0x00E7)$([char]0x00E3)o da placa-m$([char]0x00E3)e (boot, virtualiza$([char]0x00E7)$([char]0x00E3)o, XMP)"; I = 0xE950; M = 'Firmware'; K = 'Secondary' },
+                @{ T = "Op$([char]0x00E7)$([char]0x00F5)es avan$([char]0x00E7)adas de inicializa$([char]0x00E7)$([char]0x00E3)o"; D = "Modo de seguran$([char]0x00E7)a, reparo de inicializa$([char]0x00E7)$([char]0x00E3)o e restaura$([char]0x00E7)$([char]0x00E3)o"; I = 0xE90F; M = 'Advanced'; K = 'Secondary' },
+                @{ T = "Desligar"; D = "Desliga o computador"; I = 0xE7E8; M = 'Shutdown'; K = 'Secondary' })) {
+            $tile = New-WSActionTile -Title $o.T -Description $o.D -Icon $o.I -Tag $o.M -Width 410 -Kind $o.K -OnClick { Invoke-WSRestartChoice -Mode ([string]$this.Tag) }
+            $tile.Margin = '0,0,0,8'
+            [void]$opts.Children.Add($tile)
+        }
+    }
+    $sync.UI.RestartOverlay.Visibility = 'Visible'
+}
+
+function Hide-WSRestartPanel { $sync.UI.RestartOverlay.Visibility = 'Collapsed' }
+
+function Invoke-WSRestartChoice {
+    param([string]$Mode)
+    if ($sync.Busy) {
+        $answer = Show-WSMessage -Message "Uma tarefa ainda est$([char]0x00E1) em andamento e pode ficar incompleta. Continuar mesmo assim?" -Title "Tarefa em andamento" -Buttons YesNo -Icon Warning
+        if ($answer -ne 'Yes') { return }
+    }
+    $label = switch ($Mode) { 'Restart' { "reiniciar" } 'Firmware' { "reiniciar na BIOS/UEFI" } 'Advanced' { "reiniciar nas op$([char]0x00E7)$([char]0x00F5)es avan$([char]0x00E7)adas" } 'Shutdown' { "desligar" } }
+    if (-not (Confirm-WSAction -Message "Os programas abertos ser$([char]0x00E3)o fechados e o computador vai $label agora. Continuar?" -Title "Confirmar")) { return }
+    try {
+        Write-WSLog "Usu$([char]0x00E1)rio escolheu: $label" -Level OK
+        Restart-WSComputer -Mode $Mode
+        Hide-WSRestartPanel
+        Set-WSStatus -Text "O computador vai $label em instantes..." -Percent -2
+    } catch {
+        Write-WSLog $_.Exception.Message -Level WARN
+        Show-WSMessage -Message $_.Exception.Message -Title "N$([char]0x00E3)o foi poss$([char]0x00ED)vel $label" -Icon Warning | Out-Null
+    }
 }
 
 function Initialize-WSWindow {
@@ -3106,6 +4421,13 @@ function Initialize-WSWindow {
     # Registro
     $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
 
+    # Reiniciar / desligar
+    $sync.UI.BtnRestart.Add_Click({ Show-WSRestartPanel })
+    $sync.UI.BtnRestartClose.Add_Click({ Hide-WSRestartPanel })
+    $sync.UI.RestartOverlay.Add_MouseLeftButtonDown({
+            if ($_.OriginalSource -eq $sync.UI.RestartOverlay) { Hide-WSRestartPanel }
+        })
+
     # Temporizador da interface
     $sync.Timer = New-Object System.Windows.Threading.DispatcherTimer
     $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
@@ -3115,6 +4437,7 @@ function Initialize-WSWindow {
 
     # Atalhos de teclado: Ctrl+F pesquisa, F5 recarrega informacoes
     $window.Add_KeyDown({
+            if ($_.Key -eq 'Escape' -and $sync.UI.RestartOverlay.Visibility -eq 'Visible') { Hide-WSRestartPanel; return }
             if ($_.Key -eq 'F' -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
                 if ($sync.UI.SearchHost.Visibility -eq 'Visible') { [void]$sync.UI.SearchBox.Focus() }
             }
@@ -4979,6 +6302,15 @@ $sync.configs.apps = @'
     "winget": "SlackTechnologies.Slack",
     "choco": "slack",
     "link": "https://slack.com/",
+    "foss": false
+  },
+  "inteldsa": {
+    "name": "Intel Driver & Support Assistant",
+    "category": "Utilit\u00e1rios",
+    "description": "Encontra e instala drivers Intel atualizados (v\u00eddeo, Wi-Fi, Bluetooth, chipset).",
+    "winget": "Intel.IntelDriverAndSupportAssistant",
+    "choco": "intel-dsa",
+    "link": "https://www.intel.com.br/content/www/br/pt/support/detect.html",
     "foss": false
   },
   "sdio": {
@@ -8534,6 +9866,28 @@ $inputXML = @'
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style TargetType="PasswordBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource InputBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <!-- ===== ComboBox ===== -->
         <Style x:Key="ComboToggle" TargetType="ToggleButton">
@@ -8703,7 +10057,10 @@ $inputXML = @'
                             <TextBlock Text="SISTEMA" Style="{StaticResource NavHeader}"/>
                             <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavUpdates" Content="Atualiza&#xE7;&#xF5;es" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavDrivers" Content="Drivers" Tag="&#xE772;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavNetwork" Content="Rede e energia" Tag="&#xE968;" Style="{StaticResource NavButton}"/>
+                            <TextBlock Text="FERRAMENTAS" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavIso" Content="ISO personalizada" Tag="&#xEDA2;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavSettings" Content="Configura&#xE7;&#xF5;es" Tag="&#xE713;" Style="{StaticResource NavButton}"/>
                         </StackPanel>
                     </ScrollViewer>
@@ -8771,17 +10128,49 @@ $inputXML = @'
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
-                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
+                        <Button x:Name="BtnRestart" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
+                                Margin="0,0,8,0" ToolTip="Reiniciar, abrir a BIOS/UEFI ou desligar o computador">
+                            <StackPanel Orientation="Horizontal">
+                                <Grid>
+                                    <TextBlock Text="&#xE7E8;" Style="{StaticResource Icon}" FontSize="13"/>
+                                    <Ellipse x:Name="RestartDot" Width="7" Height="7" Fill="{DynamicResource WarningBrush}" HorizontalAlignment="Right"
+                                             VerticalAlignment="Top" Margin="0,-3,-4,0" Visibility="Collapsed"/>
+                                </Grid>
+                                <TextBlock x:Name="RestartButtonText" Text="Reiniciar" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnToggleLog" Grid.Column="4" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
                                 <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>
                             </StackPanel>
                         </Button>
                     </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ================= Reiniciar / desligar ================= -->
+            <Grid x:Name="RestartOverlay" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#99000000">
+                <Border Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="14"
+                        Padding="24,20,24,14" HorizontalAlignment="Center" VerticalAlignment="Center" Width="460">
+                    <StackPanel>
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE7E8;" Style="{StaticResource Icon}" FontSize="18" Foreground="{DynamicResource AccentBrush}"/>
+                                <TextBlock Text="Reiniciar ou desligar" FontSize="18" FontWeight="SemiBold" Margin="12,0,0,0"/>
+                            </StackPanel>
+                            <Button x:Name="BtnRestartClose" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" ToolTip="Fechar (Esc)">
+                                <TextBlock Text="&#xE8BB;" Style="{StaticResource Icon}" FontSize="10"/>
+                            </Button>
+                        </Grid>
+                        <TextBlock x:Name="RestartInfo" Style="{StaticResource SubText}" TextWrapping="Wrap" FontSize="12.5" Margin="0,10,0,16"/>
+                        <StackPanel x:Name="RestartOptions"/>
+                    </StackPanel>
                 </Border>
             </Grid>
         </Grid>
@@ -8817,6 +10206,7 @@ $window.Add_ContentRendered({
     })
 
 Show-WSPage -Name 'Home'
+Start-WSPendingRebootCheck
 $sync.Timer.Start()
 [void]$window.ShowDialog()
 

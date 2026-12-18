@@ -12,7 +12,9 @@ $WSPages = [ordered]@{
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicialização"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e painéis clássicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualizações"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
+    Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e faça backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
     Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
+    Iso       = @{ Nav = 'NavIso'; Title = "ISO personalizada"; Subtitle = "Crie uma instalação do Windows mais leve, sem bloatware e sem exigências"; Build = 'Build-WSIsoPage'; Search = $false }
     Settings  = @{ Nav = 'NavSettings'; Title = "Configurações"; Subtitle = "Preferências do WINSPEED, backup das seleções e informações"; Build = 'Build-WSSettingsPage'; Search = $false }
 }
 
@@ -128,6 +130,76 @@ function Update-WSUi {
         $sync.LastDot = $dot
     }
     Update-WSJobs
+    Update-WSRestartIndicator
+}
+
+# ---------------------------------------------------- Reiniciar/desligar ----
+function Update-WSRestartIndicator {
+    $pending = [bool]$sync.RestartNeeded
+    if ($sync.RestartShown -eq $pending) { return }
+    $sync.RestartShown = $pending
+    if ($pending) {
+        $sync.UI.RestartDot.Visibility = 'Visible'
+        $sync.UI.RestartButtonText.Text = "Reiniciar (pendente)"
+        $sync.UI.BtnRestart.ToolTip = "Algumas alterações só terão efeito depois de reiniciar o computador"
+    } else {
+        $sync.UI.RestartDot.Visibility = 'Collapsed'
+        $sync.UI.RestartButtonText.Text = "Reiniciar"
+        $sync.UI.BtnRestart.ToolTip = "Reiniciar, abrir a BIOS/UEFI ou desligar o computador"
+    }
+}
+
+function Start-WSPendingRebootCheck {
+    Start-WSJob -Background -Name "Verificando reinício pendente" -ScriptBlock { Test-WSPendingReboot } -OnComplete {
+        $r = @($args[0])[0]
+        if ($r -and $r.Pending) {
+            $sync.RestartNeeded = $true
+            $sync.RestartReasons = @($r.Reasons)
+        }
+    } | Out-Null
+}
+
+function Show-WSRestartPanel {
+    $info = "Salve seus arquivos abertos antes de continuar."
+    if ($sync.RestartNeeded) {
+        $why = if ($sync.RestartReasons) { " (" + ((@($sync.RestartReasons) | Select-Object -Unique) -join ', ') + ")" } else { "" }
+        $info = "O Windows está aguardando um reinício para concluir alterações$why. " + $info
+    }
+    $sync.UI.RestartInfo.Text = $info
+    $opts = $sync.UI.RestartOptions
+    if ($opts.Children.Count -eq 0) {
+        foreach ($o in @(
+                @{ T = "Reiniciar agora"; D = "Fecha os programas e reinicia o Windows"; I = 0xE777; M = 'Restart'; K = 'Primary' },
+                @{ T = "Reiniciar na BIOS/UEFI"; D = "Abre a configuração da placa-mãe (boot, virtualização, XMP)"; I = 0xE950; M = 'Firmware'; K = 'Secondary' },
+                @{ T = "Opções avançadas de inicialização"; D = "Modo de segurança, reparo de inicialização e restauração"; I = 0xE90F; M = 'Advanced'; K = 'Secondary' },
+                @{ T = "Desligar"; D = "Desliga o computador"; I = 0xE7E8; M = 'Shutdown'; K = 'Secondary' })) {
+            $tile = New-WSActionTile -Title $o.T -Description $o.D -Icon $o.I -Tag $o.M -Width 410 -Kind $o.K -OnClick { Invoke-WSRestartChoice -Mode ([string]$this.Tag) }
+            $tile.Margin = '0,0,0,8'
+            [void]$opts.Children.Add($tile)
+        }
+    }
+    $sync.UI.RestartOverlay.Visibility = 'Visible'
+}
+
+function Hide-WSRestartPanel { $sync.UI.RestartOverlay.Visibility = 'Collapsed' }
+
+function Invoke-WSRestartChoice {
+    param([string]$Mode)
+    if ($sync.Busy) {
+        $answer = Show-WSMessage -Message "Uma tarefa ainda está em andamento e pode ficar incompleta. Continuar mesmo assim?" -Title "Tarefa em andamento" -Buttons YesNo -Icon Warning
+        if ($answer -ne 'Yes') { return }
+    }
+    $label = switch ($Mode) { 'Restart' { "reiniciar" } 'Firmware' { "reiniciar na BIOS/UEFI" } 'Advanced' { "reiniciar nas opções avançadas" } 'Shutdown' { "desligar" } }
+    if (-not (Confirm-WSAction -Message "Os programas abertos serão fechados e o computador vai $label agora. Continuar?" -Title "Confirmar")) { return }
+    try {
+        Write-WSLog "Usuário escolheu: $label" -Level OK
+        Restart-WSComputer -Mode $Mode
+        Hide-WSRestartPanel
+        Set-WSStatus -Text "O computador vai $label em instantes..." -Percent -2
+    } catch {
+        Write-WSLog $_.Exception.Message -Level WARN
+        Show-WSMessage -Message $_.Exception.Message -Title "Não foi possível $label" -Icon Warning | Out-Null
+    }
 }
 
 function Initialize-WSWindow {
@@ -196,6 +268,13 @@ function Initialize-WSWindow {
     # Registro
     $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
 
+    # Reiniciar / desligar
+    $sync.UI.BtnRestart.Add_Click({ Show-WSRestartPanel })
+    $sync.UI.BtnRestartClose.Add_Click({ Hide-WSRestartPanel })
+    $sync.UI.RestartOverlay.Add_MouseLeftButtonDown({
+            if ($_.OriginalSource -eq $sync.UI.RestartOverlay) { Hide-WSRestartPanel }
+        })
+
     # Temporizador da interface
     $sync.Timer = New-Object System.Windows.Threading.DispatcherTimer
     $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
@@ -205,6 +284,7 @@ function Initialize-WSWindow {
 
     # Atalhos de teclado: Ctrl+F pesquisa, F5 recarrega informacoes
     $window.Add_KeyDown({
+            if ($_.Key -eq 'Escape' -and $sync.UI.RestartOverlay.Visibility -eq 'Visible') { Hide-WSRestartPanel; return }
             if ($_.Key -eq 'F' -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
                 if ($sync.UI.SearchHost.Visibility -eq 'Visible') { [void]$sync.UI.SearchBox.Focus() }
             }

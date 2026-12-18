@@ -104,6 +104,15 @@ $sync.UI.NavTweaks.IsChecked = $true
 Save-Shot '32-Ajustes-claro'
 Set-WSTheme -Theme Dark
 
+# Painel de reiniciar/desligar (so abre, nao executa nada)
+$sync.RestartNeeded = $true
+Wait-UI 300
+Show-WSRestartPanel
+Save-Shot '35-Reiniciar'
+if ($sync.UI.RestartOptions.Children.Count -ne 4) { $failures.Add('Painel de reiniciar sem as 4 opcoes') }
+Hide-WSRestartPanel
+$sync.RestartNeeded = $false
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true
@@ -116,7 +125,47 @@ foreach ($check in @(
         @{ N = 'Get-WSStartupItems'; S = { Get-WSStartupItems } },
         @{ N = 'Get-WSInstalledAppx'; S = { Get-WSInstalledAppx } },
         @{ N = 'Measure-WSCleanup'; S = { Measure-WSCleanup } },
-        @{ N = 'Test-WSDNSLatency'; S = { Test-WSDNSLatency } })) {
+        @{ N = 'Test-WSDNSLatency'; S = { Test-WSDNSLatency } },
+        @{ N = 'Test-WSPendingReboot'; S = { Test-WSPendingReboot } },
+        @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) } },
+        @{ N = 'Get-WSInstalledDrivers'; S = { $d = @(Get-WSInstalledDrivers); "$($d.Count) drivers" } },
+        @{ N = 'Get-WSIsoUsbDisks'; S = { @(Get-WSIsoUsbDisks) } },
+        @{ N = 'Find-WSOscdimg'; S = { Find-WSOscdimg } },
+        @{ N = 'New-WSAutounattend'; S = {
+                $opt = @{ Bypass = $true; LocalAccount = $true; UserName = "Jos$([char]0xE9) & Cia"; Password = 'a<b>"c'; Privacy = $true; Brazil = $true }
+                $x = [xml](New-WSAutounattend -Options $opt -Arch x64 -Language pt-BR)
+                $ns = New-Object System.Xml.XmlNamespaceManager($x.NameTable); $ns.AddNamespace('u', 'urn:schemas-microsoft-com:unattend')
+                $name = $x.SelectSingleNode('//u:LocalAccount/u:Name', $ns).InnerText
+                if ($name -ne $opt.UserName) { throw "Nome do usuario errado no XML: $name" }
+                $cmds = @($x.SelectNodes('//u:SynchronousCommand', $ns)).Count
+                if ($cmds -ne 2) { throw "Esperava 2 comandos de primeiro login, veio $cmds" }
+                $x.OuterXml.Length
+            } },
+        @{ N = 'Get-WSFirstLogonScript'; S = {
+                $code = Get-WSFirstLogonScript -Options @{ RemoveBloat = $true; AppxList = @('Microsoft.BingNews'); RemoveOneDrive = $true; Privacy = $true }
+                $errs = $null; [void][System.Management.Automation.PSParser]::Tokenize($code, [ref]$errs)
+                if ($errs.Count) { throw "Script de primeiro login invalido: $($errs[0].Message)" }
+                $code.Length
+            } },
+        @{ N = 'Edit-WSOfflineRegistry'; S = {
+                # Registro "offline" falso: hives criados com reg save
+                $fake = Join-Path $env:TEMP 'ws_offline'
+                Remove-Item $fake -Recurse -Force -ErrorAction SilentlyContinue
+                New-Item "$fake\Windows\System32\config", "$fake\Users\Default" -ItemType Directory -Force | Out-Null
+                & reg.exe add 'HKCU\Software\WSHiveSeed' /v x /t REG_DWORD /d 1 /f | Out-Null
+                foreach ($f in "$fake\Windows\System32\config\SOFTWARE", "$fake\Windows\System32\config\SYSTEM", "$fake\Users\Default\NTUSER.DAT") {
+                    & reg.exe save 'HKCU\Software\WSHiveSeed' $f /y | Out-Null
+                }
+                & reg.exe delete 'HKCU\Software\WSHiveSeed' /f | Out-Null
+                $opt = @{ Bypass = $true; LocalAccount = $true; Privacy = $true; NoBitLocker = $true; RemoveOneDrive = $true; TaskbarLeft = $true; ShowExtensions = $true; ClassicMenu = $true }
+                Edit-WSOfflineRegistry -MountDir $fake -Options $opt
+                & reg.exe load 'HKLM\WS_CHECK' "$fake\Windows\System32\config\SYSTEM" | Out-Null
+                $v = (Get-ItemProperty 'HKLM:\WS_CHECK\Setup\LabConfig' -ErrorAction SilentlyContinue).BypassTPMCheck
+                [GC]::Collect(); Start-Sleep 1
+                & reg.exe unload 'HKLM\WS_CHECK' | Out-Null
+                if ($v -ne 1) { throw "BypassTPMCheck nao foi gravado no hive offline" }
+                'hives editados e descarregados'
+            } })) {
     try {
         $r = & $check.S
         Write-Host ("{0}: OK ({1})" -f $check.N, (($r | ConvertTo-Json -Depth 2 -Compress) -replace '(.{300}).+', '$1...'))
@@ -125,6 +174,14 @@ foreach ($check in @(
     }
 }
 
+# Busca de drivers no Windows Update (pode nao funcionar no executor do GitHub: so informativo)
+try {
+    $ps = [PowerShell]::Create(); $ps.RunspacePool = $sync.RunspacePool
+    [void]$ps.AddScript('@(Find-WSDriverUpdates).Count')
+    $h = $ps.BeginInvoke()
+    if ($h.AsyncWaitHandle.WaitOne(240000)) { Write-Host "Find-WSDriverUpdates: $($ps.EndInvoke($h)) drivers" } else { Write-Host 'Find-WSDriverUpdates: sem resposta em 4 minutos (ignorado)'; $ps.Stop() }
+} catch { Write-Host "Find-WSDriverUpdates (informativo): $($_.Exception.Message)" }
+Wait-UI 200
 $logText = $sync.UI.LogBox.Text
 $window.Close()
 $sync.RunspacePool.Close()

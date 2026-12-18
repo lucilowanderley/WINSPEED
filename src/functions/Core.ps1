@@ -135,6 +135,9 @@ function Update-WSJobs {
         if ($job.OnComplete) {
             try { & $job.OnComplete $result } catch { Write-WSLog "Erro ao atualizar a interface: $($_.Exception.Message)" -Level ERROR }
         }
+        if (-not $job.Background -and -not $sync.RestartNeeded -and (Get-Command Start-WSPendingRebootCheck -ErrorAction SilentlyContinue)) {
+            Start-WSPendingRebootCheck
+        }
     }
 }
 

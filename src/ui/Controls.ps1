@@ -321,3 +321,67 @@ function New-WSToggleRow {
     if ($Page) { Register-WSFilterItem -Page $Page -Container $card -Text "$Title $Description" }
     return $card
 }
+
+# ------------------------------------------------------------ Dialogos ----
+function Select-WSFolder {
+    param([string]$Description = "Escolha uma pasta", [string]$Start)
+    Add-Type -AssemblyName System.Windows.Forms
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = $Description
+    $dlg.ShowNewFolderButton = $true
+    if ($Start -and (Test-Path $Start)) { $dlg.SelectedPath = $Start }
+    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dlg.SelectedPath }
+    return $null
+}
+
+function Select-WSOpenFile {
+    param([string]$Filter = "Todos os arquivos (*.*)|*.*", [string]$Title = "Abrir")
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Filter = $Filter
+    $dlg.Title = $Title
+    if ($dlg.ShowDialog($sync.Form)) { return $dlg.FileName }
+    return $null
+}
+
+function Select-WSSaveFile {
+    param([string]$Filter = "Todos os arquivos (*.*)|*.*", [string]$Title = "Salvar", [string]$FileName, [string]$Folder)
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Filter = $Filter
+    $dlg.Title = $Title
+    if ($FileName) { $dlg.FileName = $FileName }
+    if ($Folder -and (Test-Path $Folder)) { $dlg.InitialDirectory = $Folder }
+    if ($dlg.ShowDialog($sync.Form)) { return $dlg.FileName }
+    return $null
+}
+
+function New-WSListRow {
+    <#
+    .SYNOPSIS
+        Linha de lista com icone, titulo, detalhe e um elemento opcional a direita.
+    #>
+    param([int]$Icon, [string]$IconBrush = 'AccentBrush', [string]$Title, [string]$Detail, [string]$Badge, [string]$BadgeBrush = 'SubTextBrush', $Right, [string]$Margin = '0,0,0,8')
+    $card = New-WSCard -Padding '16,12' -Margin $Margin
+    $g = New-Object System.Windows.Controls.Grid
+    foreach ($w in 'Auto', '*', 'Auto') {
+        $c = New-Object System.Windows.Controls.ColumnDefinition
+        $c.Width = if ($w -eq '*') { New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::Auto }
+        [void]$g.ColumnDefinitions.Add($c)
+    }
+    [void]$g.Children.Add((New-WSIcon -Code $Icon -Size 18 -Brush $IconBrush -Margin '0,0,14,0'))
+    $text = New-WSStack
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap))
+    if ($Badge) { [void]$row.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
+    [void]$text.Children.Add($row)
+    if ($Detail) { [void]$text.Children.Add((New-WSText -Text $Detail -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,3,0,0')) }
+    [System.Windows.Controls.Grid]::SetColumn($text, 1)
+    [void]$g.Children.Add($text)
+    if ($Right) {
+        $Right.Margin = '14,0,0,0'
+        $Right.VerticalAlignment = 'Center'
+        [System.Windows.Controls.Grid]::SetColumn($Right, 2)
+        [void]$g.Children.Add($Right)
+    }
+    $card.Child = $g
+    return $card
+}
