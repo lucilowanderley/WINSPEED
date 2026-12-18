@@ -410,14 +410,23 @@ function Build-WSNetworkPage {
                 $sync.DnsResults.Children.Clear()
                 [void]$sync.DnsResults.Children.Add((New-WSText -Text "Testando..." -Brush SubTextBrush))
                 Start-WSJob -Name "Testando servidores DNS" -ScriptBlock { Test-WSDNSLatency } -OnComplete {
-                    $res = @($args[0])
+                    $res = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Ms'] })
                     $sync.DnsResults.Children.Clear()
+                    $cur = $res | Where-Object Key -eq 'DHCP' | Sort-Object Ms | Select-Object -First 1
+                    $best = $res | Select-Object -First 1
+                    if ($cur -and $best -and $best.Key -ne 'DHCP' -and $best.Ms -lt 9999) {
+                        $diff = if ($cur.Ms -ge 9999) { "o seu DNS atual não respondeu" } else { "{0} ms mais rápido que o seu DNS atual ({1} ms)" -f ($cur.Ms - $best.Ms), $cur.Ms }
+                        [void]$sync.DnsResults.Children.Add((New-WSText -Text "$($best.Name): $diff." -Weight SemiBold -Brush SuccessBrush -Wrap -Margin '0,0,0,8'))
+                    } elseif ($best -and $best.Key -eq 'DHCP') {
+                        [void]$sync.DnsResults.Children.Add((New-WSText -Text "O seu DNS atual já é o mais rápido daqui. Trocar só vale pela privacidade ou pelo bloqueio de sites maliciosos." -Weight SemiBold -Brush SuccessBrush -Wrap -Margin '0,0,0,8'))
+                    }
+                    [void]$sync.DnsResults.Children.Add((New-WSText -Text "Mediana de 6 consultas por servidor, direto por UDP (sem cache do Windows)." -Size 11.5 -Brush SubTextBrush -Margin '0,0,0,6'))
                     $first = $true
                     foreach ($r in $res) {
                         $line = New-WSStack -Orientation Horizontal -Margin '0,2'
-                        $ms = if ($r.Ms -ge 9999) { "sem resposta" } else { "$($r.Ms) ms" }
-                        $t = New-WSText -Text $r.Name -Weight $(if ($first) { 'SemiBold' } else { 'Normal' })
-                        $t.Width = 280
+                        $ms = if ($r.Ms -ge 9999) { "sem resposta" } else { "$($r.Ms) ms" + $(if ($r.Lost) { "  ($($r.Lost) sem resposta)" }) }
+                        $t = New-WSText -Text $r.Name -Weight $(if ($first -or $r.Key -eq 'DHCP') { 'SemiBold' } else { 'Normal' })
+                        $t.Width = 330
                         [void]$line.Children.Add($t)
                         [void]$line.Children.Add((New-WSText -Text $ms -Brush $(if ($first) { 'SuccessBrush' } else { 'SubTextBrush' }) -Weight SemiBold))
                         if ($first -and $r.Ms -lt 9999) {
@@ -425,6 +434,7 @@ function Build-WSNetworkPage {
                             $idx = $sync.DnsKeys.IndexOf($r.Key)
                             if ($idx -ge 0) { $sync.UI.DnsCombo.SelectedIndex = $idx }
                         }
+                        if ($r.Key -eq 'DHCP') { [void]$line.Children.Add((New-WSBadge -Text "Em uso" -Brush AccentBrush)) }
                         [void]$sync.DnsResults.Children.Add($line)
                         $first = $false
                     }

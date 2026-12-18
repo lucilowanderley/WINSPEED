@@ -2409,23 +2409,78 @@ function Set-WSDNS {
     Clear-DnsClientCache -ErrorAction SilentlyContinue
 }
 
+function Send-WSDnsQuery {
+    <#
+    .SYNOPSIS
+        Envia uma consulta DNS (tipo A) direto por UDP e devolve o tempo em ms, ou $null se nao respondeu.
+        Sem o cache e as novas tentativas do Windows, que distorciam a medicao.
+    #>
+    param([string]$Server, [string]$Name, [int]$TimeoutMs = 1500)
+    $id = Get-Random -Minimum 1 -Maximum 65535
+    $bytes = New-Object System.Collections.Generic.List[byte]
+    $bytes.AddRange([byte[]]@([byte]($id -shr 8), [byte]($id -band 0xFF), 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+    foreach ($label in $Name.Split('.')) {
+        $l = [Text.Encoding]::ASCII.GetBytes($label)
+        $bytes.Add([byte]$l.Length); $bytes.AddRange($l)
+    }
+    $bytes.AddRange([byte[]]@(0x00, 0x00, 0x01, 0x00, 0x01))
+    $packet = $bytes.ToArray()
+    $udp = New-Object System.Net.Sockets.UdpClient
+    try {
+        $udp.Client.ReceiveTimeout = $TimeoutMs
+        $udp.Connect($Server, 53)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        [void]$udp.Send($packet, $packet.Length)
+        $remote = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+        while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+            $resp = $udp.Receive([ref]$remote)
+            if ($resp.Length -ge 4 -and $resp[0] -eq [byte]($id -shr 8) -and $resp[1] -eq [byte]($id -band 0xFF)) {
+                $sw.Stop()
+                if (($resp[3] -band 0x0F) -ne 0) { return $null }   # erro do servidor
+                return [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+            }
+        }
+        return $null
+    } catch { return $null } finally { $udp.Close() }
+}
+
+function Get-WSCurrentDns {
+    <#
+    .SYNOPSIS
+        Servidores DNS (IPv4) que o Windows usa agora nas placas conectadas.
+    #>
+    try {
+        $up = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object ifIndex)
+        @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.InterfaceIndex -in $up } | ForEach-Object ServerAddresses | Where-Object { $_ } | Select-Object -Unique)
+    } catch { @() }
+}
+
 function Test-WSDNSLatency {
     <#
     .SYNOPSIS
-        Mede o tempo de resposta de cada provedor de DNS (media de 3 consultas).
+        Mede o tempo de resposta de cada DNS: 1 consulta de aquecimento e 6 medidas
+        por UDP direto; usa a mediana. Inclui o DNS atual (provedor/roteador).
     #>
-    $names = 'google.com', 'microsoft.com', 'wikipedia.org'
-    $results = foreach ($item in Get-WSItems $sync.configs.dns) {
-        $server = $item.Value.Primary
-        $times = foreach ($n in $names) {
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            try {
-                Resolve-DnsName -Name $n -Server $server -DnsOnly -NoHostsFile -QuickTimeout -Type A -ErrorAction Stop | Out-Null
-                $sw.Stop(); $sw.Elapsed.TotalMilliseconds
-            } catch { 9999 }
-        }
-        $avg = [Math]::Round((($times | Measure-Object -Average).Average), 0)
-        [pscustomobject]@{ Key = $item.Key; Name = $item.Value.name; Ms = $avg }
+    $names = 'google.com', 'youtube.com', 'microsoft.com', 'wikipedia.org', 'whatsapp.net', 'globo.com'
+    $targets = New-Object System.Collections.Generic.List[object]
+    $known = @{}
+    foreach ($item in Get-WSItems $sync.configs.dns) {
+        $targets.Add([pscustomobject]@{ Key = $item.Key; Name = $item.Value.name; Server = $item.Value.Primary })
+        $known[[string]$item.Value.Primary] = $item.Value.name
+    }
+    foreach ($ip in Get-WSCurrentDns) {
+        if ($known.ContainsKey($ip)) { continue }
+        $private = $ip -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)'
+        $label = if ($private) { "Atual: roteador / provedor ($ip)" } else { "Atual: DNS do provedor ($ip)" }
+        $targets.Insert(0, [pscustomobject]@{ Key = 'DHCP'; Name = $label; Server = $ip })
+    }
+    $results = foreach ($t in $targets) {
+        [void](Send-WSDnsQuery -Server $t.Server -Name 'example.com' -TimeoutMs 1500)   # aquecimento
+        $times = @(foreach ($n in $names) { Send-WSDnsQuery -Server $t.Server -Name $n -TimeoutMs 1500 })
+        $ok = @($times | Where-Object { $null -ne $_ } | Sort-Object)
+        $ms = if ($ok.Count -ge 3) { [int][Math]::Round($ok[[int][Math]::Floor($ok.Count / 2)]) } else { 9999 }
+        $lost = $names.Count - $ok.Count
+        [pscustomobject]@{ Key = $t.Key; Name = $t.Name; Ms = $ms; Lost = $lost; Server = $t.Server }
     }
     return @($results | Sort-Object Ms)
 }
@@ -4280,14 +4335,23 @@ function Build-WSNetworkPage {
                 $sync.DnsResults.Children.Clear()
                 [void]$sync.DnsResults.Children.Add((New-WSText -Text "Testando..." -Brush SubTextBrush))
                 Start-WSJob -Name "Testando servidores DNS" -ScriptBlock { Test-WSDNSLatency } -OnComplete {
-                    $res = @($args[0])
+                    $res = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Ms'] })
                     $sync.DnsResults.Children.Clear()
+                    $cur = $res | Where-Object Key -eq 'DHCP' | Sort-Object Ms | Select-Object -First 1
+                    $best = $res | Select-Object -First 1
+                    if ($cur -and $best -and $best.Key -ne 'DHCP' -and $best.Ms -lt 9999) {
+                        $diff = if ($cur.Ms -ge 9999) { "o seu DNS atual n$([char]0x00E3)o respondeu" } else { "{0} ms mais r$([char]0x00E1)pido que o seu DNS atual ({1} ms)" -f ($cur.Ms - $best.Ms), $cur.Ms }
+                        [void]$sync.DnsResults.Children.Add((New-WSText -Text "$($best.Name): $diff." -Weight SemiBold -Brush SuccessBrush -Wrap -Margin '0,0,0,8'))
+                    } elseif ($best -and $best.Key -eq 'DHCP') {
+                        [void]$sync.DnsResults.Children.Add((New-WSText -Text "O seu DNS atual j$([char]0x00E1) $([char]0x00E9) o mais r$([char]0x00E1)pido daqui. Trocar s$([char]0x00F3) vale pela privacidade ou pelo bloqueio de sites maliciosos." -Weight SemiBold -Brush SuccessBrush -Wrap -Margin '0,0,0,8'))
+                    }
+                    [void]$sync.DnsResults.Children.Add((New-WSText -Text "Mediana de 6 consultas por servidor, direto por UDP (sem cache do Windows)." -Size 11.5 -Brush SubTextBrush -Margin '0,0,0,6'))
                     $first = $true
                     foreach ($r in $res) {
                         $line = New-WSStack -Orientation Horizontal -Margin '0,2'
-                        $ms = if ($r.Ms -ge 9999) { "sem resposta" } else { "$($r.Ms) ms" }
-                        $t = New-WSText -Text $r.Name -Weight $(if ($first) { 'SemiBold' } else { 'Normal' })
-                        $t.Width = 280
+                        $ms = if ($r.Ms -ge 9999) { "sem resposta" } else { "$($r.Ms) ms" + $(if ($r.Lost) { "  ($($r.Lost) sem resposta)" }) }
+                        $t = New-WSText -Text $r.Name -Weight $(if ($first -or $r.Key -eq 'DHCP') { 'SemiBold' } else { 'Normal' })
+                        $t.Width = 330
                         [void]$line.Children.Add($t)
                         [void]$line.Children.Add((New-WSText -Text $ms -Brush $(if ($first) { 'SuccessBrush' } else { 'SubTextBrush' }) -Weight SemiBold))
                         if ($first -and $r.Ms -lt 9999) {
@@ -4295,6 +4359,7 @@ function Build-WSNetworkPage {
                             $idx = $sync.DnsKeys.IndexOf($r.Key)
                             if ($idx -ge 0) { $sync.UI.DnsCombo.SelectedIndex = $idx }
                         }
+                        if ($r.Key -eq 'DHCP') { [void]$line.Children.Add((New-WSBadge -Text "Em uso" -Brush AccentBrush)) }
                         [void]$sync.DnsResults.Children.Add($line)
                         $first = $false
                     }

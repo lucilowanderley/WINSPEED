@@ -133,7 +133,7 @@ foreach ($check in @(
         @{ N = 'Get-WSStartupItems'; S = { Get-WSStartupItems } },
         @{ N = 'Get-WSInstalledAppx'; S = { Get-WSInstalledAppx } },
         @{ N = 'Measure-WSCleanup'; S = { Measure-WSCleanup } },
-        @{ N = 'Test-WSDNSLatency'; S = { Test-WSDNSLatency } },
+        @{ N = 'Test-WSDNSLatency'; S = { $r = @(Test-WSDNSLatency); if ($r[0].Ms -ge 9999) { throw 'nenhum DNS respondeu' }; ($r | ForEach-Object { "$($_.Name)=$($_.Ms)ms/$($_.Lost)" }) -join '; ' } },
         @{ N = 'Test-WSPendingReboot'; S = { Test-WSPendingReboot } },
         @{ N = 'Get-WSDiskHealth'; S = { $d = @(Get-WSDiskHealth); if ($d.Count -eq 0) { throw 'nenhum disco' }; $d } },
         @{ N = 'Get-WSHardwareInfo'; S = { $h = Get-WSHardwareInfo; if (-not $h.CPU -or -not $h.RAM) { throw 'sem CPU/RAM' }; $h } },
