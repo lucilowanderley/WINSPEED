@@ -6,6 +6,13 @@ Instale dezenas de programas de uma vez, aplique ajustes de desempenho e privaci
 
 > Inspirado no [WinUtil](https://github.com/ChrisTitusTech/winutil), de Chris Titus Tech, refeito do zero em PT-BR com novas funções.
 
+![Tela inicial do WINSPEED](docs/capturas/inicio.png)
+
+| | |
+|---|---|
+| ![Instalar apps](docs/capturas/apps.png) | ![Ajustes](docs/capturas/ajustes.png) |
+| ![Limpeza](docs/capturas/limpeza.png) | ![Tema claro](docs/capturas/inicio-claro.png) |
+
 ## Como usar
 
 Abra o **PowerShell como administrador** (clique com o botão direito no menu Iniciar → *Terminal (Administrador)*) e cole:
