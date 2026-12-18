@@ -1,0 +1,295 @@
+# ============================================================================
+#  Interface: tema e componentes reutilizaveis
+# ============================================================================
+
+$WSThemes = @{
+    Dark  = @{
+        BgBrush = '#0E1016'; SidebarBrush = '#13161F'; CardBrush = '#191D28'; CardHoverBrush = '#212634'; InputBrush = '#11141C'
+        BorderBrush = '#272D3B'; TextBrush = '#ECEEF4'; SubTextBrush = '#9099AD'; AccentBrush = '#3B82F6'; AccentHoverBrush = '#5B97F8'
+        AccentSoftBrush = '#263B82F6'; AccentTextBrush = '#FFFFFF'; SuccessBrush = '#22C55E'; WarningBrush = '#F59E0B'; DangerBrush = '#F87171'
+        SelectedBrush = '#1F2638'
+    }
+    Light = @{
+        BgBrush = '#F3F5F9'; SidebarBrush = '#FFFFFF'; CardBrush = '#FFFFFF'; CardHoverBrush = '#EEF2F8'; InputBrush = '#FFFFFF'
+        BorderBrush = '#E1E6EF'; TextBrush = '#151924'; SubTextBrush = '#5D6678'; AccentBrush = '#2563EB'; AccentHoverBrush = '#3B76F0'
+        AccentSoftBrush = '#1F2563EB'; AccentTextBrush = '#FFFFFF'; SuccessBrush = '#16A34A'; WarningBrush = '#D97706'; DangerBrush = '#DC2626'
+        SelectedBrush = '#EAF0FD'
+    }
+}
+
+function Set-WSTheme {
+    param([ValidateSet('Dark', 'Light')][string]$Theme)
+    $palette = $WSThemes[$Theme]
+    foreach ($key in $palette.Keys) {
+        $color = [System.Windows.Media.ColorConverter]::ConvertFromString($palette[$key])
+        $sync.Form.Resources[$key] = New-Object System.Windows.Media.SolidColorBrush($color)
+    }
+    $sync.Theme = $Theme
+    $sync.UI.ThemeLabel.Text = if ($Theme -eq 'Dark') { "Tema escuro" } else { "Tema claro" }
+    $sync.UI.ThemeSwitch.IsChecked = ($Theme -eq 'Dark')
+}
+
+function Get-WSSettings {
+    $file = Join-Path $sync.dir 'configuracoes.json'
+    $settings = @{ theme = 'Dark'; packageManager = 'winget' }
+    if (Test-Path $file) {
+        try {
+            $data = Get-Content $file -Raw | ConvertFrom-Json
+            if ($data.theme) { $settings.theme = $data.theme }
+            if ($data.packageManager) { $settings.packageManager = $data.packageManager }
+        } catch { }
+    } else {
+        # Primeira execucao: segue o tema do Windows
+        $light = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).AppsUseLightTheme
+        if ($light -eq 1) { $settings.theme = 'Light' }
+    }
+    return $settings
+}
+
+function Save-WSSettings {
+    $file = Join-Path $sync.dir 'configuracoes.json'
+    @{ theme = $sync.Theme; packageManager = $sync.PackageManager } | ConvertTo-Json | Set-Content -Path $file -Encoding UTF8
+}
+
+function Set-WSRes {
+    param($Element, $Property, [string]$Key)
+    $Element.SetResourceReference($Property, $Key)
+}
+
+function New-WSText {
+    param(
+        [string]$Text,
+        [double]$Size = 13,
+        [string]$Weight = 'Normal',
+        [string]$Brush = 'TextBrush',
+        [switch]$Wrap,
+        [string]$Margin = '0',
+        [switch]$Trim
+    )
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.FontWeight = $Weight
+    $tb.Margin = $Margin
+    if ($Wrap) { $tb.TextWrapping = 'Wrap' }
+    if ($Trim) { $tb.TextTrimming = 'CharacterEllipsis' }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+function New-WSIcon {
+    param([int]$Code, [double]$Size = 16, [string]$Brush = 'TextBrush', [string]$Margin = '0')
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = [string][char]$Code
+    $tb.FontFamily = $sync.Form.FindResource('IconFont')
+    $tb.FontSize = $Size
+    $tb.Margin = $Margin
+    $tb.VerticalAlignment = 'Center'
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+function New-WSButton {
+    param(
+        [string]$Text,
+        [int]$Icon = 0,
+        [ValidateSet('Primary', 'Secondary', 'Danger')][string]$Kind = 'Secondary',
+        [scriptblock]$OnClick,
+        $Tag,
+        [string]$ToolTip,
+        [string]$Margin = '0,0,8,8'
+    )
+    $b = New-Object System.Windows.Controls.Button
+    $b.Style = $sync.Form.FindResource("$($Kind)Button")
+    $b.Margin = $Margin
+    $panel = New-Object System.Windows.Controls.StackPanel
+    $panel.Orientation = 'Horizontal'
+    if ($Icon) {
+        $ico = New-Object System.Windows.Controls.TextBlock
+        $ico.Text = [string][char]$Icon
+        $ico.FontFamily = $sync.Form.FindResource('IconFont')
+        $ico.FontSize = 14
+        $ico.VerticalAlignment = 'Center'
+        $ico.Margin = '0,0,8,0'
+        [void]$panel.Children.Add($ico)
+    }
+    $label = New-Object System.Windows.Controls.TextBlock
+    $label.Text = $Text
+    $label.VerticalAlignment = 'Center'
+    [void]$panel.Children.Add($label)
+    $b.Content = $panel
+    if ($null -ne $Tag) { $b.Tag = $Tag }
+    if ($ToolTip) { $b.ToolTip = $ToolTip }
+    if ($OnClick) { $b.Add_Click($OnClick) }
+    return $b
+}
+
+function Set-WSButtonText {
+    param($Button, [string]$Text)
+    $panel = $Button.Content
+    $panel.Children[$panel.Children.Count - 1].Text = $Text
+}
+
+function New-WSCard {
+    param($Child, [string]$Padding = '18', [string]$Margin = '0,0,0,12')
+    $b = New-Object System.Windows.Controls.Border
+    $b.Style = $sync.Form.FindResource('Card')
+    $b.Padding = $Padding
+    $b.Margin = $Margin
+    if ($Child) { $b.Child = $Child }
+    return $b
+}
+
+function New-WSStack {
+    param([string]$Orientation = 'Vertical', [string]$Margin = '0')
+    $s = New-Object System.Windows.Controls.StackPanel
+    $s.Orientation = $Orientation
+    $s.Margin = $Margin
+    return $s
+}
+
+function New-WSWrap {
+    param([string]$Margin = '0')
+    $w = New-Object System.Windows.Controls.WrapPanel
+    $w.Margin = $Margin
+    return $w
+}
+
+function New-WSSectionHeader {
+    param([string]$Title, [string]$Subtitle, [string]$Brush = 'TextBrush', [int]$Icon = 0)
+    $s = New-WSStack -Margin '0,14,0,10'
+    $row = New-WSStack -Orientation Horizontal
+    if ($Icon) { [void]$row.Children.Add((New-WSIcon -Code $Icon -Size 16 -Brush $Brush -Margin '0,0,10,0')) }
+    [void]$row.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold -Brush $Brush))
+    [void]$s.Children.Add($row)
+    if ($Subtitle) { [void]$s.Children.Add((New-WSText -Text $Subtitle -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0')) }
+    return $s
+}
+
+function New-WSBadge {
+    param([string]$Text, [string]$Brush = 'AccentBrush')
+    $b = New-Object System.Windows.Controls.Border
+    $b.CornerRadius = 6
+    $b.Padding = '7,2'
+    $b.Margin = '8,0,0,0'
+    $b.VerticalAlignment = 'Center'
+    $b.BorderThickness = 1
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $Brush)
+    $t = New-WSText -Text $Text -Size 10.5 -Weight SemiBold -Brush $Brush
+    $b.Child = $t
+    return $b
+}
+
+function Register-WSFilterItem {
+    param([string]$Page, $Container, [string]$Text, [string]$Category = '', $CheckBox)
+    if (-not $sync.Filter) { $sync.Filter = @{} }
+    if (-not $sync.Filter[$Page]) { $sync.Filter[$Page] = New-Object System.Collections.ArrayList }
+    [void]$sync.Filter[$Page].Add([pscustomobject]@{ Container = $Container; Text = (Remove-WSDiacritics $Text); Category = $Category; CheckBox = $CheckBox })
+}
+
+function New-WSCheckRow {
+    <#
+    .SYNOPSIS
+        Linha com caixa de selecao, titulo e descricao. Registra o controle em $sync.Controls[$Group].
+    #>
+    param(
+        [string]$Group,
+        [string]$Key,
+        [string]$Title,
+        [string]$Description,
+        [string]$Badge,
+        [string]$BadgeBrush = 'AccentBrush',
+        [string]$Margin = '0,0,10,10',
+        [double]$Width = [double]::NaN,
+        [string]$Page,
+        [string]$Category = ''
+    )
+    $card = New-WSCard -Padding '14,12' -Margin $Margin
+    if (-not [double]::IsNaN($Width)) { $card.Width = $Width }
+    $cb = New-Object System.Windows.Controls.CheckBox
+    $cb.Tag = $Key
+    $content = New-WSStack
+    $titleRow = New-WSStack -Orientation Horizontal
+    [void]$titleRow.Children.Add((New-WSText -Text $Title -Weight SemiBold -Trim))
+    if ($Badge) { [void]$titleRow.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
+    [void]$content.Children.Add($titleRow)
+    if ($Description) {
+        $d = New-WSText -Text $Description -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0'
+        [void]$content.Children.Add($d)
+        $cb.ToolTip = $Description
+    }
+    $cb.Content = $content
+    $card.Child = $cb
+    if (-not $sync.Controls[$Group]) { $sync.Controls[$Group] = @{} }
+    $sync.Controls[$Group][$Key] = $cb
+    if ($Page) { Register-WSFilterItem -Page $Page -Container $card -Text "$Title $Description $Key" -Category $Category -CheckBox $cb }
+    return $card
+}
+
+function New-WSUniformGrid {
+    param([int]$Columns = 2)
+    $g = New-Object System.Windows.Controls.Primitives.UniformGrid
+    $g.Columns = $Columns
+    return $g
+}
+
+function New-WSActionTile {
+    <#
+    .SYNOPSIS
+        Botao grande com icone, titulo e descricao (acoes rapidas).
+    #>
+    param([string]$Title, [string]$Description, [int]$Icon, [scriptblock]$OnClick, $Tag, [double]$Width = 300, [string]$Kind = 'Secondary')
+    $b = New-Object System.Windows.Controls.Button
+    $b.Style = $sync.Form.FindResource("$($Kind)Button")
+    $b.Width = $Width
+    $b.Margin = '0,0,10,10'
+    $b.Padding = '14,12'
+    $b.HorizontalContentAlignment = 'Left'
+    $b.FontWeight = 'Normal'
+    $grid = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+    $iconBox = New-Object System.Windows.Controls.Border
+    $iconBox.Width = 38; $iconBox.Height = 38; $iconBox.CornerRadius = 10; $iconBox.VerticalAlignment = 'Top'
+    $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $ico = New-WSIcon -Code $Icon -Size 17 -Brush AccentBrush
+    $ico.HorizontalAlignment = 'Center'
+    $iconBox.Child = $ico
+    [void]$grid.Children.Add($iconBox)
+    $text = New-WSStack -Margin '12,0,0,0'
+    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap))
+    if ($Description) { [void]$text.Children.Add((New-WSText -Text $Description -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0')) }
+    [System.Windows.Controls.Grid]::SetColumn($text, 1)
+    [void]$grid.Children.Add($text)
+    $grid.Width = $Width - 30
+    $b.Content = $grid
+    if ($null -ne $Tag) { $b.Tag = $Tag }
+    if ($OnClick) { $b.Add_Click($OnClick) }
+    return $b
+}
+
+function New-WSToggleRow {
+    param([string]$Key, [string]$Title, [string]$Description, [string]$Page)
+    $card = New-WSCard -Padding '16,14' -Margin '0,0,10,10'
+    $grid = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto
+    [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+    $text = New-WSStack -Margin '0,0,14,0'
+    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold))
+    [void]$text.Children.Add((New-WSText -Text $Description -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0'))
+    [void]$grid.Children.Add($text)
+    $sw = New-Object System.Windows.Controls.CheckBox
+    $sw.Style = $sync.Form.FindResource('ToggleSwitch')
+    $sw.Tag = $Key
+    $sw.IsEnabled = $false
+    $sw.VerticalAlignment = 'Center'
+    [System.Windows.Controls.Grid]::SetColumn($sw, 1)
+    [void]$grid.Children.Add($sw)
+    $card.Child = $grid
+    if (-not $sync.Controls['toggles']) { $sync.Controls['toggles'] = @{} }
+    $sync.Controls['toggles'][$Key] = $sw
+    if ($Page) { Register-WSFilterItem -Page $Page -Container $card -Text "$Title $Description" }
+    return $card
+}

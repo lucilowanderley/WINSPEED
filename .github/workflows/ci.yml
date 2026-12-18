@@ -1,0 +1,44 @@
+name: Compilar e testar
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compilar:
+    name: Compilar e validar configuracoes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar configuracoes e scripts
+        shell: pwsh
+        run: ./tools/Test-Config.ps1
+      - name: Compilar winspeed.ps1
+        shell: pwsh
+        run: |
+          $committed = (Select-String -Path winspeed.ps1 -Pattern "^\`$WSVersion = '(.+)'" | Select-Object -First 1).Matches.Groups[1].Value
+          ./Compile.ps1 -Version $committed
+      - name: Verificar se winspeed.ps1 esta atualizado
+        run: |
+          if ! git diff --exit-code --stat -- winspeed.ps1; then
+            echo "::error::winspeed.ps1 esta desatualizado. Rode ./Compile.ps1 e faca commit do resultado."
+            exit 1
+          fi
+
+  interface:
+    name: Testar interface no Windows
+    runs-on: windows-latest
+    needs: compilar
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testar no Windows PowerShell 5.1
+        shell: powershell
+        run: ./tools/Test-UI.ps1 -Output "$env:GITHUB_WORKSPACE\capturas"
+      - name: Publicar capturas de tela
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas-de-tela
+          path: capturas/

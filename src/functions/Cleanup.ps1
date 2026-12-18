@@ -1,0 +1,183 @@
+# ============================================================================
+#  Limpeza de disco e gerenciador de inicializacao
+# ============================================================================
+
+function Get-WSCleanupTargets {
+    $la = $env:LOCALAPPDATA
+    $win = $env:windir
+    return @(
+        [pscustomobject]@{ Key = 'TempUser'; Name = "Temporários do usuário"; Description = "Arquivos da pasta TEMP da sua conta."; Default = $true; Paths = @("$env:TEMP\*") },
+        [pscustomobject]@{ Key = 'TempWindows'; Name = "Temporários do Windows"; Description = "Arquivos da pasta Windows\Temp."; Default = $true; Paths = @("$win\Temp\*") },
+        [pscustomobject]@{ Key = 'RecycleBin'; Name = "Lixeira"; Description = "Esvazia a lixeira de todas as unidades."; Default = $true; Paths = @(); Special = 'RecycleBin' },
+        [pscustomobject]@{ Key = 'WUCache'; Name = "Downloads do Windows Update"; Description = "Atualizações já instaladas que ficaram no cache."; Default = $true; Paths = @("$win\SoftwareDistribution\Download\*"); Special = 'WUCache' },
+        [pscustomobject]@{ Key = 'DeliveryOpt'; Name = "Cache da Otimização de Entrega"; Description = "Arquivos de atualização compartilhados com outros PCs."; Default = $true; Paths = @("$win\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache\*"); Special = 'DeliveryOpt' },
+        [pscustomobject]@{ Key = 'Thumbnails'; Name = "Cache de miniaturas"; Description = "Miniaturas de imagens e vídeos. São recriadas automaticamente."; Default = $true; Paths = @("$la\Microsoft\Windows\Explorer\thumbcache_*.db", "$la\Microsoft\Windows\Explorer\iconcache_*.db") },
+        [pscustomobject]@{ Key = 'ErrorReports'; Name = "Relatórios de erro"; Description = "Relatórios de travamentos do Windows."; Default = $true; Paths = @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive\*", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue\*", "$la\CrashDumps\*") },
+        [pscustomobject]@{ Key = 'Dumps'; Name = "Despejos de memória"; Description = "Arquivos de tela azul (MEMORY.DMP e minidumps)."; Default = $false; Paths = @("$win\MEMORY.DMP", "$win\Minidump\*", "$win\LiveKernelReports\*.dmp") },
+        [pscustomobject]@{ Key = 'Logs'; Name = "Logs do sistema"; Description = "Logs antigos do CBS, DISM e da instalação do Windows."; Default = $false; Paths = @("$win\Logs\CBS\*.log", "$win\Logs\CBS\*.cab", "$win\Logs\DISM\*.log", "$win\Panther\*.log") },
+        [pscustomobject]@{ Key = 'Prefetch'; Name = "Prefetch"; Description = "Cache de inicialização de programas. O Windows recria; o primeiro uso fica um pouco mais lento."; Default = $false; Paths = @("$win\Prefetch\*") },
+        [pscustomobject]@{ Key = 'ShaderCache'; Name = "Cache de shaders (DirectX, NVIDIA, AMD)"; Description = "Útil se jogos apresentam travadinhas após atualizar o driver. É recriado ao jogar."; Default = $false; Paths = @("$la\D3DSCache\*", "$la\NVIDIA\DXCache\*", "$la\NVIDIA\GLCache\*", "$la\AMD\DxCache\*", "$la\AMD\GLCache\*", "$la\AMD\DxcCache\*") },
+        [pscustomobject]@{ Key = 'Chrome'; Name = "Cache do Google Chrome"; Description = "Não apaga senhas, histórico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\Google\Chrome\User Data\*\Cache\Cache_Data\*", "$la\Google\Chrome\User Data\*\Code Cache\*", "$la\Google\Chrome\User Data\*\GPUCache\*") },
+        [pscustomobject]@{ Key = 'Edge'; Name = "Cache do Microsoft Edge"; Description = "Não apaga senhas, histórico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\Microsoft\Edge\User Data\*\Cache\Cache_Data\*", "$la\Microsoft\Edge\User Data\*\Code Cache\*", "$la\Microsoft\Edge\User Data\*\GPUCache\*") },
+        [pscustomobject]@{ Key = 'Brave'; Name = "Cache do Brave"; Description = "Não apaga senhas, histórico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\BraveSoftware\Brave-Browser\User Data\*\Cache\Cache_Data\*", "$la\BraveSoftware\Brave-Browser\User Data\*\Code Cache\*") },
+        [pscustomobject]@{ Key = 'Firefox'; Name = "Cache do Firefox"; Description = "Não apaga senhas, histórico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\Mozilla\Firefox\Profiles\*\cache2\*") },
+        [pscustomobject]@{ Key = 'Discord'; Name = "Cache do Discord"; Description = "Imagens e arquivos em cache do Discord."; Default = $false; Paths = @("$env:APPDATA\discord\Cache\Cache_Data\*", "$env:APPDATA\discord\Code Cache\*", "$env:APPDATA\discord\GPUCache\*") },
+        [pscustomobject]@{ Key = 'WinSxS'; Name = "Limpeza de componentes do Windows (WinSxS)"; Description = "Remove versões antigas de componentes com o DISM. Demora alguns minutos e o tamanho não é estimado."; Default = $false; Paths = @(); Special = 'WinSxS' },
+        [pscustomobject]@{ Key = 'WindowsOld'; Name = "Instalação anterior do Windows (Windows.old)"; Description = "Libera muito espaço, mas impede voltar para a versão anterior do Windows."; Default = $false; Paths = @("$env:SystemDrive\Windows.old"); Special = 'WindowsOld' }
+    )
+}
+
+function Get-WSPathSize {
+    param([string[]]$Paths)
+    $total = 0L
+    foreach ($p in $Paths) {
+        if (-not $p) { continue }
+        try {
+            $items = Get-Item -Path $p -Force -ErrorAction SilentlyContinue
+            foreach ($item in $items) {
+                if ($item.PSIsContainer) {
+                    $sum = (Get-ChildItem -LiteralPath $item.FullName -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                    if ($sum) { $total += $sum }
+                } else {
+                    $total += $item.Length
+                }
+            }
+        } catch { }
+    }
+    return $total
+}
+
+function Get-WSRecycleBinSize {
+    $total = 0L
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        $bin = Join-Path $drive.Root '$Recycle.Bin'
+        if (Test-Path -LiteralPath $bin) {
+            $sum = (Get-ChildItem -LiteralPath $bin -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'desktop.ini' } | Measure-Object -Property Length -Sum).Sum
+            if ($sum) { $total += $sum }
+        }
+    }
+    return $total
+}
+
+function Measure-WSCleanup {
+    $result = @{}
+    $targets = Get-WSCleanupTargets
+    $i = 0
+    foreach ($t in $targets) {
+        $i++
+        Set-WSStatus -Text "Analisando: $($t.Name)" -Percent ([int]($i / $targets.Count * 100))
+        if ($t.Special -eq 'RecycleBin') { $result[$t.Key] = Get-WSRecycleBinSize }
+        elseif ($t.Special -eq 'WinSxS') { $result[$t.Key] = -1 }
+        else { $result[$t.Key] = Get-WSPathSize -Paths $t.Paths }
+    }
+    return $result
+}
+
+function Invoke-WSCleanup {
+    param([string[]]$Keys)
+    $targets = Get-WSCleanupTargets | Where-Object { $Keys -contains $_.Key }
+    $freed = 0L
+    $i = 0
+    foreach ($t in $targets) {
+        $i++
+        Set-WSStatus -Text "Limpando: $($t.Name) ($i de $(@($targets).Count))" -Percent ([int](($i - 1) / [Math]::Max(1, @($targets).Count) * 100))
+        Write-WSLog "Limpando: $($t.Name)"
+        $before = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
+        switch ($t.Special) {
+            'RecycleBin' { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+            'WUCache' {
+                Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
+                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+                Start-Service -Name wuauserv, bits -ErrorAction SilentlyContinue
+            }
+            'DeliveryOpt' {
+                if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
+                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+            'WinSxS' {
+                Start-Process -FilePath dism.exe -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' -NoNewWindow -Wait
+            }
+            'WindowsOld' {
+                $path = "$env:SystemDrive\Windows.old"
+                if (Test-Path $path) {
+                    takeown.exe /F $path /R /A /D Y 2>&1 | Out-Null
+                    icacls.exe $path /grant '*S-1-5-32-544:F' /T /C /Q 2>&1 | Out-Null
+                    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            default {
+                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
+        $diff = [Math]::Max(0, $before - $after)
+        $freed += $diff
+        Write-WSLog ("{0}: {1} liberados" -f $t.Name, (Format-WSSize $diff)) -Level OK
+    }
+    Write-WSLog ("Limpeza concluída: {0} liberados no total." -f (Format-WSSize $freed)) -Level OK
+    return $freed
+}
+
+# ---------------------------------------------------------------------------
+#  Programas de inicializacao
+# ---------------------------------------------------------------------------
+
+function Get-WSStartupSources {
+    $approvedHKCU = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    $approvedHKLM = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    return @(
+        @{ Type = 'Registry'; Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; Approved = "$approvedHKCU\Run"; Label = "Usuário atual" },
+        @{ Type = 'Registry'; Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Approved = "$approvedHKLM\Run"; Label = "Todos os usuários" },
+        @{ Type = 'Registry'; Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Approved = "$approvedHKLM\Run32"; Label = "Todos os usuários (32 bits)" },
+        @{ Type = 'Folder'; Path = [Environment]::GetFolderPath('Startup'); Approved = "$approvedHKCU\StartupFolder"; Label = "Pasta Inicializar (usuário)" },
+        @{ Type = 'Folder'; Path = [Environment]::GetFolderPath('CommonStartup'); Approved = "$approvedHKLM\StartupFolder"; Label = "Pasta Inicializar (todos)" }
+    )
+}
+
+function Get-WSStartupItems {
+    $items = New-Object System.Collections.ArrayList
+    foreach ($src in Get-WSStartupSources) {
+        $entries = @()
+        if ($src.Type -eq 'Registry') {
+            if (-not (Test-Path $src.Path)) { continue }
+            $key = Get-Item -Path $src.Path
+            foreach ($name in $key.GetValueNames()) {
+                if (-not $name) { continue }
+                $entries += [pscustomobject]@{ Name = $name; Command = [string]$key.GetValue($name) }
+            }
+        } else {
+            if (-not $src.Path -or -not (Test-Path -LiteralPath $src.Path)) { continue }
+            foreach ($f in Get-ChildItem -LiteralPath $src.Path -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' }) {
+                $entries += [pscustomobject]@{ Name = $f.Name; Command = $f.FullName }
+            }
+        }
+        foreach ($e in $entries) {
+            $enabled = $true
+            $bytes = (Get-ItemProperty -Path $src.Approved -Name $e.Name -ErrorAction SilentlyContinue).($e.Name)
+            if ($bytes -is [byte[]] -and $bytes.Length -gt 0) { $enabled = (($bytes[0] -band 1) -eq 0) }
+            $display = if ($src.Type -eq 'Folder') { [IO.Path]::GetFileNameWithoutExtension($e.Name) } else { $e.Name }
+            [void]$items.Add([pscustomobject]@{
+                    Name     = $display
+                    Value    = $e.Name
+                    Command  = $e.Command
+                    Location = $src.Label
+                    Approved = $src.Approved
+                    Enabled  = $enabled
+                })
+        }
+    }
+    return @($items | Sort-Object Name)
+}
+
+function Set-WSStartupItem {
+    param([string]$Approved, [string]$Value, [bool]$Enabled, [string]$Name)
+    if (-not (Test-Path $Approved)) { New-Item -Path $Approved -Force | Out-Null }
+    if ($Enabled) {
+        $data = [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    } else {
+        $data = [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::Now.ToFileTime()))
+    }
+    Set-ItemProperty -Path $Approved -Name $Value -Value $data -Type Binary -Force
+    $state = if ($Enabled) { 'ativado' } else { 'desativado' }
+    Write-WSLog "Inicialização: $Name $state." -Level OK
+}

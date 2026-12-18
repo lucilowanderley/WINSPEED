@@ -1,0 +1,211 @@
+# ============================================================================
+#  Janela principal: navegacao, pesquisa, registro e temporizador
+# ============================================================================
+
+$WSPages = [ordered]@{
+    Home      = @{ Nav = 'NavHome'; Title = "Início"; Subtitle = "Visão geral do seu PC e otimizações com um clique"; Build = 'Build-WSHomePage'; Search = $false }
+    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote, sem precisar abrir sites"; Build = 'Build-WSAppsPage'; Search = $true }
+    Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos. Tudo pode ser desfeito"; Build = 'Build-WSTweaksPage'; Search = $true }
+    Customize = @{ Nav = 'NavCustomize'; Title = "Personalizar"; Subtitle = "Preferências do Windows aplicadas na hora"; Build = 'Build-WSCustomizePage'; Search = $true }
+    Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que vêm com o Windows e que você pode dispensar"; Build = 'Build-WSBloatPage'; Search = $true }
+    Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espaço apagando arquivos desnecessários"; Build = 'Build-WSCleanupPage'; Search = $false }
+    Startup   = @{ Nav = 'NavStartup'; Title = "Inicialização"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
+    Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e painéis clássicos"; Build = 'Build-WSRepairPage'; Search = $false }
+    Updates   = @{ Nav = 'NavUpdates'; Title = "Atualizações"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
+    Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
+    Settings  = @{ Nav = 'NavSettings'; Title = "Configurações"; Subtitle = "Preferências do WINSPEED, backup das seleções e informações"; Build = 'Build-WSSettingsPage'; Search = $false }
+}
+
+function Initialize-WSPage {
+    <#
+    .SYNOPSIS
+        Cria a pagina na primeira vez em que ela e necessaria.
+    #>
+    param([string]$Name)
+    if ($sync.Pages[$Name]) { return $sync.Pages[$Name] }
+    $root = New-Object System.Windows.Controls.Grid
+    $r0 = New-Object System.Windows.Controls.RowDefinition; $r0.Height = [System.Windows.GridLength]::Auto
+    $r1 = New-Object System.Windows.Controls.RowDefinition; $r1.Height = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$root.RowDefinitions.Add($r0); [void]$root.RowDefinitions.Add($r1)
+    $toolbar = New-WSStack -Margin '0,0,12,6'
+    [void]$root.Children.Add($toolbar)
+    $scroll = New-Object System.Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $scroll.HorizontalScrollBarVisibility = 'Disabled'
+    $scroll.Padding = '0,0,12,16'
+    $body = New-WSStack
+    $scroll.Content = $body
+    [System.Windows.Controls.Grid]::SetRow($scroll, 1)
+    [void]$root.Children.Add($scroll)
+    $root.Visibility = 'Collapsed'
+    [void]$sync.UI.PageHost.Children.Add($root)
+    $page = @{ Root = $root; Toolbar = $toolbar; Body = $body; Scroll = $scroll }
+    $sync.Pages[$Name] = $page
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        & $WSPages[$Name].Build $page
+    } catch {
+        Write-WSLog "Erro ao montar a página ${Name}: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" -Level ERROR
+    }
+    Write-WSLog ("Página {0} carregada em {1} ms" -f $Name, $sw.ElapsedMilliseconds)
+    return $page
+}
+
+function Show-WSPage {
+    param([string]$Name)
+    $info = $WSPages[$Name]
+    $sync.UI.Form.Cursor = [System.Windows.Input.Cursors]::Wait
+    $page = Initialize-WSPage -Name $Name
+    $sync.UI.Form.Cursor = $null
+    foreach ($p in $sync.Pages.Values) { $p.Root.Visibility = 'Collapsed' }
+    $page.Root.Visibility = 'Visible'
+    $sync.CurrentPage = $Name
+    $sync.UI.PageTitle.Text = $info.Title
+    $sync.UI.PageSubtitle.Text = $info.Subtitle
+    $sync.UI.SearchHost.Visibility = if ($info.Search) { 'Visible' } else { 'Collapsed' }
+    if ($sync.UI.SearchBox.Text) { $sync.UI.SearchBox.Text = '' } else { Update-WSFilter }
+    $page.Scroll.ScrollToTop()
+}
+
+function Update-WSFilter {
+    $page = $sync.CurrentPage
+    $query = Remove-WSDiacritics $sync.UI.SearchBox.Text
+    $sync.UI.SearchPlaceholder.Visibility = if ($sync.UI.SearchBox.Text) { 'Collapsed' } else { 'Visible' }
+    if (-not $sync.Filter -or -not $sync.Filter[$page]) { return }
+    $visibleByCategory = @{}
+    foreach ($e in $sync.Filter[$page]) {
+        $show = (-not $query) -or $e.Text.Contains($query)
+        if ($page -eq 'Apps') {
+            if ($sync.AppCategory -and $e.Category -ne $sync.AppCategory) { $show = $false }
+            if ($sync.OnlySelected -and -not $e.CheckBox.IsChecked) { $show = $false }
+            if ($show) { $visibleByCategory[$e.Category] = $true }
+        }
+        $e.Container.Visibility = if ($show) { 'Visible' } else { 'Collapsed' }
+    }
+    if ($page -eq 'Apps' -and $sync.AppGroups) {
+        foreach ($cat in $sync.AppGroups.Keys) {
+            $sync.AppGroups[$cat].Visibility = if ($visibleByCategory[$cat]) { 'Visible' } else { 'Collapsed' }
+        }
+    }
+}
+
+function Switch-WSLogPanel {
+    if ($sync.UI.LogPanel.Visibility -eq 'Visible') {
+        $sync.UI.LogPanel.Visibility = 'Collapsed'
+        $sync.UI.LogButtonText.Text = "Mostrar registro"
+    } else {
+        $sync.UI.LogPanel.Visibility = 'Visible'
+        $sync.UI.LogButtonText.Text = "Ocultar registro"
+        $sync.UI.LogBox.ScrollToEnd()
+    }
+}
+
+function Update-WSUi {
+    # Registro de atividades
+    $line = $null
+    $sb = New-Object System.Text.StringBuilder
+    $n = 0
+    while ($n -lt 300 -and $sync.LogQueue.TryDequeue([ref]$line)) { [void]$sb.AppendLine($line); $n++ }
+    if ($n -gt 0) {
+        $box = $sync.UI.LogBox
+        $box.AppendText($sb.ToString())
+        if ($box.Text.Length -gt 150000) { $box.Text = $box.Text.Substring($box.Text.Length - 100000) }
+        $box.ScrollToEnd()
+    }
+    # Barra de status
+    $st = $sync.Status
+    if ($sync.UI.StatusText.Text -ne $st.Text) { $sync.UI.StatusText.Text = $st.Text }
+    $bar = $sync.UI.StatusProgress
+    if ($st.Percent -eq -2 -or ($st.State -ne 'busy' -and -not $sync.Busy)) {
+        $bar.Visibility = 'Collapsed'
+    } else {
+        $bar.Visibility = 'Visible'
+        if ($st.Percent -lt 0) { $bar.IsIndeterminate = $true } else { $bar.IsIndeterminate = $false; $bar.Value = $st.Percent }
+    }
+    $dot = switch ($st.State) { 'busy' { 'WarningBrush' } 'error' { 'DangerBrush' } default { 'SuccessBrush' } }
+    if ($sync.LastDot -ne $dot) {
+        $sync.UI.StatusDot.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, $dot)
+        $sync.LastDot = $dot
+    }
+    Update-WSJobs
+}
+
+function Initialize-WSWindow {
+    [xml]$xml = $inputXML
+    $reader = New-Object System.Xml.XmlNodeReader $xml
+    $window = [Windows.Markup.XamlReader]::Load($reader)
+    $sync.Form = $window
+    $sync.UI.Form = $window
+    $sync.Pages = @{}
+    foreach ($node in $xml.SelectNodes('//*')) {
+        $name = $node.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')
+        if ($name) { $sync.UI[$name] = $window.FindName($name) }
+    }
+
+    $settings = Get-WSSettings
+    $sync.PackageManager = $settings.packageManager
+    Set-WSTheme -Theme $settings.theme
+    $sync.UI.VersionLabel.Text = "Versão $($sync.version)"
+    $window.Title = "WINSPEED $($sync.version)"
+
+    # Botoes da janela
+    $sync.UI.BtnMinimize.Add_Click({ $sync.Form.WindowState = 'Minimized' })
+    $sync.UI.BtnMaximize.Add_Click({
+            $sync.Form.WindowState = if ($sync.Form.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }
+        })
+    $sync.UI.BtnClose.Add_Click({ $sync.Form.Close() })
+    $window.Add_StateChanged({
+            if ($sync.Form.WindowState -eq 'Maximized') {
+                $sync.UI.RootBorder.Margin = '7'
+                $sync.UI.MaximizeIcon.Text = [string][char]0xE923
+            } else {
+                $sync.UI.RootBorder.Margin = '0'
+                $sync.UI.MaximizeIcon.Text = [string][char]0xE922
+            }
+        })
+    $window.Add_Closing({
+            if ($sync.Busy) {
+                $answer = Show-WSMessage -Message "Uma tarefa ainda está em andamento. Fechar agora pode deixá-la incompleta. Fechar mesmo assim?" -Title "Fechar o WINSPEED" -Buttons YesNo -Icon Warning
+                if ($answer -ne 'Yes') { $_.Cancel = $true }
+            }
+        })
+
+    # Tema
+    $sync.UI.ThemeSwitch.Add_Click({
+            $theme = if ($sync.UI.ThemeSwitch.IsChecked) { 'Dark' } else { 'Light' }
+            Set-WSTheme -Theme $theme
+            Save-WSSettings
+        })
+
+    # Navegacao
+    foreach ($name in $WSPages.Keys) {
+        $nav = $sync.UI[$WSPages[$name].Nav]
+        $nav.Add_Checked({
+                foreach ($k in $WSPages.Keys) {
+                    if ($WSPages[$k].Nav -eq $this.Name) { Show-WSPage -Name $k; break }
+                }
+            })
+    }
+
+    # Pesquisa
+    $sync.UI.SearchBox.Add_TextChanged({ Update-WSFilter })
+
+    # Registro
+    $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
+
+    # Temporizador da interface
+    $sync.Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $sync.Timer.Add_Tick({
+            try { Update-WSUi } catch { Write-Host "Erro no temporizador: $($_.Exception.Message)" -ForegroundColor Red }
+        })
+
+    # Atalhos de teclado: Ctrl+F pesquisa, F5 recarrega informacoes
+    $window.Add_KeyDown({
+            if ($_.Key -eq 'F' -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
+                if ($sync.UI.SearchHost.Visibility -eq 'Visible') { [void]$sync.UI.SearchBox.Focus() }
+            }
+        })
+
+    return $window
+}

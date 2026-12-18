@@ -1,0 +1,100 @@
+{
+  "Recomendado": {
+    "description": "Ajustes seguros para qualquer PC.",
+    "tweaks": [
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDiskCleanup",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakRestorePoint",
+      "TweakTips",
+      "TweakAdvertisingID"
+    ]
+  },
+  "Mínimo": {
+    "description": "Só o essencial: telemetria, serviços e apps patrocinados.",
+    "tweaks": [
+      "TweakConsumerFeatures",
+      "TweakWPBT",
+      "TweakServices",
+      "TweakTelemetry"
+    ]
+  },
+  "Jogos": {
+    "description": "Recomendado + ajustes de desempenho para jogos.",
+    "tweaks": [
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDiskCleanup",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakRestorePoint",
+      "TweakGameDVR",
+      "TweakFSO",
+      "TweakGamePriority",
+      "TweakMenuDelay",
+      "TweakStartupDelay"
+    ]
+  },
+  "Privacidade": {
+    "description": "Recomendado + todos os ajustes de privacidade.",
+    "tweaks": [
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDiskCleanup",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakRestorePoint",
+      "TweakAdvertisingID",
+      "TweakTailored",
+      "TweakFeedback",
+      "TweakTips",
+      "TweakLockScreenAds",
+      "TweakInking",
+      "TweakCopilot",
+      "TweakRecall",
+      "TweakErrorReporting"
+    ]
+  },
+  "Avançado": {
+    "description": "Para quem sabe o que está fazendo: remove OneDrive, IA, Widgets e mais.",
+    "tweaks": [
+      "TweakRestorePoint",
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakDisableStoreSearch",
+      "TweakRevertStartMenu",
+      "TweakWidget",
+      "TweakRemoveOneDrive",
+      "TweakWindowsAI",
+      "TweakRightClickMenu"
+    ]
+  }
+}

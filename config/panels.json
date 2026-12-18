@@ -1,0 +1,72 @@
+{
+  "PanelControl": {
+    "name": "Painel de Controle",
+    "command": "control",
+    "icon": ""
+  },
+  "PanelComputer": {
+    "name": "Gerenciamento do Computador",
+    "command": "compmgmt.msc",
+    "icon": ""
+  },
+  "PanelNetwork": {
+    "name": "Conexões de Rede",
+    "command": "ncpa.cpl",
+    "icon": ""
+  },
+  "PanelPower": {
+    "name": "Opções de Energia",
+    "command": "powercfg.cpl",
+    "icon": ""
+  },
+  "PanelPrinter": {
+    "name": "Impressoras",
+    "command": "Start-Process 'shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}'",
+    "icon": ""
+  },
+  "PanelPrograms": {
+    "name": "Programas e Recursos",
+    "command": "appwiz.cpl",
+    "icon": ""
+  },
+  "PanelRegion": {
+    "name": "Região",
+    "command": "intl.cpl",
+    "icon": ""
+  },
+  "PanelSecurity": {
+    "name": "Segurança e Manutenção",
+    "command": "wscui.cpl",
+    "icon": ""
+  },
+  "PanelSound": {
+    "name": "Som",
+    "command": "mmsys.cpl",
+    "icon": ""
+  },
+  "PanelSystem": {
+    "name": "Propriedades do Sistema",
+    "command": "sysdm.cpl",
+    "icon": ""
+  },
+  "PanelTimedate": {
+    "name": "Data e Hora",
+    "command": "timedate.cpl",
+    "icon": ""
+  },
+  "PanelFirewall": {
+    "name": "Firewall do Windows",
+    "command": "firewall.cpl",
+    "icon": ""
+  },
+  "PanelRestore": {
+    "name": "Restauração do Sistema",
+    "command": "rstrui.exe",
+    "icon": ""
+  },
+  "PanelMouse": {
+    "name": "Mouse",
+    "command": "main.cpl",
+    "icon": ""
+  }
+}

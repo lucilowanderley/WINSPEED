@@ -1,0 +1,262 @@
+{
+  "items": {
+    "AppxMicrosoft_WindowsFeedbackHub": {
+      "name": "Hub de Comentários",
+      "description": "Envia relatórios de erro e sugestões para a Microsoft.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.WindowsFeedbackHub",
+      "storeId": "9NBLGGH4R32N"
+    },
+    "AppxMicrosoft_GetHelp": {
+      "name": "Obter Ajuda",
+      "description": "Guias de solução de problemas e suporte da Microsoft.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.GetHelp",
+      "storeId": "9PKDZBMV1H3T"
+    },
+    "AppxMicrosoft_OutlookForWindows": {
+      "name": "Outlook (novo)",
+      "description": "Novo app de e-mail e calendário.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.OutlookForWindows",
+      "storeId": "9NRX63209R7B"
+    },
+    "AppxMSTeams": {
+      "name": "Microsoft Teams",
+      "description": "Chat, videochamadas e colaboração.",
+      "category": "Apps Microsoft",
+      "packageId": "MSTeams",
+      "storeId": "XP8BT8DW290MPQ"
+    },
+    "AppxClipchamp_Clipchamp": {
+      "name": "Clipchamp",
+      "description": "Editor de vídeo online da Microsoft.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Clipchamp.Clipchamp",
+      "storeId": "9P1J8S7CCWWT"
+    },
+    "AppxMicrosoft_MicrosoftOfficeHub": {
+      "name": "Microsoft 365 (Office)",
+      "description": "Atalho para os apps e arquivos do Microsoft 365.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.MicrosoftOfficeHub",
+      "storeId": "9WZDNCRD29V9"
+    },
+    "AppxMicrosoft_ZuneMusic": {
+      "name": "Media Player",
+      "description": "Player de músicas e vídeos locais.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.ZuneMusic",
+      "storeId": "9WZDNCRFJ3PT"
+    },
+    "AppxMicrosoft_BingSearch": {
+      "name": "Pesquisa Bing",
+      "description": "Integração da pesquisa Bing ao Windows.",
+      "category": "Bing e serviços web",
+      "packageId": "Microsoft.BingSearch",
+      "storeId": "9NZBF4GT040C"
+    },
+    "AppxMicrosoftCorporationII_QuickAssist": {
+      "name": "Assistência Rápida",
+      "description": "Suporte remoto e compartilhamento de tela.",
+      "category": "Utilitários e produtividade",
+      "packageId": "MicrosoftCorporationII.QuickAssist",
+      "storeId": "9P7BP5VNWKX5"
+    },
+    "AppxMicrosoft_WindowsDevHome": {
+      "name": "Dev Home",
+      "description": "Painel para desenvolvedores.",
+      "category": "Ferramentas de desenvolvedor",
+      "packageId": "Microsoft.Windows.DevHome",
+      "storeId": "9N8MHTPHNGVV"
+    },
+    "AppxMicrosoft_WindowsCrossDevice": {
+      "name": "Dispositivos móveis",
+      "description": "Conectividade em segundo plano com o celular pareado.",
+      "category": "Ecossistema Microsoft",
+      "packageId": "MicrosoftWindows.CrossDevice",
+      "storeId": "9NTXGKQ8P7N0"
+    },
+    "AppxMicrosoft_Todos": {
+      "name": "Microsoft To Do",
+      "description": "Listas de tarefas sincronizadas.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.Todos",
+      "storeId": "9NBLGGH5R558"
+    },
+    "AppxMicrosoft_PowerAutomateDesktop": {
+      "name": "Power Automate",
+      "description": "Automação de tarefas repetitivas.",
+      "category": "Ferramentas de desenvolvedor",
+      "packageId": "Microsoft.PowerAutomateDesktop",
+      "storeId": "9NFTCH6J7FHV"
+    },
+    "AppxMicrosoft_YourPhone": {
+      "name": "Vincular ao Celular",
+      "description": "Sincroniza mensagens, notificações e fotos do celular.",
+      "category": "Ecossistema Microsoft",
+      "packageId": "Microsoft.YourPhone",
+      "storeId": "9NMPJ99VJBWV"
+    },
+    "AppxMicrosoft_MicrosoftStickyNotes": {
+      "name": "Notas Autoadesivas",
+      "description": "Notas rápidas na área de trabalho.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.MicrosoftStickyNotes",
+      "storeId": "9NBLGGH4QGHW"
+    },
+    "AppxMicrosoft_WindowsSoundRecorder": {
+      "name": "Gravador de Som",
+      "description": "Grava áudio do microfone.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.WindowsSoundRecorder",
+      "storeId": "9WZDNCRFHWKN"
+    },
+    "AppxMicrosoft_WindowsAlarms": {
+      "name": "Relógio",
+      "description": "Alarmes, timer, cronômetro e sessões de foco.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.WindowsAlarms",
+      "storeId": "9WZDNCRFJ3PR"
+    },
+    "AppxMicrosoft_Paint": {
+      "name": "Paint",
+      "description": "Desenho e edição básica de imagens.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.Paint",
+      "storeId": "9PCFS5B6T72H"
+    },
+    "AppxMicrosoft_WindowsNotepad": {
+      "name": "Bloco de Notas",
+      "description": "Editor de texto simples.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.WindowsNotepad",
+      "storeId": "9MSMLRH6LZF3"
+    },
+    "AppxMicrosoft_ScreenSketch": {
+      "name": "Ferramenta de Captura",
+      "description": "Captura e grava a tela.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.ScreenSketch",
+      "storeId": "9MZ95KL8MR0L"
+    },
+    "AppxMicrosoft_Copilot": {
+      "name": "Copilot",
+      "description": "Assistente de IA da Microsoft.",
+      "category": "Bing e serviços web",
+      "packageId": "Microsoft.Copilot",
+      "storeId": "9NHT9RB2F4HD"
+    },
+    "AppxMicrosoft_WindowsCalculator": {
+      "name": "Calculadora",
+      "description": "Calculadora padrão, científica e conversor.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.WindowsCalculator",
+      "storeId": "9WZDNCRFHVN5"
+    },
+    "AppxMicrosoft_WindowsCamera": {
+      "name": "Câmera",
+      "description": "Fotos e vídeos com a webcam.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.WindowsCamera",
+      "storeId": "9WZDNCRFJBBG"
+    },
+    "AppxMicrosoft_WindowsPhotos": {
+      "name": "Fotos",
+      "description": "Visualizador e editor básico de imagens.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.Windows.Photos",
+      "storeId": "9WZDNCRFJBH4"
+    },
+    "AppxMicrosoft_BingNews": {
+      "name": "Notícias",
+      "description": "Manchetes e notícias personalizadas.",
+      "category": "Bing e serviços web",
+      "packageId": "Microsoft.BingNews",
+      "storeId": "9WZDNCRFHVFW"
+    },
+    "AppxMicrosoft_BingWeather": {
+      "name": "Clima",
+      "description": "Previsão do tempo e radar.",
+      "category": "Bing e serviços web",
+      "packageId": "Microsoft.BingWeather",
+      "storeId": "9WZDNCRFJ3Q2"
+    },
+    "AppxMicrosoft_GamingApp": {
+      "name": "App Xbox",
+      "description": "Biblioteca de jogos e Game Pass.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.GamingApp",
+      "storeId": "9MV0B5HZVK9Z"
+    },
+    "AppxMicrosoft_XboxGamingOverlay": {
+      "name": "Xbox Game Bar",
+      "description": "Sobreposição de jogos (Win+G) com gravação e widgets.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.XboxGamingOverlay",
+      "storeId": "9NZKPSTSNW4P"
+    },
+    "AppxMicrosoft_XboxIdentityProvider": {
+      "name": "Xbox Identity Provider",
+      "description": "Login da conta Xbox em jogos.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.XboxIdentityProvider",
+      "storeId": "9WZDNCRD1HKW"
+    },
+    "AppxMicrosoft_XboxSpeechToTextOverlay": {
+      "name": "Xbox Fala para Texto",
+      "description": "Legendas e transcrição de voz em jogos.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.XboxSpeechToTextOverlay",
+      "storeId": ""
+    },
+    "AppxMicrosoft_Xbox_TCUI": {
+      "name": "Xbox TCUI",
+      "description": "Interface de conta Xbox usada por jogos.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.Xbox.TCUI",
+      "storeId": ""
+    },
+    "AppxMicrosoft_StartExperiencesApp": {
+      "name": "Start Experiences (Widgets)",
+      "description": "Alimenta o painel de Widgets.",
+      "category": "Bing e serviços web",
+      "packageId": "Microsoft.StartExperiencesApp",
+      "storeId": "9PC1H9VN18CM"
+    },
+    "AppxMicrosoft_MicrosoftSolitaireCollection": {
+      "name": "Paciência (Solitaire)",
+      "description": "Coleção de jogos de cartas.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.MicrosoftSolitaireCollection",
+      "storeId": ""
+    },
+    "AppxMicrosoft_ZuneVideo": {
+      "name": "Filmes e TV",
+      "description": "Player e loja de vídeos.",
+      "category": "Utilitários e produtividade",
+      "packageId": "Microsoft.ZuneVideo",
+      "storeId": "9WZDNCRFJ3P2"
+    }
+  },
+  "recommended": [
+    "AppxMicrosoft_WindowsFeedbackHub",
+    "AppxMicrosoft_GetHelp",
+    "AppxMicrosoft_MicrosoftOfficeHub",
+    "AppxMicrosoft_WindowsCalculator",
+    "AppxClipchamp_Clipchamp",
+    "AppxMicrosoft_WindowsAlarms",
+    "AppxMicrosoftCorporationII_QuickAssist",
+    "AppxMicrosoft_WindowsSoundRecorder",
+    "AppxMicrosoft_MicrosoftStickyNotes",
+    "AppxMicrosoft_Todos",
+    "AppxMicrosoft_MicrosoftSolitaireCollection",
+    "AppxMicrosoft_PowerAutomateDesktop",
+    "AppxMicrosoft_WindowsDevHome",
+    "AppxMicrosoft_BingWeather",
+    "AppxMicrosoft_StartExperiencesApp",
+    "AppxMicrosoft_BingNews",
+    "AppxMicrosoft_Copilot",
+    "AppxMicrosoft_BingSearch"
+  ]
+}

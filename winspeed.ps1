@@ -1,0 +1,8794 @@
+<#
+    WINSPEED - Otimizador do Windows em Portugues do Brasil
+    Versao: 26.12.18
+    https://github.com/lucilowanderley/WINSPEED
+
+    Inspirado no WinUtil (Chris Titus Tech), licenca MIT.
+    Este arquivo e gerado por Compile.ps1. Nao edite manualmente:
+    altere os arquivos em src/, config/ e xaml/ e compile novamente.
+#>
+param(
+    # Caminho de um arquivo .json exportado pelo WINSPEED
+    [string]$Config,
+    # Aplica o arquivo de -Config sem abrir a interface
+    [switch]$Run
+)
+
+$WSVersion = '26.12.18'
+$WSUrl = 'https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/winspeed.ps1'
+
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
+# ---------------------------------------------------------------------------
+# Elevacao: o WINSPEED precisa rodar como administrador
+# ---------------------------------------------------------------------------
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host "O WINSPEED precisa de permiss$([char]0x00F5)es de administrador. Reabrindo como administrador..." -ForegroundColor Yellow
+    $extra = @()
+    if ($Config) { $extra += "-Config '$($Config -replace "'", "''")'" }
+    if ($Run) { $extra += '-Run' }
+    if ($PSCommandPath) {
+        $command = "& '$($PSCommandPath -replace "'", "''")' $($extra -join ' ')"
+    } else {
+        $command = "& ([ScriptBlock]::Create((Invoke-RestMethod '$WSUrl'))) $($extra -join ' ')"
+    }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $shell = (Get-Process -Id $PID).Path
+    try {
+        Start-Process -FilePath $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs
+    } catch {
+        Write-Host "N$([char]0x00E3)o foi poss$([char]0x00ED)vel obter permiss$([char]0x00E3)o de administrador: $($_.Exception.Message)" -ForegroundColor Red
+    }
+    break
+}
+
+# WPF exige uma thread STA
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -and -not $Run) {
+    Write-Host "Reiniciando o PowerShell em modo STA..." -ForegroundColor Yellow
+    $extra = @()
+    if ($Config) { $extra += "-Config '$($Config -replace "'", "''")'" }
+    $command = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")' $($extra -join ' ')" } else { "& ([ScriptBlock]::Create((Invoke-RestMethod '$WSUrl'))) $($extra -join ' ')" }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-STA -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    break
+}
+
+# ---------------------------------------------------------------------------
+# Estado compartilhado entre a interface e as tarefas em segundo plano
+# ---------------------------------------------------------------------------
+$sync = [Hashtable]::Synchronized(@{})
+$sync.version = $WSVersion
+$sync.configs = @{}
+$sync.dir = Join-Path $env:LOCALAPPDATA 'WINSPEED'
+$sync.logDir = Join-Path $sync.dir 'logs'
+$sync.logFile = Join-Path $sync.logDir ("winspeed-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
+$sync.LogQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$sync.Status = [Hashtable]::Synchronized(@{ Text = 'Pronto'; Percent = -2; State = 'idle' })
+$sync.Jobs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+$sync.UI = @{}
+$sync.Controls = @{}
+$sync.Busy = $false
+$sync.PackageManager = 'winget'
+
+foreach ($folder in @($sync.dir, $sync.logDir)) {
+    if (-not (Test-Path $folder)) { New-Item -Path $folder -ItemType Directory -Force | Out-Null }
+}
+
+$Host.UI.RawUI.WindowTitle = "WINSPEED $WSVersion (Administrador)"
+Write-Host ''
+Write-Host '  __        _____ _   _ ____  ____  _____ _____ ____  ' -ForegroundColor Cyan
+Write-Host '  \ \      / /_ _| \ | / ___||  _ \| ____| ____|  _ \ ' -ForegroundColor Cyan
+Write-Host '   \ \ /\ / / | ||  \| \___ \| |_) |  _| |  _| | | | |' -ForegroundColor Blue
+Write-Host '    \ V  V /  | || |\  |___) |  __/| |___| |___| |_| |' -ForegroundColor Blue
+Write-Host '     \_/\_/  |___|_| \_|____/|_|   |_____|_____|____/ ' -ForegroundColor Magenta
+Write-Host ''
+Write-Host "  Otimizador do Windows em portugu$([char]0x00EA)s - vers$([char]0x00E3)o $WSVersion" -ForegroundColor Gray
+Write-Host "  N$([char]0x00E3)o feche esta janela: ela mostra o andamento das tarefas." -ForegroundColor DarkGray
+Write-Host ''
+
+
+#region Apps.ps1
+# ============================================================================
+#  Aplicativos: WinGet, Chocolatey e apps nativos (AppX)
+# ============================================================================
+
+function Test-WSWinget {
+    return [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
+}
+
+function Install-WSWinget {
+    param([switch]$Force)
+    if (-not $Force -and (Test-WSWinget)) { return $true }
+    Write-WSLog "Instalando/reparando o WinGet..."
+    Set-WSStatus -Text "Preparando o WinGet" -Percent -1
+    try {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop | Out-Null
+    } catch { }
+    if (-not $Force -and (Test-WSWinget)) { return $true }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Install-PackageProvider -Name NuGet -Force -ErrorAction Stop | Out-Null
+        Install-Module -Name Microsoft.WinGet.Client -Force -AllowClobber -Scope AllUsers -ErrorAction Stop
+        Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+        Repair-WinGetPackageManager -AllUsers -Latest -ErrorAction Stop | Out-Null
+        $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    } catch {
+        Write-WSLog "Falha ao instalar o WinGet: $($_.Exception.Message)" -Level ERROR
+    }
+    $ok = Test-WSWinget
+    if ($ok) { Write-WSLog "WinGet pronto." -Level OK }
+    return $ok
+}
+
+function Install-WSChoco {
+    if (Get-Command choco.exe -ErrorAction SilentlyContinue) { return $true }
+    Write-WSLog "Instalando o Chocolatey..."
+    Set-WSStatus -Text "Instalando o Chocolatey" -Percent -1
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $installer = (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1')
+        & ([scriptblock]::Create($installer)) | Out-Host
+        $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    } catch {
+        Write-WSLog "Falha ao instalar o Chocolatey: $($_.Exception.Message)" -Level ERROR
+    }
+    return [bool](Get-Command choco.exe -ErrorAction SilentlyContinue)
+}
+
+function Invoke-WSWingetPackage {
+    <#
+    .SYNOPSIS
+        Executa o WinGet para um pacote. Retorna $true em caso de sucesso.
+    #>
+    param(
+        [ValidateSet('install', 'uninstall', 'upgrade')][string]$Action,
+        [string]$Id
+    )
+    $arguments = @($Action)
+    if ($Id -like 'msstore:*') {
+        $arguments += @('--id', $Id.Substring(8), '--source', 'msstore')
+    } else {
+        $arguments += @('--id', $Id, '--exact', '--source', 'winget')
+    }
+    if ($Action -ne 'uninstall') { $arguments += '--accept-package-agreements' }
+    $arguments += @('--accept-source-agreements', '--silent', '--disable-interactivity')
+    $process = Start-Process -FilePath 'winget.exe' -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    $code = $process.ExitCode
+    # 0x8A15002B = nenhuma atualizacao disponivel / 0x8A150061 = ja instalado
+    $okCodes = @(0, -1978335189, -1978335135, -1978335212)
+    return ($okCodes -contains $code)
+}
+
+function Invoke-WSChocoPackage {
+    param(
+        [ValidateSet('install', 'uninstall', 'upgrade')][string]$Action,
+        [string]$Id
+    )
+    $process = Start-Process -FilePath 'choco.exe' -ArgumentList @($Action, $Id, '-y', '--no-progress', '--limit-output') -NoNewWindow -Wait -PassThru
+    return (@(0, 1641, 3010) -contains $process.ExitCode)
+}
+
+function Invoke-WSApps {
+    <#
+    .SYNOPSIS
+        Instala, atualiza ou desinstala os aplicativos selecionados.
+    #>
+    param(
+        [string[]]$Keys,
+        [ValidateSet('install', 'uninstall')][string]$Action = 'install',
+        [ValidateSet('winget', 'choco')][string]$Manager = 'winget'
+    )
+    $keys = @($Keys | Where-Object { $_ })
+    if ($keys.Count -eq 0) { return }
+    $needsWinget = ($Manager -eq 'winget') -or @($keys | Where-Object { $sync.configs.apps.$_.choco -in @('na', '', $null) }).Count -gt 0
+    if ($Manager -eq 'choco' -and -not (Install-WSChoco)) { $Manager = 'winget'; $needsWinget = $true }
+    if ($needsWinget -and -not (Install-WSWinget)) {
+        Write-WSLog "O WinGet n$([char]0x00E3)o est$([char]0x00E1) dispon$([char]0x00ED)vel. Instale o 'Instalador de Aplicativo' pela Microsoft Store." -Level ERROR
+        return
+    }
+    $ok = New-Object System.Collections.ArrayList
+    $fail = New-Object System.Collections.ArrayList
+    $i = 0
+    foreach ($key in $keys) {
+        $i++
+        $app = $sync.configs.apps.$key
+        if (-not $app) { continue }
+        $verb = if ($Action -eq 'install') { 'Instalando' } else { 'Desinstalando' }
+        Set-WSStatus -Text "$verb $($app.name) ($i de $($keys.Count))" -Percent ([int](($i - 1) / $keys.Count * 100))
+        Write-WSLog "$verb $($app.name)..."
+        $useChoco = ($Manager -eq 'choco') -and $app.choco -and ($app.choco -ne 'na')
+        try {
+            if ($useChoco) {
+                $result = Invoke-WSChocoPackage -Action $Action -Id $app.choco
+            } else {
+                $result = Invoke-WSWingetPackage -Action $Action -Id $app.winget
+            }
+        } catch {
+            $result = $false
+            Write-WSLog $_.Exception.Message -Level WARN
+        }
+        if ($result) {
+            [void]$ok.Add($app.name)
+            Write-WSLog "$($app.name): OK" -Level OK
+        } else {
+            [void]$fail.Add($app.name)
+            Write-WSLog "$($app.name): falhou" -Level WARN
+        }
+    }
+    Set-WSStatus -Percent 100
+    Write-WSLog ("Resumo: {0} com sucesso, {1} com falha." -f $ok.Count, $fail.Count) -Level $(if ($fail.Count) { 'WARN' } else { 'OK' })
+    if ($fail.Count) { Write-WSLog ("Falharam: " + ($fail -join ', ')) -Level WARN }
+    return [pscustomobject]@{ Ok = @($ok); Failed = @($fail) }
+}
+
+function Update-WSAllApps {
+    param([ValidateSet('winget', 'choco')][string]$Manager = 'winget')
+    if ($Manager -eq 'choco') {
+        if (-not (Install-WSChoco)) { return }
+        Start-Process -FilePath 'choco.exe' -ArgumentList @('upgrade', 'all', '-y', '--no-progress') -NoNewWindow -Wait
+        return
+    }
+    if (-not (Install-WSWinget)) { return }
+    Write-WSLog "Atualizando todos os aplicativos com o WinGet..."
+    Start-Process -FilePath 'winget.exe' -ArgumentList @('upgrade', '--all', '--include-unknown', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity') -NoNewWindow -Wait
+}
+
+function Get-WSInstalledApps {
+    <#
+    .SYNOPSIS
+        Retorna as chaves (apps.json) dos aplicativos ja instalados, usando "winget export".
+    #>
+    if (-not (Install-WSWinget)) { return @() }
+    $file = Join-Path $env:TEMP ("winspeed-export-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    Start-Process -FilePath 'winget.exe' -ArgumentList @('export', '-o', $file, '--accept-source-agreements', '--disable-interactivity') -NoNewWindow -Wait | Out-Null
+    $ids = @{}
+    if (Test-Path $file) {
+        $data = Get-Content $file -Raw | ConvertFrom-Json
+        foreach ($source in $data.Sources) {
+            $prefix = if ($source.SourceDetails.Name -eq 'msstore') { 'msstore:' } else { '' }
+            foreach ($pkg in $source.Packages) { $ids[($prefix + $pkg.PackageIdentifier).ToLowerInvariant()] = $true }
+        }
+        Remove-Item $file -Force -ErrorAction SilentlyContinue
+    }
+    $installed = foreach ($item in Get-WSItems $sync.configs.apps) {
+        if ($item.Value.winget -and $ids.ContainsKey($item.Value.winget.ToLowerInvariant())) { $item.Key }
+    }
+    return @($installed)
+}
+
+# ---------------------------------------------------------------------------
+#  Apps nativos do Windows (AppX)
+# ---------------------------------------------------------------------------
+
+function Remove-WSAppx {
+    param([string]$Name)
+    Write-WSLog "Removendo $Name..."
+    $packages = Get-AppxPackage -Name "*$Name*" -AllUsers -ErrorAction SilentlyContinue | Sort-Object PackageFullName -Unique
+    foreach ($pkg in $packages) {
+        try {
+            Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction Stop
+        } catch {
+            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop } catch {
+                Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel remover $($pkg.Name): $($_.Exception.Message)" -Level WARN
+            }
+        }
+    }
+}
+
+function Remove-WSProvisionedAppx {
+    <#
+    .SYNOPSIS
+        Remove pacotes provisionados para que nao voltem em novos usuarios.
+    #>
+    param([string[]]$PackageList)
+    if (-not $PackageList) { return }
+    $command = {
+        $provisioned = Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue
+        foreach ($name in $args) {
+            $provisioned | Where-Object DisplayName -Like "*$name*" | ForEach-Object {
+                try { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction Stop | Out-Null } catch { }
+            }
+        }
+    }
+    # O modulo Appx funciona melhor no Windows PowerShell 5.1
+    powershell.exe -NoProfile -NonInteractive -Command $command -args $PackageList 2>&1 | Out-Null
+}
+
+function Remove-WSAppxList {
+    param([string[]]$Keys)
+    $keys = @($Keys | Where-Object { $_ })
+    $i = 0
+    $names = New-Object System.Collections.ArrayList
+    foreach ($key in $keys) {
+        $i++
+        $item = $sync.configs.appx.items.$key
+        Set-WSStatus -Text "Removendo $($item.name) ($i de $($keys.Count))" -Percent ([int](($i - 1) / $keys.Count * 100))
+        Remove-WSAppx -Name $item.packageId
+        [void]$names.Add($item.packageId)
+    }
+    Set-WSStatus -Text "Removendo pacotes provisionados" -Percent -1
+    Remove-WSProvisionedAppx -PackageList $names
+}
+
+function Install-WSAppxList {
+    param([string[]]$Keys)
+    if (-not (Install-WSWinget)) { return }
+    $keys = @($Keys | Where-Object { $_ })
+    $i = 0
+    foreach ($key in $keys) {
+        $i++
+        $item = $sync.configs.appx.items.$key
+        Set-WSStatus -Text "Reinstalando $($item.name) ($i de $($keys.Count))" -Percent ([int](($i - 1) / $keys.Count * 100))
+        if ($item.storeId) {
+            $ok = Invoke-WSWingetPackage -Action install -Id "msstore:$($item.storeId)"
+            if ($ok) { Write-WSLog "$($item.name) reinstalado." -Level OK } else { Write-WSLog "Falha ao reinstalar $($item.name)." -Level WARN }
+        }
+    }
+}
+
+function Get-WSInstalledAppx {
+    $installed = @{}
+    foreach ($pkg in (Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue)) { $installed[$pkg.Name.ToLowerInvariant()] = $true }
+    $result = @{}
+    foreach ($item in Get-WSItems $sync.configs.appx.items) {
+        $id = $item.Value.packageId.ToLowerInvariant()
+        $result[$item.Key] = [bool]($installed.Keys | Where-Object { $_ -like "*$id*" } | Select-Object -First 1)
+    }
+    return $result
+}
+
+#endregion
+
+#region Cleanup.ps1
+# ============================================================================
+#  Limpeza de disco e gerenciador de inicializacao
+# ============================================================================
+
+function Get-WSCleanupTargets {
+    $la = $env:LOCALAPPDATA
+    $win = $env:windir
+    return @(
+        [pscustomobject]@{ Key = 'TempUser'; Name = "Tempor$([char]0x00E1)rios do usu$([char]0x00E1)rio"; Description = "Arquivos da pasta TEMP da sua conta."; Default = $true; Paths = @("$env:TEMP\*") },
+        [pscustomobject]@{ Key = 'TempWindows'; Name = "Tempor$([char]0x00E1)rios do Windows"; Description = "Arquivos da pasta Windows\Temp."; Default = $true; Paths = @("$win\Temp\*") },
+        [pscustomobject]@{ Key = 'RecycleBin'; Name = "Lixeira"; Description = "Esvazia a lixeira de todas as unidades."; Default = $true; Paths = @(); Special = 'RecycleBin' },
+        [pscustomobject]@{ Key = 'WUCache'; Name = "Downloads do Windows Update"; Description = "Atualiza$([char]0x00E7)$([char]0x00F5)es j$([char]0x00E1) instaladas que ficaram no cache."; Default = $true; Paths = @("$win\SoftwareDistribution\Download\*"); Special = 'WUCache' },
+        [pscustomobject]@{ Key = 'DeliveryOpt'; Name = "Cache da Otimiza$([char]0x00E7)$([char]0x00E3)o de Entrega"; Description = "Arquivos de atualiza$([char]0x00E7)$([char]0x00E3)o compartilhados com outros PCs."; Default = $true; Paths = @("$win\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache\*"); Special = 'DeliveryOpt' },
+        [pscustomobject]@{ Key = 'Thumbnails'; Name = "Cache de miniaturas"; Description = "Miniaturas de imagens e v$([char]0x00ED)deos. S$([char]0x00E3)o recriadas automaticamente."; Default = $true; Paths = @("$la\Microsoft\Windows\Explorer\thumbcache_*.db", "$la\Microsoft\Windows\Explorer\iconcache_*.db") },
+        [pscustomobject]@{ Key = 'ErrorReports'; Name = "Relat$([char]0x00F3)rios de erro"; Description = "Relat$([char]0x00F3)rios de travamentos do Windows."; Default = $true; Paths = @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive\*", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue\*", "$la\CrashDumps\*") },
+        [pscustomobject]@{ Key = 'Dumps'; Name = "Despejos de mem$([char]0x00F3)ria"; Description = "Arquivos de tela azul (MEMORY.DMP e minidumps)."; Default = $false; Paths = @("$win\MEMORY.DMP", "$win\Minidump\*", "$win\LiveKernelReports\*.dmp") },
+        [pscustomobject]@{ Key = 'Logs'; Name = "Logs do sistema"; Description = "Logs antigos do CBS, DISM e da instala$([char]0x00E7)$([char]0x00E3)o do Windows."; Default = $false; Paths = @("$win\Logs\CBS\*.log", "$win\Logs\CBS\*.cab", "$win\Logs\DISM\*.log", "$win\Panther\*.log") },
+        [pscustomobject]@{ Key = 'Prefetch'; Name = "Prefetch"; Description = "Cache de inicializa$([char]0x00E7)$([char]0x00E3)o de programas. O Windows recria; o primeiro uso fica um pouco mais lento."; Default = $false; Paths = @("$win\Prefetch\*") },
+        [pscustomobject]@{ Key = 'ShaderCache'; Name = "Cache de shaders (DirectX, NVIDIA, AMD)"; Description = "$([char]0x00DA)til se jogos apresentam travadinhas ap$([char]0x00F3)s atualizar o driver. $([char]0x00C9) recriado ao jogar."; Default = $false; Paths = @("$la\D3DSCache\*", "$la\NVIDIA\DXCache\*", "$la\NVIDIA\GLCache\*", "$la\AMD\DxCache\*", "$la\AMD\GLCache\*", "$la\AMD\DxcCache\*") },
+        [pscustomobject]@{ Key = 'Chrome'; Name = "Cache do Google Chrome"; Description = "N$([char]0x00E3)o apaga senhas, hist$([char]0x00F3)rico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\Google\Chrome\User Data\*\Cache\Cache_Data\*", "$la\Google\Chrome\User Data\*\Code Cache\*", "$la\Google\Chrome\User Data\*\GPUCache\*") },
+        [pscustomobject]@{ Key = 'Edge'; Name = "Cache do Microsoft Edge"; Description = "N$([char]0x00E3)o apaga senhas, hist$([char]0x00F3)rico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\Microsoft\Edge\User Data\*\Cache\Cache_Data\*", "$la\Microsoft\Edge\User Data\*\Code Cache\*", "$la\Microsoft\Edge\User Data\*\GPUCache\*") },
+        [pscustomobject]@{ Key = 'Brave'; Name = "Cache do Brave"; Description = "N$([char]0x00E3)o apaga senhas, hist$([char]0x00F3)rico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\BraveSoftware\Brave-Browser\User Data\*\Cache\Cache_Data\*", "$la\BraveSoftware\Brave-Browser\User Data\*\Code Cache\*") },
+        [pscustomobject]@{ Key = 'Firefox'; Name = "Cache do Firefox"; Description = "N$([char]0x00E3)o apaga senhas, hist$([char]0x00F3)rico nem favoritos. Feche o navegador antes."; Default = $false; Paths = @("$la\Mozilla\Firefox\Profiles\*\cache2\*") },
+        [pscustomobject]@{ Key = 'Discord'; Name = "Cache do Discord"; Description = "Imagens e arquivos em cache do Discord."; Default = $false; Paths = @("$env:APPDATA\discord\Cache\Cache_Data\*", "$env:APPDATA\discord\Code Cache\*", "$env:APPDATA\discord\GPUCache\*") },
+        [pscustomobject]@{ Key = 'WinSxS'; Name = "Limpeza de componentes do Windows (WinSxS)"; Description = "Remove vers$([char]0x00F5)es antigas de componentes com o DISM. Demora alguns minutos e o tamanho n$([char]0x00E3)o $([char]0x00E9) estimado."; Default = $false; Paths = @(); Special = 'WinSxS' },
+        [pscustomobject]@{ Key = 'WindowsOld'; Name = "Instala$([char]0x00E7)$([char]0x00E3)o anterior do Windows (Windows.old)"; Description = "Libera muito espa$([char]0x00E7)o, mas impede voltar para a vers$([char]0x00E3)o anterior do Windows."; Default = $false; Paths = @("$env:SystemDrive\Windows.old"); Special = 'WindowsOld' }
+    )
+}
+
+function Get-WSPathSize {
+    param([string[]]$Paths)
+    $total = 0L
+    foreach ($p in $Paths) {
+        if (-not $p) { continue }
+        try {
+            $items = Get-Item -Path $p -Force -ErrorAction SilentlyContinue
+            foreach ($item in $items) {
+                if ($item.PSIsContainer) {
+                    $sum = (Get-ChildItem -LiteralPath $item.FullName -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                    if ($sum) { $total += $sum }
+                } else {
+                    $total += $item.Length
+                }
+            }
+        } catch { }
+    }
+    return $total
+}
+
+function Get-WSRecycleBinSize {
+    $total = 0L
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        $bin = Join-Path $drive.Root '$Recycle.Bin'
+        if (Test-Path -LiteralPath $bin) {
+            $sum = (Get-ChildItem -LiteralPath $bin -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'desktop.ini' } | Measure-Object -Property Length -Sum).Sum
+            if ($sum) { $total += $sum }
+        }
+    }
+    return $total
+}
+
+function Measure-WSCleanup {
+    $result = @{}
+    $targets = Get-WSCleanupTargets
+    $i = 0
+    foreach ($t in $targets) {
+        $i++
+        Set-WSStatus -Text "Analisando: $($t.Name)" -Percent ([int]($i / $targets.Count * 100))
+        if ($t.Special -eq 'RecycleBin') { $result[$t.Key] = Get-WSRecycleBinSize }
+        elseif ($t.Special -eq 'WinSxS') { $result[$t.Key] = -1 }
+        else { $result[$t.Key] = Get-WSPathSize -Paths $t.Paths }
+    }
+    return $result
+}
+
+function Invoke-WSCleanup {
+    param([string[]]$Keys)
+    $targets = Get-WSCleanupTargets | Where-Object { $Keys -contains $_.Key }
+    $freed = 0L
+    $i = 0
+    foreach ($t in $targets) {
+        $i++
+        Set-WSStatus -Text "Limpando: $($t.Name) ($i de $(@($targets).Count))" -Percent ([int](($i - 1) / [Math]::Max(1, @($targets).Count) * 100))
+        Write-WSLog "Limpando: $($t.Name)"
+        $before = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
+        switch ($t.Special) {
+            'RecycleBin' { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+            'WUCache' {
+                Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
+                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+                Start-Service -Name wuauserv, bits -ErrorAction SilentlyContinue
+            }
+            'DeliveryOpt' {
+                if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
+                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+            'WinSxS' {
+                Start-Process -FilePath dism.exe -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' -NoNewWindow -Wait
+            }
+            'WindowsOld' {
+                $path = "$env:SystemDrive\Windows.old"
+                if (Test-Path $path) {
+                    takeown.exe /F $path /R /A /D Y 2>&1 | Out-Null
+                    icacls.exe $path /grant '*S-1-5-32-544:F' /T /C /Q 2>&1 | Out-Null
+                    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            default {
+                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
+        $diff = [Math]::Max(0, $before - $after)
+        $freed += $diff
+        Write-WSLog ("{0}: {1} liberados" -f $t.Name, (Format-WSSize $diff)) -Level OK
+    }
+    Write-WSLog ("Limpeza conclu$([char]0x00ED)da: {0} liberados no total." -f (Format-WSSize $freed)) -Level OK
+    return $freed
+}
+
+# ---------------------------------------------------------------------------
+#  Programas de inicializacao
+# ---------------------------------------------------------------------------
+
+function Get-WSStartupSources {
+    $approvedHKCU = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    $approvedHKLM = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    return @(
+        @{ Type = 'Registry'; Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; Approved = "$approvedHKCU\Run"; Label = "Usu$([char]0x00E1)rio atual" },
+        @{ Type = 'Registry'; Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Approved = "$approvedHKLM\Run"; Label = "Todos os usu$([char]0x00E1)rios" },
+        @{ Type = 'Registry'; Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Approved = "$approvedHKLM\Run32"; Label = "Todos os usu$([char]0x00E1)rios (32 bits)" },
+        @{ Type = 'Folder'; Path = [Environment]::GetFolderPath('Startup'); Approved = "$approvedHKCU\StartupFolder"; Label = "Pasta Inicializar (usu$([char]0x00E1)rio)" },
+        @{ Type = 'Folder'; Path = [Environment]::GetFolderPath('CommonStartup'); Approved = "$approvedHKLM\StartupFolder"; Label = "Pasta Inicializar (todos)" }
+    )
+}
+
+function Get-WSStartupItems {
+    $items = New-Object System.Collections.ArrayList
+    foreach ($src in Get-WSStartupSources) {
+        $entries = @()
+        if ($src.Type -eq 'Registry') {
+            if (-not (Test-Path $src.Path)) { continue }
+            $key = Get-Item -Path $src.Path
+            foreach ($name in $key.GetValueNames()) {
+                if (-not $name) { continue }
+                $entries += [pscustomobject]@{ Name = $name; Command = [string]$key.GetValue($name) }
+            }
+        } else {
+            if (-not $src.Path -or -not (Test-Path -LiteralPath $src.Path)) { continue }
+            foreach ($f in Get-ChildItem -LiteralPath $src.Path -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' }) {
+                $entries += [pscustomobject]@{ Name = $f.Name; Command = $f.FullName }
+            }
+        }
+        foreach ($e in $entries) {
+            $enabled = $true
+            $bytes = (Get-ItemProperty -Path $src.Approved -Name $e.Name -ErrorAction SilentlyContinue).($e.Name)
+            if ($bytes -is [byte[]] -and $bytes.Length -gt 0) { $enabled = (($bytes[0] -band 1) -eq 0) }
+            $display = if ($src.Type -eq 'Folder') { [IO.Path]::GetFileNameWithoutExtension($e.Name) } else { $e.Name }
+            [void]$items.Add([pscustomobject]@{
+                    Name     = $display
+                    Value    = $e.Name
+                    Command  = $e.Command
+                    Location = $src.Label
+                    Approved = $src.Approved
+                    Enabled  = $enabled
+                })
+        }
+    }
+    return @($items | Sort-Object Name)
+}
+
+function Set-WSStartupItem {
+    param([string]$Approved, [string]$Value, [bool]$Enabled, [string]$Name)
+    if (-not (Test-Path $Approved)) { New-Item -Path $Approved -Force | Out-Null }
+    if ($Enabled) {
+        $data = [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    } else {
+        $data = [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::Now.ToFileTime()))
+    }
+    Set-ItemProperty -Path $Approved -Name $Value -Value $data -Type Binary -Force
+    $state = if ($Enabled) { 'ativado' } else { 'desativado' }
+    Write-WSLog "Inicializa$([char]0x00E7)$([char]0x00E3)o: $Name $state." -Level OK
+}
+
+#endregion
+
+#region Core.ps1
+# ============================================================================
+#  Nucleo: registro de atividades, status, tarefas em segundo plano
+# ============================================================================
+
+function Write-WSLog {
+    <#
+    .SYNOPSIS
+        Registra uma mensagem no console, no arquivo de log e no painel da interface.
+    #>
+    param(
+        [Parameter(Position = 0)][string]$Message,
+        [ValidateSet('INFO', 'WARN', 'ERROR', 'OK')][string]$Level = 'INFO',
+        [string]$Component = ''
+    )
+    $line = "[{0}] {1,-5} {2}" -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
+    $color = switch ($Level) { 'WARN' { 'Yellow' } 'ERROR' { 'Red' } 'OK' { 'Green' } default { 'Gray' } }
+    Write-Host $line -ForegroundColor $color
+    if ($sync -and $sync.LogQueue) { $sync.LogQueue.Enqueue($line) }
+    if ($sync -and $sync.logFile) {
+        try { [IO.File]::AppendAllText($sync.logFile, $line + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { }
+    }
+}
+
+function Set-WSStatus {
+    <#
+    .SYNOPSIS
+        Atualiza a barra de status. Percent: -1 = indeterminado, -2 = ocultar barra.
+    #>
+    param(
+        [string]$Text,
+        [int]$Percent = -1
+    )
+    if (-not $sync) { return }
+    if ($Text) { $sync.Status.Text = $Text }
+    $sync.Status.Percent = $Percent
+}
+
+function Get-WSItems {
+    <#
+    .SYNOPSIS
+        Converte um objeto de configuracao (PSCustomObject) em pares chave/valor ordenados.
+    #>
+    param($Object)
+    if ($null -eq $Object) { return @() }
+    foreach ($p in $Object.PSObject.Properties) {
+        [pscustomobject]@{ Key = $p.Name; Value = $p.Value }
+    }
+}
+
+function Initialize-WSRunspacePool {
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    Get-ChildItem -Path function: | Where-Object { $_.Name -match '-WS' } | ForEach-Object {
+        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry -ArgumentList $_.Name, $_.Definition))
+    }
+    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry -ArgumentList 'sync', $sync, 'Estado compartilhado do WINSPEED'))
+    $iss.ExecutionPolicy = 'Bypass'
+    $sync.RunspacePool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Max(2, [Environment]::ProcessorCount), $iss, $Host)
+    $sync.RunspacePool.Open()
+}
+
+function Start-WSJob {
+    <#
+    .SYNOPSIS
+        Executa um bloco de script em segundo plano sem travar a interface.
+    .PARAMETER Background
+        Tarefas leves (leitura de informacoes) que podem rodar junto com outras.
+    .PARAMETER OnComplete
+        Executado na thread da interface ao terminar. Recebe o resultado como $args[0].
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][scriptblock]$ScriptBlock,
+        [hashtable]$Arguments = @{},
+        [scriptblock]$OnComplete,
+        [switch]$Background
+    )
+    if (-not $Background) {
+        if ($sync.Busy) {
+            Show-WSMessage -Message "J$([char]0x00E1) existe uma tarefa em andamento. Aguarde ela terminar para come$([char]0x00E7)ar outra." -Title "Tarefa em andamento" -Icon Information | Out-Null
+            return $false
+        }
+        $sync.Busy = $true
+        $sync.Status.State = 'busy'
+        Set-WSStatus -Text "$Name..." -Percent -1
+        Write-WSLog "Iniciando: $Name"
+    }
+    $ps = [PowerShell]::Create()
+    $ps.RunspacePool = $sync.RunspacePool
+    [void]$ps.AddScript($ScriptBlock.ToString())
+    foreach ($k in $Arguments.Keys) { [void]$ps.AddParameter($k, $Arguments[$k]) }
+    $job = [pscustomobject]@{
+        Name       = $Name
+        PowerShell = $ps
+        Handle     = $ps.BeginInvoke()
+        OnComplete = $OnComplete
+        Background = [bool]$Background
+        Started    = Get-Date
+    }
+    [void]$sync.Jobs.Add($job)
+    return $true
+}
+
+function Update-WSJobs {
+    <#
+    .SYNOPSIS
+        Chamado pelo temporizador da interface: finaliza tarefas concluidas.
+    #>
+    foreach ($job in @($sync.Jobs)) {
+        if (-not $job.Handle.IsCompleted) { continue }
+        $sync.Jobs.Remove($job)
+        $result = $null
+        $failed = $false
+        try {
+            $result = $job.PowerShell.EndInvoke($job.Handle)
+        } catch {
+            $failed = $true
+            Write-WSLog "Falha em '$($job.Name)': $($_.Exception.InnerException.Message) $($_.Exception.Message)" -Level ERROR
+        }
+        foreach ($err in $job.PowerShell.Streams.Error) {
+            if (-not $job.Background) { Write-WSLog "$($job.Name): $err" -Level WARN }
+        }
+        $job.PowerShell.Dispose()
+        if (-not $job.Background) {
+            $sync.Busy = $false
+            $elapsed = [int]((Get-Date) - $job.Started).TotalSeconds
+            if ($failed) {
+                $sync.Status.State = 'error'
+                Set-WSStatus -Text "Erro em: $($job.Name). Veja o registro para detalhes." -Percent -2
+            } else {
+                $sync.Status.State = 'idle'
+                Set-WSStatus -Text "Conclu$([char]0x00ED)do: $($job.Name) ($elapsed s)" -Percent -2
+                Write-WSLog "Conclu$([char]0x00ED)do: $($job.Name) em $elapsed s" -Level OK
+            }
+        }
+        if ($job.OnComplete) {
+            try { & $job.OnComplete $result } catch { Write-WSLog "Erro ao atualizar a interface: $($_.Exception.Message)" -Level ERROR }
+        }
+    }
+}
+
+function Show-WSMessage {
+    param(
+        [string]$Message,
+        [string]$Title = 'WINSPEED',
+        [ValidateSet('OK', 'OKCancel', 'YesNo')][string]$Buttons = 'OK',
+        [ValidateSet('None', 'Information', 'Warning', 'Error', 'Question')][string]$Icon = 'Information'
+    )
+    $owner = $sync.Form
+    if ($owner) {
+        return [System.Windows.MessageBox]::Show($owner, $Message, $Title, $Buttons, $Icon).ToString()
+    }
+    return [System.Windows.MessageBox]::Show($Message, $Title, $Buttons, $Icon).ToString()
+}
+
+function Confirm-WSAction {
+    param([string]$Message, [string]$Title = 'Confirmar')
+    return (Show-WSMessage -Message $Message -Title $Title -Buttons YesNo -Icon Question) -eq 'Yes'
+}
+
+function Remove-WSDiacritics {
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    $normalized = $Text.Normalize([Text.NormalizationForm]::FormD)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($c in $normalized.ToCharArray()) {
+        if ([Globalization.CharUnicodeInfo]::GetUnicodeCategory($c) -ne [Globalization.UnicodeCategory]::NonSpacingMark) { [void]$sb.Append($c) }
+    }
+    return $sb.ToString().ToLowerInvariant()
+}
+
+function Format-WSSize {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return "{0:N1} GB" -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return "{0:N0} MB" -f ($Bytes / 1MB) }
+    if ($Bytes -ge 1KB) { return "{0:N0} KB" -f ($Bytes / 1KB) }
+    return "{0:N0} B" -f $Bytes
+}
+
+function Invoke-WSExplorerUpdate {
+    <#
+    .SYNOPSIS
+        Atualiza (refresh) ou reinicia (restart) o Explorador de Arquivos.
+    #>
+    param([ValidateSet('refresh', 'restart')][string]$action = 'refresh')
+    if ($action -eq 'refresh') {
+        if (-not ([System.Management.Automation.PSTypeName]'WinSpeedNative').Type) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class WinSpeedNative {
+    [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = false)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+}
+"@
+        }
+        $result = [IntPtr]::Zero
+        [void][WinSpeedNative]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, 'ImmersiveColorSet', 0x2, 100, [ref]$result)
+        [void][WinSpeedNative]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, 'Environment', 0x2, 100, [ref]$result)
+    } else {
+        Write-WSLog "Reiniciando o Explorador de Arquivos..."
+        $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 800
+        if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })) {
+            Start-Process explorer.exe
+        }
+    }
+}
+
+function Save-WSFile {
+    <#
+    .SYNOPSIS
+        Baixa um arquivo mostrando o progresso na barra de status.
+    #>
+    param([string]$Uri, [string]$Destination, [string]$Label = 'arquivo')
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $folder = Split-Path $Destination -Parent
+    if (-not (Test-Path $folder)) { New-Item -Path $folder -ItemType Directory -Force | Out-Null }
+    $request = [Net.HttpWebRequest]::Create($Uri)
+    $request.UserAgent = 'WINSPEED'
+    $response = $request.GetResponse()
+    $total = $response.ContentLength
+    $stream = $response.GetResponseStream()
+    $file = [IO.File]::Create($Destination)
+    try {
+        $buffer = New-Object byte[] 81920
+        $read = 0L
+        $lastPercent = -1
+        while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $file.Write($buffer, 0, $n)
+            $read += $n
+            if ($total -gt 0) {
+                $percent = [int](($read / $total) * 100)
+                if ($percent -ne $lastPercent) {
+                    Set-WSStatus -Text "Baixando $Label ($percent%)" -Percent $percent
+                    $lastPercent = $percent
+                }
+            }
+        }
+    } finally {
+        $file.Close()
+        $stream.Close()
+        $response.Close()
+    }
+}
+
+function Test-WSLaptop {
+    try {
+        $type = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).PCSystemType
+        return ($type -eq 2)
+    } catch { return $false }
+}
+
+#endregion
+
+#region Selection.ps1
+# ============================================================================
+#  Exportar / importar selecoes e execucao automatica (-Config -Run)
+# ============================================================================
+
+function Get-WSSelection {
+    $selection = [ordered]@{ apps = @(); tweaks = @(); features = @(); appx = @(); toggles = [ordered]@{} }
+    foreach ($group in 'apps', 'tweaks', 'features', 'appx') {
+        $boxes = $sync.Controls[$group]
+        if (-not $boxes) { continue }
+        $selection[$group] = @($boxes.Keys | Where-Object { $boxes[$_].IsChecked } | Sort-Object)
+    }
+    if ($sync.Controls['toggles']) {
+        foreach ($k in $sync.Controls['toggles'].Keys) {
+            $c = $sync.Controls['toggles'][$k]
+            if ($c -is [System.Windows.Controls.ComboBox]) { $selection.toggles[$k] = [string]$c.SelectedItem }
+            elseif ($null -ne $c.IsChecked) { $selection.toggles[$k] = [bool]$c.IsChecked }
+        }
+    }
+    return $selection
+}
+
+function Read-WSConfigFile {
+    param([string]$Path)
+    if ($Path -match '^https?://') {
+        return (Invoke-RestMethod -Uri $Path -UseBasicParsing)
+    }
+    return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+function Invoke-WSAutoRun {
+    <#
+    .SYNOPSIS
+        Aplica um arquivo de configuracao sem abrir a interface.
+        Exemplo: winspeed.ps1 -Config C:\meu-pc.json -Run
+    #>
+    param([string]$Path)
+    $cfg = Read-WSConfigFile -Path $Path
+    Write-WSLog "Execu$([char]0x00E7)$([char]0x00E3)o autom$([char]0x00E1)tica com $Path"
+    if ($cfg.tweaks) { Invoke-WSTweaks -Keys $cfg.tweaks }
+    if ($cfg.toggles) {
+        foreach ($p in $cfg.toggles.PSObject.Properties) {
+            $t = $sync.configs.toggles.($p.Name)
+            if (-not $t) { continue }
+            if ($t.type -eq 'combo') { Set-WSCombo -Key $p.Name -Option $p.Value }
+            else { Invoke-WSTweak -Key $p.Name -Source toggles -Undo:(-not [bool]$p.Value) }
+        }
+    }
+    if ($cfg.appx) { Remove-WSAppxList -Keys $cfg.appx }
+    if ($cfg.features) { Install-WSFeatures -Keys $cfg.features }
+    if ($cfg.apps) {
+        $manager = if ($cfg.packageManager) { $cfg.packageManager } else { 'winget' }
+        Invoke-WSApps -Keys $cfg.apps -Action install -Manager $manager | Out-Null
+    }
+    Write-WSLog "Execu$([char]0x00E7)$([char]0x00E3)o autom$([char]0x00E1)tica finalizada." -Level OK
+}
+
+#endregion
+
+#region System.ps1
+# ============================================================================
+#  Sistema: recursos opcionais, reparos, Windows Update, energia, DNS
+# ============================================================================
+
+function Install-WSFeatures {
+    param([string[]]$Keys)
+    $keys = @($Keys | Where-Object { $_ })
+    $i = 0
+    foreach ($key in $keys) {
+        $i++
+        $feature = $sync.configs.features.$key
+        Set-WSStatus -Text "Configurando $($feature.name) ($i de $($keys.Count))" -Percent ([int](($i - 1) / $keys.Count * 100))
+        Write-WSLog "Configurando recurso: $($feature.name)"
+        $failed = $false
+        foreach ($name in @($feature.feature)) {
+            if (-not $name) { continue }
+            try {
+                Enable-WindowsOptionalFeature -Online -FeatureName $name -All -NoRestart -ErrorAction Stop | Out-Null
+                Write-WSLog "Recurso habilitado: $name" -Level OK
+            } catch {
+                $failed = $true
+                Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel habilitar $name : $($_.Exception.Message)" -Level WARN
+            }
+        }
+        if (-not $failed) {
+            foreach ($s in @($feature.invokeScript)) { if ($s) { Invoke-WSScript -Script $s -Name $feature.name } }
+        }
+    }
+    Write-WSLog "Reinicie o computador para concluir a instala$([char]0x00E7)$([char]0x00E3)o dos recursos." -Level WARN
+}
+
+function Invoke-WSSystemRepair {
+    <#
+    .SYNOPSIS
+        Verifica o disco (chkdsk), repara a imagem do Windows (DISM) e os arquivos do sistema (SFC).
+    #>
+    $steps = @(
+        @{ Label = 'Verificando o disco (chkdsk)'; Args = '/c chkdsk /scan /perf'; Ok = @(0, 1, 2) },
+        @{ Label = 'Reparando a imagem do Windows (DISM)'; Args = '/c dism /online /cleanup-image /restorehealth'; Ok = @(0, 3010) },
+        @{ Label = 'Verificando arquivos do sistema (SFC)'; Args = '/c sfc /scannow'; Ok = @(0) }
+    )
+    $n = 0
+    foreach ($step in $steps) {
+        $n++
+        Set-WSStatus -Text "$($step.Label) - etapa $n de 3" -Percent ([int](($n - 1) / 3 * 100))
+        Write-WSLog $step.Label
+        $p = Start-Process cmd.exe -ArgumentList $step.Args -NoNewWindow -Wait -PassThru
+        if ($step.Ok -contains $p.ExitCode) {
+            Write-WSLog "$($step.Label): conclu$([char]0x00ED)do (c$([char]0x00F3)digo $($p.ExitCode))" -Level OK
+        } else {
+            Write-WSLog "$($step.Label): terminou com c$([char]0x00F3)digo $($p.ExitCode)" -Level WARN
+        }
+    }
+    Write-WSLog "Reparo do sistema finalizado. Se algo foi corrigido, reinicie o computador." -Level OK
+}
+
+function Reset-WSWindowsUpdate {
+    param([switch]$Aggressive)
+    if ($Aggressive) { Invoke-WSSystemRepair }
+    Set-WSStatus -Text "Parando servi$([char]0x00E7)os do Windows Update" -Percent 10
+    foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue }
+
+    Set-WSStatus -Text "Limpando arquivos tempor$([char]0x00E1)rios do Windows Update" -Percent 25
+    Remove-Item "$env:ALLUSERSPROFILE\Application Data\Microsoft\Network\Downloader\qmgr*.dat" -ErrorAction SilentlyContinue
+    $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+    if ($Aggressive) {
+        Rename-Item "$env:SystemRoot\SoftwareDistribution\DataStore" "DataStore.bak$stamp" -ErrorAction SilentlyContinue
+        Rename-Item "$env:SystemRoot\System32\catroot2" "catroot2.bak$stamp" -ErrorAction SilentlyContinue
+        $sd = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)'
+        sc.exe sdset bits $sd | Out-Null
+        sc.exe sdset wuauserv $sd | Out-Null
+    }
+    Rename-Item "$env:SystemRoot\SoftwareDistribution\Download" "Download.bak$stamp" -ErrorAction SilentlyContinue
+    Remove-Item "$env:SystemRoot\WindowsUpdate.log" -ErrorAction SilentlyContinue
+
+    Set-WSStatus -Text "Registrando novamente as DLLs do Windows Update" -Percent 45
+    $dlls = 'atl.dll', 'urlmon.dll', 'mshtml.dll', 'shdocvw.dll', 'browseui.dll', 'jscript.dll', 'vbscript.dll', 'scrrun.dll', 'msxml.dll', 'msxml3.dll',
+        'msxml6.dll', 'actxprxy.dll', 'softpub.dll', 'wintrust.dll', 'dssenh.dll', 'rsaenh.dll', 'gpkcsp.dll', 'sccbase.dll', 'slbcsp.dll', 'cryptdlg.dll',
+        'oleaut32.dll', 'ole32.dll', 'shell32.dll', 'initpki.dll', 'wuapi.dll', 'wuaueng.dll', 'wuaueng1.dll', 'wucltui.dll', 'wups.dll', 'wups2.dll',
+        'wuweb.dll', 'qmgr.dll', 'qmgrprxy.dll', 'wucltux.dll', 'muweb.dll', 'wuwebv.dll'
+    foreach ($dll in $dlls) {
+        $path = Join-Path "$env:SystemRoot\System32" $dll
+        if (Test-Path $path) { Start-Process -FilePath regsvr32.exe -ArgumentList '/s', $path -NoNewWindow -Wait }
+    }
+
+    Set-WSStatus -Text "Removendo configura$([char]0x00E7)$([char]0x00F5)es de WSUS e pol$([char]0x00ED)ticas antigas" -Percent 65
+    foreach ($name in 'AccountDomainSid', 'PingID', 'SusClientId') {
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate' -Name $name -ErrorAction SilentlyContinue
+    }
+    Remove-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($name in 'BranchReadinessLevel', 'DeferFeatureUpdatesPeriodInDays', 'DeferQualityUpdatesPeriodInDays') {
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -Name $name -ErrorAction SilentlyContinue
+    }
+
+    Set-WSStatus -Text "Redefinindo o Winsock" -Percent 75
+    netsh winsock reset | Out-Null
+    Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Remove-BitsTransfer -ErrorAction SilentlyContinue
+
+    Set-WSStatus -Text "Iniciando os servi$([char]0x00E7)os do Windows Update" -Percent 85
+    Set-Service -Name BITS -StartupType Manual -ErrorAction SilentlyContinue
+    Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
+    Set-Service -Name appidsvc -StartupType Manual -ErrorAction SilentlyContinue
+    Set-Service -Name cryptsvc -StartupType Automatic -ErrorAction SilentlyContinue
+    foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Start-Service -Name $svc -ErrorAction SilentlyContinue }
+
+    Set-WSStatus -Text "Procurando atualiza$([char]0x00E7)$([char]0x00F5)es" -Percent 95
+    try { (New-Object -ComObject Microsoft.Update.AutoUpdate).DetectNow() } catch { }
+    Start-Process -FilePath 'usoclient.exe' -ArgumentList 'StartInteractiveScan' -ErrorAction SilentlyContinue
+    Write-WSLog "Windows Update redefinido. Reinicie o computador." -Level OK
+}
+
+function Set-WSUpdates {
+    <#
+    .SYNOPSIS
+        Modo das atualizacoes: Default (padrao do Windows), Security (recomendado) ou Disable.
+    #>
+    param([ValidateSet('Default', 'Security', 'Disable')][string]$Mode)
+    $wu = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    $au = "$wu\AU"
+    $tasks = '\Microsoft\Windows\InstallService\*', '\Microsoft\Windows\UpdateOrchestrator\*', '\Microsoft\Windows\UpdateAssistant\*',
+        '\Microsoft\Windows\WaaSMedic\*', '\Microsoft\Windows\WindowsUpdate\*', '\Microsoft\WindowsUpdate\*'
+
+    if ($Mode -eq 'Disable') {
+        Write-WSLog "Desativando o Windows Update..." -Level WARN
+        Set-WSRegistry -Path $au -Name 'NoAutoUpdate' -Type DWord -Value 1
+        Set-WSRegistry -Path $au -Name 'AUOptions' -Type DWord -Value 1
+        Set-WSRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' -Name 'DODownloadMode' -Type DWord -Value 0
+        foreach ($svc in 'BITS', 'wuauserv', 'UsoSvc') {
+            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+            Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
+        }
+        Remove-Item -Path "$env:windir\SoftwareDistribution\*" -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($t in $tasks) { Get-ScheduledTask -TaskPath $t -ErrorAction SilentlyContinue | Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null }
+        Write-WSLog "Windows Update desativado. Reinicie o computador." -Level WARN
+        return
+    }
+
+    # Default e Security partem do estado padrao
+    foreach ($entry in @(
+            @{ Path = $au; Names = 'NoAutoUpdate', 'AUOptions', 'NoAutoRebootWithLoggedOnUsers', 'AUPowerManagement' },
+            @{ Path = $wu; Names = 'ExcludeWUDriversInQualityUpdate', 'DeferFeatureUpdates', 'DeferFeatureUpdatesPeriodInDays', 'DeferQualityUpdates', 'DeferQualityUpdatesPeriodInDays', 'DisableWindowsUpdateAccess' },
+            @{ Path = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'; Names = 'BranchReadinessLevel', 'DeferFeatureUpdatesPeriodInDays', 'DeferQualityUpdatesPeriodInDays' },
+            @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata'; Names = @('PreventDeviceMetadataFromNetwork') },
+            @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching'; Names = 'DontPromptForWindowsUpdate', 'DontSearchWindowsUpdate', 'DriverUpdateWizardWuSearchEnabled' },
+            @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config'; Names = @('DODownloadMode') })) {
+        foreach ($name in $entry.Names) { Remove-ItemProperty -Path $entry.Path -Name $name -ErrorAction SilentlyContinue }
+    }
+    Set-Service -Name BITS -StartupType Manual -ErrorAction SilentlyContinue
+    Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
+    Set-Service -Name UsoSvc -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name UsoSvc -ErrorAction SilentlyContinue
+    $medic = 'HKLM:\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc'
+    if ((Get-ItemProperty -Path $medic -Name Start -ErrorAction SilentlyContinue).Start -ne 3) {
+        Set-ItemProperty -Path $medic -Name Start -Type DWord -Value 3 -ErrorAction SilentlyContinue
+    }
+    foreach ($t in $tasks) { Get-ScheduledTask -TaskPath $t -ErrorAction SilentlyContinue | Enable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null }
+
+    if ($Mode -eq 'Security') {
+        Write-WSLog "Aplicando configura$([char]0x00E7)$([char]0x00E3)o recomendada: seguran$([char]0x00E7)a em dia, recursos adiados."
+        Set-WSRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata' -Name 'PreventDeviceMetadataFromNetwork' -Type DWord -Value 1
+        Set-WSRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching' -Name 'DontPromptForWindowsUpdate' -Type DWord -Value 1
+        Set-WSRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching' -Name 'DontSearchWindowsUpdate' -Type DWord -Value 1
+        Set-WSRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching' -Name 'DriverUpdateWizardWuSearchEnabled' -Type DWord -Value 0
+        Set-WSRegistry -Path $wu -Name 'ExcludeWUDriversInQualityUpdate' -Type DWord -Value 1
+        Set-WSRegistry -Path $wu -Name 'DeferFeatureUpdates' -Type DWord -Value 1
+        Set-WSRegistry -Path $wu -Name 'DeferFeatureUpdatesPeriodInDays' -Type DWord -Value 365
+        Set-WSRegistry -Path $wu -Name 'DeferQualityUpdates' -Type DWord -Value 1
+        Set-WSRegistry -Path $wu -Name 'DeferQualityUpdatesPeriodInDays' -Type DWord -Value 4
+        Set-WSRegistry -Path $au -Name 'AUOptions' -Type DWord -Value 3
+        Set-WSRegistry -Path $au -Name 'AUPowerManagement' -Type DWord -Value 0
+        Write-WSLog "Pronto: drivers n$([char]0x00E3)o v$([char]0x00EA)m mais pelo Windows Update, atualiza$([char]0x00E7)$([char]0x00F5)es de recursos adiadas por 365 dias e de qualidade por 4 dias." -Level OK
+    } else {
+        Write-WSLog "Windows Update restaurado ao padr$([char]0x00E3)o. Reinicie o computador." -Level OK
+    }
+}
+
+function Set-WSPowerPlan {
+    param([ValidateSet('Ultimate', 'High', 'Balanced', 'Restore')][string]$Plan)
+    switch ($Plan) {
+        'Ultimate' {
+            $output = powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61
+            $guid = ($output | Select-String -Pattern '[A-Fa-f0-9-]{36}').Matches.Value | Select-Object -First 1
+            if ($guid) {
+                powercfg /changename $guid "Desempenho M$([char]0x00E1)ximo (WINSPEED)" | Out-Null
+                powercfg /setactive $guid
+                Write-WSLog "Plano Desempenho M$([char]0x00E1)ximo ativado." -Level OK
+            } else { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel criar o plano Desempenho M$([char]0x00E1)ximo." -Level WARN }
+        }
+        'High' { powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c; Write-WSLog "Plano Alto desempenho ativado." -Level OK }
+        'Balanced' { powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e; Write-WSLog "Plano Equilibrado ativado." -Level OK }
+        'Restore' { powercfg /restoredefaultschemes; Write-WSLog "Planos de energia restaurados ao padr$([char]0x00E3)o." -Level OK }
+    }
+}
+
+function Get-WSActivePowerPlan {
+    $line = powercfg /getactivescheme
+    if ($line -match '\((.+)\)') { return $Matches[1] }
+    return ''
+}
+
+function Set-WSDNS {
+    param([string]$Provider)
+    $adapters = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' }
+    if (-not $adapters) { Write-WSLog "Nenhuma placa de rede conectada." -Level WARN; return }
+    foreach ($adapter in $adapters) {
+        try {
+            if ($Provider -eq 'DHCP') {
+                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction Stop
+                Write-WSLog "$($adapter.Name): DNS autom$([char]0x00E1)tico (DHCP)" -Level OK
+                continue
+            }
+            $dns = $sync.configs.dns.$Provider
+            $v4 = @(@($dns.Primary, $dns.Secondary) | Where-Object { $_ })
+            $v6 = @(@($dns.Primary6, $dns.Secondary6) | Where-Object { $_ })
+            if (Get-Command Add-DnsClientDohServerAddress -ErrorAction SilentlyContinue) {
+                if ($dns.DohTemplate) {
+                    foreach ($ip in ($v4 + $v6)) {
+                        try {
+                            if (Get-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction SilentlyContinue) {
+                                Set-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $dns.DohTemplate -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null
+                            } else {
+                                Add-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $dns.DohTemplate -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null
+                            }
+                        } catch { }
+                    }
+                }
+            }
+            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses ($v4 + $v6) -ErrorAction Stop
+            Write-WSLog "$($adapter.Name): DNS $($dns.name) ($($v4 -join ', '))" -Level OK
+        } catch {
+            Write-WSLog "$($adapter.Name): n$([char]0x00E3)o foi poss$([char]0x00ED)vel alterar o DNS: $($_.Exception.Message)" -Level WARN
+        }
+    }
+    Clear-DnsClientCache -ErrorAction SilentlyContinue
+}
+
+function Test-WSDNSLatency {
+    <#
+    .SYNOPSIS
+        Mede o tempo de resposta de cada provedor de DNS (media de 3 consultas).
+    #>
+    $names = 'google.com', 'microsoft.com', 'wikipedia.org'
+    $results = foreach ($item in Get-WSItems $sync.configs.dns) {
+        $server = $item.Value.Primary
+        $times = foreach ($n in $names) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            try {
+                Resolve-DnsName -Name $n -Server $server -DnsOnly -NoHostsFile -QuickTimeout -Type A -ErrorAction Stop | Out-Null
+                $sw.Stop(); $sw.Elapsed.TotalMilliseconds
+            } catch { 9999 }
+        }
+        $avg = [Math]::Round((($times | Measure-Object -Average).Average), 0)
+        [pscustomobject]@{ Key = $item.Key; Name = $item.Value.name; Ms = $avg }
+    }
+    return @($results | Sort-Object Ms)
+}
+
+function Set-WSNtpPool {
+    Start-Service w32time -ErrorAction SilentlyContinue
+    w32tm /config /update /manualpeerlist:"a.ntp.br,0x8 b.ntp.br,0x8 pool.ntp.org,0x8" /syncfromflags:MANUAL | Out-Null
+    Restart-Service w32time -ErrorAction SilentlyContinue
+    w32tm /resync | Out-Null
+    Write-WSLog "Rel$([char]0x00F3)gio sincronizado com ntp.br e pool.ntp.org." -Level OK
+}
+
+function Reset-WSNetwork {
+    netsh winsock reset | Out-Null
+    netsh int ip reset | Out-Null
+    ipconfig /flushdns | Out-Null
+    Write-WSLog "Configura$([char]0x00E7)$([char]0x00F5)es de rede redefinidas. Reinicie o computador." -Level OK
+}
+
+function Enable-WSSSHServer {
+    if ((Get-WindowsCapability -Name 'OpenSSH.Server*' -Online | Select-Object -First 1).State -ne 'Installed') {
+        Write-WSLog "Instalando o servidor OpenSSH (pode demorar)..."
+        Get-WindowsCapability -Name 'OpenSSH.Server*' -Online | Add-WindowsCapability -Online | Out-Null
+    }
+    Set-Service -Name sshd -StartupType Automatic
+    Start-Service -Name sshd
+    Set-Service -Name ssh-agent -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name ssh-agent -ErrorAction SilentlyContinue
+    if (-not (Get-NetFirewallRule -Name 'sshd' -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+    } else {
+        Set-NetFirewallRule -Name 'sshd' -Enabled True
+    }
+    Write-WSLog "Servidor OpenSSH ativo na porta 22. Chaves de administrador: $env:ProgramData\ssh\administrators_authorized_keys" -Level OK
+}
+
+function Start-WSExternalTool {
+    param([ValidateSet('OOSU', 'Autologon')][string]$Tool)
+    $folder = Join-Path $sync.dir 'ferramentas'
+    switch ($Tool) {
+        'OOSU' {
+            $file = Join-Path $folder 'OOSU10.exe'
+            Save-WSFile -Uri 'https://dl5.oo-software.com/files/ooshutup10/OOSU10.exe' -Destination $file -Label 'O&O ShutUp10++'
+            Start-Process -FilePath $file
+        }
+        'Autologon' {
+            $file = Join-Path $folder 'Autologon.exe'
+            Save-WSFile -Uri 'https://live.sysinternals.com/Autologon.exe' -Destination $file -Label 'Autologon'
+            Start-Process -FilePath $file -ArgumentList '/accepteula'
+        }
+    }
+}
+
+function Get-WSSystemInfo {
+    $info = [ordered]@{}
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $caption = $os.Caption -replace '^Microsoft\s+', ''
+        if ([int]$os.BuildNumber -ge 22000) { $caption = $caption -replace 'Windows 10', 'Windows 11' }
+        $info.OS = $caption
+        $info.OSDetail = "Vers$([char]0x00E3)o $($cv.DisplayVersion) - build $($os.BuildNumber).$($cv.UBR)"
+        $up = (Get-Date) - $os.LastBootUpTime
+        $info.Uptime = if ($up.Days -gt 0) { "{0} d {1} h {2} min" -f $up.Days, $up.Hours, $up.Minutes } else { "{0} h {1} min" -f $up.Hours, $up.Minutes }
+        $info.RamTotal = [double]$os.TotalVisibleMemorySize * 1KB
+        $info.RamFree = [double]$os.FreePhysicalMemory * 1KB
+    } catch { }
+    try {
+        $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $info.CPU = ($cpu.Name -replace '\s+', ' ').Trim()
+        $info.CPUDetail = "$($cpu.NumberOfCores) n$([char]0x00FA)cleos / $($cpu.NumberOfLogicalProcessors) threads"
+    } catch { }
+    try {
+        $gpu = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } | Select-Object -First 1
+        if (-not $gpu) { $gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1 }
+        $info.GPU = $gpu.Name
+        $info.GPUDetail = "Driver $($gpu.DriverVersion)"
+    } catch { }
+    try {
+        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'"
+        $info.DiskTotal = [double]$disk.Size
+        $info.DiskFree = [double]$disk.FreeSpace
+        $media = ''
+        try {
+            $number = (Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop).DiskNumber
+            $pd = Get-PhysicalDisk | Where-Object { $_.DeviceId -eq [string]$number } | Select-Object -First 1
+            $media = [string]$pd.MediaType
+            if ($pd.BusType -eq 'NVMe') { $media = 'SSD NVMe' }
+        } catch { }
+        $info.DiskType = $media
+    } catch { }
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem
+        $info.Model = "$($cs.Manufacturer) $($cs.Model)".Trim()
+        $info.IsLaptop = ($cs.PCSystemType -eq 2)
+        $info.User = $env:USERNAME
+        $info.Computer = $env:COMPUTERNAME
+    } catch { }
+    try { $info.PowerPlan = Get-WSActivePowerPlan } catch { }
+    return [pscustomobject]$info
+}
+
+function New-WSReport {
+    param([ValidateSet('Battery', 'System')][string]$Type)
+    $folder = Join-Path $sync.dir 'relatorios'
+    if (-not (Test-Path $folder)) { New-Item -Path $folder -ItemType Directory -Force | Out-Null }
+    $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm'
+    switch ($Type) {
+        'Battery' {
+            $file = Join-Path $folder "bateria_$stamp.html"
+            powercfg /batteryreport /output "$file" | Out-Null
+        }
+        'System' {
+            $file = Join-Path $folder "sistema_$stamp.txt"
+            $lines = New-Object System.Collections.ArrayList
+            $si = Get-WSSystemInfo
+            [void]$lines.Add("Relat$([char]0x00F3)rio do sistema - WINSPEED $($sync.version) - $(Get-Date)")
+            [void]$lines.Add(('=' * 60))
+            foreach ($p in $si.PSObject.Properties) { [void]$lines.Add(("{0,-12}: {1}" -f $p.Name, $p.Value)) }
+            [void]$lines.Add('')
+            [void]$lines.Add('Programas instalados:')
+            $paths = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+            Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object DisplayName | Sort-Object DisplayName -Unique |
+                ForEach-Object { [void]$lines.Add(("  {0} {1}" -f $_.DisplayName, $_.DisplayVersion)) }
+            [void]$lines.Add('')
+            [void]$lines.Add('Drivers com problema:')
+            Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } |
+                ForEach-Object { [void]$lines.Add(("  {0} (c$([char]0x00F3)digo {1})" -f $_.Name, $_.ConfigManagerErrorCode)) }
+            [IO.File]::WriteAllLines($file, $lines, [Text.Encoding]::UTF8)
+        }
+    }
+    if (Test-Path $file) {
+        Write-WSLog "Relat$([char]0x00F3)rio salvo em $file" -Level OK
+        Start-Process $file
+    } else {
+        Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel gerar o relat$([char]0x00F3)rio (computadores sem bateria n$([char]0x00E3)o geram relat$([char]0x00F3)rio de bateria)." -Level WARN
+    }
+}
+
+#endregion
+
+#region Tweaks.ps1
+# ============================================================================
+#  Ajustes: registro, servicos, scripts e interruptores
+# ============================================================================
+
+function Set-WSRegistry {
+    param($Name, $Path, $Type, $Value)
+    try {
+        if (-not (Get-PSDrive -Name HKU -ErrorAction SilentlyContinue)) {
+            New-PSDrive -PSProvider Registry -Name HKU -Root HKEY_USERS | Out-Null
+        }
+        if ($Value -eq '<RemoveEntry>') {
+            if (-not (Test-Path $Path)) { return }
+            $item = Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue
+            if ($null -eq $item) { return }
+            Write-WSLog "Removendo $Path\$Name"
+            Remove-ItemProperty -Path $Path -Name $Name -Force -ErrorAction Stop | Out-Null
+            return
+        }
+        if (-not (Test-Path $Path)) {
+            New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
+        }
+        Write-WSLog "Definindo $Path\$Name = $Value"
+        Set-ItemProperty -Path $Path -Name $Name -Type $Type -Value $Value -Force -ErrorAction Stop | Out-Null
+    } catch {
+        Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel alterar $Path\$Name : $($_.Exception.Message)" -Level WARN
+    }
+}
+
+function Set-WSService {
+    param($Name, $StartupType)
+    try {
+        $service = Get-Service -Name $Name -ErrorAction Stop
+        if ([string]$service.StartType -eq [string]$StartupType) { return }
+        Write-WSLog "Servi$([char]0x00E7)o $Name -> $StartupType"
+        if (($PSVersionTable.PSVersion.Major -lt 7) -and ($StartupType -eq 'AutomaticDelayedStart')) {
+            sc.exe config $Name start= delayed-auto | Out-Null
+        } else {
+            $service | Set-Service -StartupType $StartupType -ErrorAction Stop
+        }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { return }
+        Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel alterar o servi$([char]0x00E7)o $Name : $($_.Exception.Message)" -Level WARN
+    }
+}
+
+function Invoke-WSScript {
+    param([string]$Script, [string]$Name)
+    try {
+        $block = [scriptblock]::Create($Script)
+        & $block
+    } catch {
+        Write-WSLog "Erro ao executar o script de '$Name': $($_.Exception.Message)" -Level WARN
+    }
+}
+
+function Invoke-WSTweak {
+    <#
+    .SYNOPSIS
+        Aplica ou desfaz um ajuste (tweaks.json) ou interruptor (toggles.json).
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Key,
+        [switch]$Undo,
+        [ValidateSet('tweaks', 'toggles')][string]$Source = 'tweaks'
+    )
+    $tweak = $sync.configs.$Source.$Key
+    if (-not $tweak) { Write-WSLog "Ajuste desconhecido: $Key" -Level WARN; return }
+    $action = if ($Undo) { 'Desfazendo' } else { 'Aplicando' }
+    Write-WSLog "$action : $($tweak.name)"
+
+    foreach ($svc in @($tweak.service)) {
+        if (-not $svc) { continue }
+        $target = if ($Undo) { $svc.OriginalType } else { $svc.StartupType }
+        $expected = if ($Undo) { $svc.StartupType } else { $svc.OriginalType }
+        # So altera servicos que ainda estao no valor esperado (respeita mudancas do usuario)
+        $current = Get-Service -Name $svc.Name -ErrorAction SilentlyContinue
+        if ($null -eq $current) { continue }
+        if ([string]$current.StartType -ne [string]$expected -and [string]$current.StartType -ne [string]$target) { continue }
+        Set-WSService -Name $svc.Name -StartupType $target
+    }
+    foreach ($reg in @($tweak.registry)) {
+        if (-not $reg -or $reg.Values) { continue }
+        $value = if ($Undo) { $reg.OriginalValue } else { $reg.Value }
+        Set-WSRegistry -Name $reg.Name -Path $reg.Path -Type $reg.Type -Value $value
+    }
+    $scripts = if ($Undo) { $tweak.undoScript } else { $tweak.invokeScript }
+    foreach ($s in @($scripts)) {
+        if ($s) { Invoke-WSScript -Script $s -Name $tweak.name }
+    }
+    if (-not $Undo -and $tweak.appx) {
+        foreach ($pkg in $tweak.appx) { Remove-WSAppx -Name $pkg }
+        Remove-WSProvisionedAppx -PackageList $tweak.appx
+    }
+}
+
+function Invoke-WSTweaks {
+    <#
+    .SYNOPSIS
+        Aplica (ou desfaz) uma lista de ajustes mostrando o progresso.
+    #>
+    param([string[]]$Keys, [switch]$Undo)
+    $keys = @($Keys | Where-Object { $_ })
+    # O ponto de restauracao sempre vem primeiro
+    if (-not $Undo -and $keys -contains 'TweakRestorePoint') {
+        $keys = @('TweakRestorePoint') + @($keys | Where-Object { $_ -ne 'TweakRestorePoint' })
+    }
+    $i = 0
+    foreach ($key in $keys) {
+        $i++
+        $name = $sync.configs.tweaks.$key.name
+        $verb = if ($Undo) { 'Desfazendo' } else { 'Aplicando' }
+        Set-WSStatus -Text "$verb ajustes ($i de $($keys.Count)): $name" -Percent ([int](($i - 1) / [Math]::Max(1, $keys.Count) * 100))
+        if ($Undo -and $key -eq 'TweakRestorePoint') { continue }
+        Invoke-WSTweak -Key $key -Undo:$Undo
+    }
+    Set-WSStatus -Percent 100
+}
+
+function Get-WSToggleState {
+    <#
+    .SYNOPSIS
+        Retorna $true se o interruptor estiver ligado de acordo com o registro.
+    #>
+    param([string]$Key)
+    $toggle = $sync.configs.toggles.$Key
+    if (-not (Get-PSDrive -Name HKU -ErrorAction SilentlyContinue)) {
+        New-PSDrive -PSProvider Registry -Name HKU -Root HKEY_USERS | Out-Null
+    }
+    foreach ($reg in @($toggle.registry)) {
+        $state = $null
+        if (Test-Path $reg.Path) {
+            $state = (Get-ItemProperty -Path $reg.Path -ErrorAction SilentlyContinue).($reg.Name)
+        }
+        if ($null -eq $state) {
+            switch ([string]$reg.DefaultState) {
+                'true' { $state = $reg.Value }
+                'false' { $state = $reg.OriginalValue }
+            }
+        }
+        if ([string]$state -ne [string]$reg.Value) { return $false }
+    }
+    return $true
+}
+
+function Get-WSAllToggleStates {
+    $states = @{}
+    foreach ($item in Get-WSItems $sync.configs.toggles) {
+        try {
+            if ($item.Value.type -eq 'combo') {
+                $states[$item.Key] = Get-WSComboState -Key $item.Key
+            } else {
+                $states[$item.Key] = Get-WSToggleState -Key $item.Key
+            }
+        } catch { $states[$item.Key] = $null }
+    }
+    return $states
+}
+
+function Get-WSComboState {
+    param([string]$Key)
+    $combo = $sync.configs.toggles.$Key
+    foreach ($option in $combo.items) {
+        $match = $true
+        foreach ($reg in @($combo.registry)) {
+            $expected = $reg.Values.$option
+            $current = $null
+            if (Test-Path $reg.Path) { $current = (Get-ItemProperty -Path $reg.Path -ErrorAction SilentlyContinue).($reg.Name) }
+            if ($expected -eq '<RemoveEntry>') {
+                if ($null -ne $current -and [string]$current -ne [string]$reg.DefaultValue) { $match = $false }
+            } elseif ([string]$current -ne [string]$expected) { $match = $false }
+        }
+        if ($match) { return $option }
+    }
+    return $combo.items[0]
+}
+
+function Set-WSCombo {
+    param([string]$Key, [string]$Option)
+    $combo = $sync.configs.toggles.$Key
+    Write-WSLog "$($combo.name): $Option"
+    foreach ($reg in @($combo.registry)) {
+        Set-WSRegistry -Name $reg.Name -Path $reg.Path -Type $reg.Type -Value $reg.Values.$Option
+    }
+}
+
+function New-WSRestorePoint {
+    param([string]$Description = 'WINSPEED')
+    try {
+        Write-WSLog "Criando ponto de restaura$([char]0x00E7)$([char]0x00E3)o..."
+        Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue
+        $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+        Set-ItemProperty -Path $key -Name 'SystemRestorePointCreationFrequency' -Type DWord -Value 0 -Force
+        Checkpoint-Computer -Description $Description -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        Write-WSLog "Ponto de restaura$([char]0x00E7)$([char]0x00E3)o criado." -Level OK
+        return $true
+    } catch {
+        Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel criar o ponto de restaura$([char]0x00E7)$([char]0x00E3)o: $($_.Exception.Message)" -Level WARN
+        return $false
+    }
+}
+
+function Set-WSClassicContextMenu {
+    param([switch]$Undo)
+    $clsidPath = 'HKCU:\Software\Classes\CLSID'
+    $legacyPath = "$clsidPath\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
+    $workaroundPath = "$clsidPath\{51668040-5e31-4023-bbe3-149163bd80f1}"
+    $markerName = 'WINSPEEDClassicContextMenu'
+    if ($Undo) {
+        Remove-Item -LiteralPath $legacyPath -Recurse -Force -ErrorAction SilentlyContinue
+        $key = Get-Item -LiteralPath $workaroundPath -ErrorAction SilentlyContinue
+        if ($key -and $key.GetValue($markerName) -eq 1) {
+            Remove-Item -LiteralPath $workaroundPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        New-Item -Path $legacyPath -Name InprocServer32 -Value '' -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $workaroundPath)) {
+            New-Item -Path $workaroundPath -Force | Out-Null
+            New-ItemProperty -LiteralPath $workaroundPath -Name $markerName -Value 1 -PropertyType DWord -Force | Out-Null
+            New-Item -Path "$workaroundPath\InprocServer32" -Value '' -Force | Out-Null
+        }
+    }
+    Invoke-WSExplorerUpdate -action restart
+}
+
+function Set-WSStoreSearch {
+    <#
+    .SYNOPSIS
+        Bloqueia (ou libera) os catalogos de pesquisa da Microsoft Store usados pelo menu Iniciar.
+        As permissoes originais sao salvas para que o ajuste possa ser desfeito.
+    #>
+    param([switch]$Undo)
+    $storeData = "$env:LocalAppData\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalState"
+    if (-not (Test-Path -LiteralPath $storeData)) { return }
+    $statePath = 'HKCU:\Software\WINSPEED\StoreSearch'
+    $section = [System.Security.AccessControl.AccessControlSections]::Access
+    $everyone = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0')
+
+    if ($Undo) {
+        if (-not (Test-Path $statePath)) { return }
+        $stateKey = Get-Item -LiteralPath $statePath
+        foreach ($name in @($stateKey.GetValueNames())) {
+            $path = if ($name -eq '.') { $storeData } else { Join-Path $storeData $name }
+            if (Test-Path -LiteralPath $path) {
+                try {
+                    $acl = Get-Acl -LiteralPath $path
+                    $acl.SetSecurityDescriptorSddlForm($stateKey.GetValue($name), $section)
+                    Set-Acl -LiteralPath $path -AclObject $acl
+                } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel restaurar permiss$([char]0x00F5)es de $path" -Level WARN }
+            }
+            Remove-ItemProperty -LiteralPath $statePath -Name $name -ErrorAction SilentlyContinue
+        }
+        return
+    }
+
+    if (-not (Test-Path $statePath)) { New-Item -Path $statePath -Force | Out-Null }
+    $targets = @('.') + @(Get-ChildItem -LiteralPath $storeData -File -Force -ErrorAction SilentlyContinue | Where-Object Name -like 'store*.db' | ForEach-Object Name)
+    foreach ($name in $targets) {
+        $path = if ($name -eq '.') { $storeData } else { Join-Path $storeData $name }
+        try {
+            $acl = Get-Acl -LiteralPath $path
+            $original = $acl.GetSecurityDescriptorSddlForm($section)
+            $existing = (Get-ItemProperty -LiteralPath $statePath -Name $name -ErrorAction SilentlyContinue).$name
+            if (-not $existing) {
+                New-ItemProperty -LiteralPath $statePath -Name $name -Value $original -PropertyType String -Force | Out-Null
+            }
+            $rights = if ($name -eq '.') { [System.Security.AccessControl.FileSystemRights]::WriteData } else { [System.Security.AccessControl.FileSystemRights]::FullControl }
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($everyone, $rights, 'Deny')))
+            Set-Acl -LiteralPath $path -AclObject $acl
+        } catch {
+            Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel bloquear $path : $($_.Exception.Message)" -Level WARN
+        }
+    }
+}
+
+#endregion
+
+#region Controls.ps1
+# ============================================================================
+#  Interface: tema e componentes reutilizaveis
+# ============================================================================
+
+$WSThemes = @{
+    Dark  = @{
+        BgBrush = '#0E1016'; SidebarBrush = '#13161F'; CardBrush = '#191D28'; CardHoverBrush = '#212634'; InputBrush = '#11141C'
+        BorderBrush = '#272D3B'; TextBrush = '#ECEEF4'; SubTextBrush = '#9099AD'; AccentBrush = '#3B82F6'; AccentHoverBrush = '#5B97F8'
+        AccentSoftBrush = '#263B82F6'; AccentTextBrush = '#FFFFFF'; SuccessBrush = '#22C55E'; WarningBrush = '#F59E0B'; DangerBrush = '#F87171'
+        SelectedBrush = '#1F2638'
+    }
+    Light = @{
+        BgBrush = '#F3F5F9'; SidebarBrush = '#FFFFFF'; CardBrush = '#FFFFFF'; CardHoverBrush = '#EEF2F8'; InputBrush = '#FFFFFF'
+        BorderBrush = '#E1E6EF'; TextBrush = '#151924'; SubTextBrush = '#5D6678'; AccentBrush = '#2563EB'; AccentHoverBrush = '#3B76F0'
+        AccentSoftBrush = '#1F2563EB'; AccentTextBrush = '#FFFFFF'; SuccessBrush = '#16A34A'; WarningBrush = '#D97706'; DangerBrush = '#DC2626'
+        SelectedBrush = '#EAF0FD'
+    }
+}
+
+function Set-WSTheme {
+    param([ValidateSet('Dark', 'Light')][string]$Theme)
+    $palette = $WSThemes[$Theme]
+    foreach ($key in $palette.Keys) {
+        $color = [System.Windows.Media.ColorConverter]::ConvertFromString($palette[$key])
+        $sync.Form.Resources[$key] = New-Object System.Windows.Media.SolidColorBrush($color)
+    }
+    $sync.Theme = $Theme
+    $sync.UI.ThemeLabel.Text = if ($Theme -eq 'Dark') { "Tema escuro" } else { "Tema claro" }
+    $sync.UI.ThemeSwitch.IsChecked = ($Theme -eq 'Dark')
+}
+
+function Get-WSSettings {
+    $file = Join-Path $sync.dir 'configuracoes.json'
+    $settings = @{ theme = 'Dark'; packageManager = 'winget' }
+    if (Test-Path $file) {
+        try {
+            $data = Get-Content $file -Raw | ConvertFrom-Json
+            if ($data.theme) { $settings.theme = $data.theme }
+            if ($data.packageManager) { $settings.packageManager = $data.packageManager }
+        } catch { }
+    } else {
+        # Primeira execucao: segue o tema do Windows
+        $light = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).AppsUseLightTheme
+        if ($light -eq 1) { $settings.theme = 'Light' }
+    }
+    return $settings
+}
+
+function Save-WSSettings {
+    $file = Join-Path $sync.dir 'configuracoes.json'
+    @{ theme = $sync.Theme; packageManager = $sync.PackageManager } | ConvertTo-Json | Set-Content -Path $file -Encoding UTF8
+}
+
+function Set-WSRes {
+    param($Element, $Property, [string]$Key)
+    $Element.SetResourceReference($Property, $Key)
+}
+
+function New-WSText {
+    param(
+        [string]$Text,
+        [double]$Size = 13,
+        [string]$Weight = 'Normal',
+        [string]$Brush = 'TextBrush',
+        [switch]$Wrap,
+        [string]$Margin = '0',
+        [switch]$Trim
+    )
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.FontWeight = $Weight
+    $tb.Margin = $Margin
+    if ($Wrap) { $tb.TextWrapping = 'Wrap' }
+    if ($Trim) { $tb.TextTrimming = 'CharacterEllipsis' }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+function New-WSIcon {
+    param([int]$Code, [double]$Size = 16, [string]$Brush = 'TextBrush', [string]$Margin = '0')
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = [string][char]$Code
+    $tb.FontFamily = $sync.Form.FindResource('IconFont')
+    $tb.FontSize = $Size
+    $tb.Margin = $Margin
+    $tb.VerticalAlignment = 'Center'
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+function New-WSButton {
+    param(
+        [string]$Text,
+        [int]$Icon = 0,
+        [ValidateSet('Primary', 'Secondary', 'Danger')][string]$Kind = 'Secondary',
+        [scriptblock]$OnClick,
+        $Tag,
+        [string]$ToolTip,
+        [string]$Margin = '0,0,8,8'
+    )
+    $b = New-Object System.Windows.Controls.Button
+    $b.Style = $sync.Form.FindResource("$($Kind)Button")
+    $b.Margin = $Margin
+    $panel = New-Object System.Windows.Controls.StackPanel
+    $panel.Orientation = 'Horizontal'
+    if ($Icon) {
+        $ico = New-Object System.Windows.Controls.TextBlock
+        $ico.Text = [string][char]$Icon
+        $ico.FontFamily = $sync.Form.FindResource('IconFont')
+        $ico.FontSize = 14
+        $ico.VerticalAlignment = 'Center'
+        $ico.Margin = '0,0,8,0'
+        [void]$panel.Children.Add($ico)
+    }
+    $label = New-Object System.Windows.Controls.TextBlock
+    $label.Text = $Text
+    $label.VerticalAlignment = 'Center'
+    [void]$panel.Children.Add($label)
+    $b.Content = $panel
+    if ($null -ne $Tag) { $b.Tag = $Tag }
+    if ($ToolTip) { $b.ToolTip = $ToolTip }
+    if ($OnClick) { $b.Add_Click($OnClick) }
+    return $b
+}
+
+function Set-WSButtonText {
+    param($Button, [string]$Text)
+    $panel = $Button.Content
+    $panel.Children[$panel.Children.Count - 1].Text = $Text
+}
+
+function New-WSCard {
+    param($Child, [string]$Padding = '18', [string]$Margin = '0,0,0,12')
+    $b = New-Object System.Windows.Controls.Border
+    $b.Style = $sync.Form.FindResource('Card')
+    $b.Padding = $Padding
+    $b.Margin = $Margin
+    if ($Child) { $b.Child = $Child }
+    return $b
+}
+
+function New-WSStack {
+    param([string]$Orientation = 'Vertical', [string]$Margin = '0')
+    $s = New-Object System.Windows.Controls.StackPanel
+    $s.Orientation = $Orientation
+    $s.Margin = $Margin
+    return $s
+}
+
+function New-WSWrap {
+    param([string]$Margin = '0')
+    $w = New-Object System.Windows.Controls.WrapPanel
+    $w.Margin = $Margin
+    return $w
+}
+
+function New-WSSectionHeader {
+    param([string]$Title, [string]$Subtitle, [string]$Brush = 'TextBrush', [int]$Icon = 0)
+    $s = New-WSStack -Margin '0,14,0,10'
+    $row = New-WSStack -Orientation Horizontal
+    if ($Icon) { [void]$row.Children.Add((New-WSIcon -Code $Icon -Size 16 -Brush $Brush -Margin '0,0,10,0')) }
+    [void]$row.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold -Brush $Brush))
+    [void]$s.Children.Add($row)
+    if ($Subtitle) { [void]$s.Children.Add((New-WSText -Text $Subtitle -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0')) }
+    return $s
+}
+
+function New-WSBadge {
+    param([string]$Text, [string]$Brush = 'AccentBrush')
+    $b = New-Object System.Windows.Controls.Border
+    $b.CornerRadius = 6
+    $b.Padding = '7,2'
+    $b.Margin = '8,0,0,0'
+    $b.VerticalAlignment = 'Center'
+    $b.BorderThickness = 1
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $Brush)
+    $t = New-WSText -Text $Text -Size 10.5 -Weight SemiBold -Brush $Brush
+    $b.Child = $t
+    return $b
+}
+
+function Register-WSFilterItem {
+    param([string]$Page, $Container, [string]$Text, [string]$Category = '', $CheckBox)
+    if (-not $sync.Filter) { $sync.Filter = @{} }
+    if (-not $sync.Filter[$Page]) { $sync.Filter[$Page] = New-Object System.Collections.ArrayList }
+    [void]$sync.Filter[$Page].Add([pscustomobject]@{ Container = $Container; Text = (Remove-WSDiacritics $Text); Category = $Category; CheckBox = $CheckBox })
+}
+
+function New-WSCheckRow {
+    <#
+    .SYNOPSIS
+        Linha com caixa de selecao, titulo e descricao. Registra o controle em $sync.Controls[$Group].
+    #>
+    param(
+        [string]$Group,
+        [string]$Key,
+        [string]$Title,
+        [string]$Description,
+        [string]$Badge,
+        [string]$BadgeBrush = 'AccentBrush',
+        [string]$Margin = '0,0,10,10',
+        [double]$Width = [double]::NaN,
+        [string]$Page,
+        [string]$Category = ''
+    )
+    $card = New-WSCard -Padding '14,12' -Margin $Margin
+    if (-not [double]::IsNaN($Width)) { $card.Width = $Width }
+    $cb = New-Object System.Windows.Controls.CheckBox
+    $cb.Tag = $Key
+    $content = New-WSStack
+    $titleRow = New-WSStack -Orientation Horizontal
+    [void]$titleRow.Children.Add((New-WSText -Text $Title -Weight SemiBold -Trim))
+    if ($Badge) { [void]$titleRow.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
+    [void]$content.Children.Add($titleRow)
+    if ($Description) {
+        $d = New-WSText -Text $Description -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0'
+        [void]$content.Children.Add($d)
+        $cb.ToolTip = $Description
+    }
+    $cb.Content = $content
+    $card.Child = $cb
+    if (-not $sync.Controls[$Group]) { $sync.Controls[$Group] = @{} }
+    $sync.Controls[$Group][$Key] = $cb
+    if ($Page) { Register-WSFilterItem -Page $Page -Container $card -Text "$Title $Description $Key" -Category $Category -CheckBox $cb }
+    return $card
+}
+
+function New-WSUniformGrid {
+    param([int]$Columns = 2)
+    $g = New-Object System.Windows.Controls.Primitives.UniformGrid
+    $g.Columns = $Columns
+    return $g
+}
+
+function New-WSActionTile {
+    <#
+    .SYNOPSIS
+        Botao grande com icone, titulo e descricao (acoes rapidas).
+    #>
+    param([string]$Title, [string]$Description, [int]$Icon, [scriptblock]$OnClick, $Tag, [double]$Width = 300, [string]$Kind = 'Secondary')
+    $b = New-Object System.Windows.Controls.Button
+    $b.Style = $sync.Form.FindResource("$($Kind)Button")
+    $b.Width = $Width
+    $b.Margin = '0,0,10,10'
+    $b.Padding = '14,12'
+    $b.HorizontalContentAlignment = 'Left'
+    $b.FontWeight = 'Normal'
+    $grid = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+    $iconBox = New-Object System.Windows.Controls.Border
+    $iconBox.Width = 38; $iconBox.Height = 38; $iconBox.CornerRadius = 10; $iconBox.VerticalAlignment = 'Top'
+    $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $ico = New-WSIcon -Code $Icon -Size 17 -Brush AccentBrush
+    $ico.HorizontalAlignment = 'Center'
+    $iconBox.Child = $ico
+    [void]$grid.Children.Add($iconBox)
+    $text = New-WSStack -Margin '12,0,0,0'
+    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap))
+    if ($Description) { [void]$text.Children.Add((New-WSText -Text $Description -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0')) }
+    [System.Windows.Controls.Grid]::SetColumn($text, 1)
+    [void]$grid.Children.Add($text)
+    $grid.Width = $Width - 30
+    $b.Content = $grid
+    if ($null -ne $Tag) { $b.Tag = $Tag }
+    if ($OnClick) { $b.Add_Click($OnClick) }
+    return $b
+}
+
+function New-WSToggleRow {
+    param([string]$Key, [string]$Title, [string]$Description, [string]$Page)
+    $card = New-WSCard -Padding '16,14' -Margin '0,0,10,10'
+    $grid = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto
+    [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+    $text = New-WSStack -Margin '0,0,14,0'
+    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold))
+    [void]$text.Children.Add((New-WSText -Text $Description -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0'))
+    [void]$grid.Children.Add($text)
+    $sw = New-Object System.Windows.Controls.CheckBox
+    $sw.Style = $sync.Form.FindResource('ToggleSwitch')
+    $sw.Tag = $Key
+    $sw.IsEnabled = $false
+    $sw.VerticalAlignment = 'Center'
+    [System.Windows.Controls.Grid]::SetColumn($sw, 1)
+    [void]$grid.Children.Add($sw)
+    $card.Child = $grid
+    if (-not $sync.Controls['toggles']) { $sync.Controls['toggles'] = @{} }
+    $sync.Controls['toggles'][$Key] = $sw
+    if ($Page) { Register-WSFilterItem -Page $Page -Container $card -Text "$Title $Description" }
+    return $card
+}
+
+#endregion
+
+#region PagesMain.ps1
+# ============================================================================
+#  Paginas: Inicio, Apps, Ajustes, Personalizar
+# ============================================================================
+
+# ---------------------------------------------------------------- Inicio ----
+function New-WSStatCard {
+    param([string]$Key, [int]$Icon, [string]$Label, [switch]$WithBar)
+    $card = New-WSCard -Padding '16' -Margin '0,0,12,12'
+    $grid = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+    $iconBox = New-Object System.Windows.Controls.Border
+    $iconBox.Width = 40; $iconBox.Height = 40; $iconBox.CornerRadius = 10; $iconBox.VerticalAlignment = 'Top'
+    $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $ico = New-WSIcon -Code $Icon -Size 18 -Brush AccentBrush
+    $ico.HorizontalAlignment = 'Center'
+    $iconBox.Child = $ico
+    [void]$grid.Children.Add($iconBox)
+    $stack = New-WSStack -Margin '14,0,0,0'
+    [void]$stack.Children.Add((New-WSText -Text $Label -Size 11.5 -Brush SubTextBrush))
+    $value = New-WSText -Text "Carregando..." -Size 14.5 -Weight SemiBold -Trim -Margin '0,2,0,0'
+    $detail = New-WSText -Text "" -Size 11.5 -Brush SubTextBrush -Trim -Margin '0,2,0,0'
+    [void]$stack.Children.Add($value)
+    [void]$stack.Children.Add($detail)
+    $sync.Home["$Key.Value"] = $value
+    $sync.Home["$Key.Detail"] = $detail
+    if ($WithBar) {
+        $bar = New-Object System.Windows.Controls.ProgressBar
+        $bar.Margin = '0,8,0,0'; $bar.Height = 6; $bar.Maximum = 100
+        [void]$stack.Children.Add($bar)
+        $sync.Home["$Key.Bar"] = $bar
+    }
+    [System.Windows.Controls.Grid]::SetColumn($stack, 1)
+    [void]$grid.Children.Add($stack)
+    $card.Child = $grid
+    return $card
+}
+
+function Build-WSHomePage {
+    param($Page)
+    $sync.Home = @{}
+    $body = $Page.Body
+
+    # Destaque com a otimizacao rapida
+    $hero = New-Object System.Windows.Controls.Border
+    $hero.CornerRadius = 16
+    $hero.Padding = '30,26'
+    $hero.Margin = '0,0,0,16'
+    $hero.Background = $sync.Form.FindResource('LogoBrush')
+    $hgrid = New-Object System.Windows.Controls.Grid
+    $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = [System.Windows.GridLength]::Auto
+    [void]$hgrid.ColumnDefinitions.Add($hc0); [void]$hgrid.ColumnDefinitions.Add($hc1)
+    $left = New-WSStack
+    $t1 = New-Object System.Windows.Controls.TextBlock
+    $t1.Text = "Deixe seu Windows mais r$([char]0x00E1)pido, limpo e privado"
+    $t1.FontSize = 23; $t1.FontWeight = 'Bold'; $t1.Foreground = 'White'; $t1.TextWrapping = 'Wrap'
+    $t1.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe UI Variable Display, Segoe UI')
+    [void]$left.Children.Add($t1)
+    $t2 = New-Object System.Windows.Controls.TextBlock
+    $t2.Text = "A otimiza$([char]0x00E7)$([char]0x00E3)o r$([char]0x00E1)pida cria um ponto de restaura$([char]0x00E7)$([char]0x00E3)o, desativa a telemetria e os apps patrocinados, coloca servi$([char]0x00E7)os desnecess$([char]0x00E1)rios em modo manual e apaga arquivos tempor$([char]0x00E1)rios. Tudo pode ser desfeito."
+    $t2.FontSize = 13; $t2.Foreground = 'White'; $t2.Opacity = 0.9; $t2.TextWrapping = 'Wrap'; $t2.MaxWidth = 640; $t2.Margin = '0,8,0,18'; $t2.HorizontalAlignment = 'Left'
+    [void]$left.Children.Add($t2)
+    $buttons = New-WSStack -Orientation Horizontal
+    $quick = New-WSButton -Text "Otimiza$([char]0x00E7)$([char]0x00E3)o r$([char]0x00E1)pida" -Icon 0xE945 -OnClick { Invoke-WSQuickOptimize }
+    $quick.Background = 'White'; $quick.Foreground = '#1E3A8A'; $quick.BorderBrush = 'White'; $quick.Padding = '20,10'
+    $choose = New-WSButton -Text "Escolher ajustes" -Icon 0xE762 -OnClick { $sync.UI.NavTweaks.IsChecked = $true }
+    $choose.Background = '#26FFFFFF'; $choose.Foreground = 'White'; $choose.BorderBrush = '#55FFFFFF'; $choose.Padding = '20,10'
+    [void]$buttons.Children.Add($quick)
+    [void]$buttons.Children.Add($choose)
+    [void]$left.Children.Add($buttons)
+    [void]$hgrid.Children.Add($left)
+    $big = New-Object System.Windows.Controls.TextBlock
+    $big.Text = [string][char]0xE945
+    $big.FontFamily = $sync.Form.FindResource('IconFont')
+    $big.FontSize = 110; $big.Foreground = 'White'; $big.Opacity = 0.22; $big.VerticalAlignment = 'Center'; $big.Margin = '20,0,10,0'
+    [System.Windows.Controls.Grid]::SetColumn($big, 1)
+    [void]$hgrid.Children.Add($big)
+    $hero.Child = $hgrid
+    [void]$body.Children.Add($hero)
+
+    # Informacoes do sistema
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
+    $grid = New-WSUniformGrid -Columns 3
+    [void]$grid.Children.Add((New-WSStatCard -Key OS -Icon 0xE7F8 -Label "Sistema operacional"))
+    [void]$grid.Children.Add((New-WSStatCard -Key CPU -Icon 0xE950 -Label "Processador"))
+    [void]$grid.Children.Add((New-WSStatCard -Key GPU -Icon 0xE7F4 -Label "Placa de v$([char]0x00ED)deo"))
+    [void]$grid.Children.Add((New-WSStatCard -Key RAM -Icon 0xE964 -Label "Mem$([char]0x00F3)ria RAM" -WithBar))
+    [void]$grid.Children.Add((New-WSStatCard -Key Disk -Icon 0xEDA2 -Label "Disco do sistema" -WithBar))
+    [void]$grid.Children.Add((New-WSStatCard -Key PC -Icon 0xE977 -Label "Computador"))
+    [void]$body.Children.Add($grid)
+
+    # Acoes rapidas
+    [void]$body.Children.Add((New-WSSectionHeader -Title "A$([char]0x00E7)$([char]0x00F5)es r$([char]0x00E1)pidas" -Icon 0xE945))
+    $wrap = New-WSWrap
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Limpeza r$([char]0x00E1)pida" -Description "Apaga tempor$([char]0x00E1)rios, lixeira e cache do Windows Update" -Icon 0xEA99 -Width 300 -OnClick {
+                $keys = @(Get-WSCleanupTargets | Where-Object Default | ForEach-Object Key)
+                Start-WSJob -Name "Limpeza r$([char]0x00E1)pida" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSCleanup -Keys $Keys } -OnComplete {
+                    $freed = @($args[0])[-1]
+                    Show-WSMessage -Message ("Limpeza conclu$([char]0x00ED)da! {0} liberados." -f (Format-WSSize $freed)) -Title "Limpeza r$([char]0x00E1)pida" | Out-Null
+                    Update-WSHomeInfoAsync
+                } | Out-Null
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Atualizar todos os apps" -Description "Atualiza os programas instalados usando o WinGet" -Icon 0xE895 -Width 300 -OnClick {
+                Start-WSJob -Name "Atualizando todos os aplicativos" -Arguments @{ Manager = $sync.PackageManager } -ScriptBlock { param($Manager) Update-WSAllApps -Manager $Manager } | Out-Null
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Criar ponto de restaura$([char]0x00E7)$([char]0x00E3)o" -Description "Uma c$([char]0x00F3)pia de seguran$([char]0x00E7)a das configura$([char]0x00E7)$([char]0x00F5)es do sistema" -Icon 0xE777 -Width 300 -OnClick {
+                Start-WSJob -Name "Criando ponto de restaura$([char]0x00E7)$([char]0x00E3)o" -ScriptBlock { New-WSRestorePoint -Description 'WINSPEED - manual' } | Out-Null
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Reparar o sistema" -Description "Verifica disco e arquivos do Windows (chkdsk, DISM, SFC)" -Icon 0xE90F -Width 300 -OnClick {
+                if (Confirm-WSAction -Message "O reparo pode levar de 10 a 30 minutos. Deseja come$([char]0x00E7)ar agora?" -Title "Reparar o sistema") {
+                    Start-WSJob -Name "Reparando o sistema" -ScriptBlock { Invoke-WSSystemRepair } | Out-Null
+                }
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Instalar apps essenciais" -Description "Navegador, compactador, player de v$([char]0x00ED)deo e mais" -Icon 0xE896 -Width 300 -OnClick {
+                $sync.UI.NavApps.IsChecked = $true
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Relat$([char]0x00F3)rio do sistema" -Description "Hardware, programas instalados e drivers com problema" -Icon 0xE9F9 -Width 300 -OnClick {
+                Start-WSJob -Name "Gerando relat$([char]0x00F3)rio do sistema" -ScriptBlock { New-WSReport -Type System } | Out-Null
+            }))
+    [void]$body.Children.Add($wrap)
+    Update-WSHomeInfoAsync
+}
+
+function Update-WSHomeInfoAsync {
+    Start-WSJob -Background -Name "Informa$([char]0x00E7)$([char]0x00F5)es do sistema" -ScriptBlock { Get-WSSystemInfo } -OnComplete {
+        $info = @($args[0])[0]
+        if (-not $info) { return }
+        $h = $sync.Home
+        $h['OS.Value'].Text = $info.OS
+        $h['OS.Detail'].Text = $info.OSDetail
+        $h['CPU.Value'].Text = $info.CPU
+        $h['CPU.Value'].ToolTip = $info.CPU
+        $h['CPU.Detail'].Text = $info.CPUDetail
+        $h['GPU.Value'].Text = $info.GPU
+        $h['GPU.Value'].ToolTip = $info.GPU
+        $h['GPU.Detail'].Text = $info.GPUDetail
+        if ($info.RamTotal) {
+            $used = $info.RamTotal - $info.RamFree
+            $h['RAM.Value'].Text = "{0} de {1} em uso" -f (Format-WSSize $used), (Format-WSSize $info.RamTotal)
+            $pct = [int]($used / $info.RamTotal * 100)
+            $h['RAM.Detail'].Text = "$pct% utilizada"
+            $h['RAM.Bar'].Value = $pct
+        }
+        if ($info.DiskTotal) {
+            $h['Disk.Value'].Text = "{0} livres de {1}" -f (Format-WSSize $info.DiskFree), (Format-WSSize $info.DiskTotal)
+            $pct = [int](($info.DiskTotal - $info.DiskFree) / $info.DiskTotal * 100)
+            $type = if ($info.DiskType) { " - $($info.DiskType)" } else { '' }
+            $h['Disk.Detail'].Text = "$env:SystemDrive $pct% ocupado$type"
+            $h['Disk.Bar'].Value = $pct
+        }
+        $h['PC.Value'].Text = if ($info.Model) { $info.Model } else { $info.Computer }
+        $h['PC.Value'].ToolTip = $h['PC.Value'].Text
+        $h['PC.Detail'].Text = "Ligado h$([char]0x00E1) $($info.Uptime) - energia: $($info.PowerPlan)"
+    } | Out-Null
+}
+
+function Invoke-WSQuickOptimize {
+    $preset = $sync.configs.presets.'Recomendado'
+    $names = @($preset.tweaks | ForEach-Object { "  - " + $sync.configs.tweaks.$_.name }) -join "`n"
+    $msg = "A otimiza$([char]0x00E7)$([char]0x00E3)o r$([char]0x00E1)pida vai aplicar:`n`n$names`n  - Limpeza de arquivos tempor$([char]0x00E1)rios`n`nDeseja continuar?"
+    if (-not (Confirm-WSAction -Message $msg -Title "Otimiza$([char]0x00E7)$([char]0x00E3)o r$([char]0x00E1)pida")) { return }
+    $cleanup = @(Get-WSCleanupTargets | Where-Object Default | ForEach-Object Key)
+    Start-WSJob -Name "Otimiza$([char]0x00E7)$([char]0x00E3)o r$([char]0x00E1)pida" -Arguments @{ Tweaks = [string[]]$preset.tweaks; Cleanup = [string[]]$cleanup } -ScriptBlock {
+        param($Tweaks, $Cleanup)
+        Invoke-WSTweaks -Keys $Tweaks
+        $freed = Invoke-WSCleanup -Keys $Cleanup
+        return $freed
+    } -OnComplete {
+        $freed = @($args[0])[-1]
+        Show-WSMessage -Message ("Otimiza$([char]0x00E7)$([char]0x00E3)o conclu$([char]0x00ED)da! {0} liberados.`n`nReinicie o computador para que todas as mudan$([char]0x00E7)as tenham efeito." -f (Format-WSSize $freed)) -Title "WINSPEED" | Out-Null
+        Update-WSHomeInfoAsync
+    } | Out-Null
+}
+
+# ------------------------------------------------------------------ Apps ----
+function Update-WSAppCount {
+    $n = @($sync.Controls['apps'].Values | Where-Object { $_.IsChecked }).Count
+    Set-WSButtonText -Button $sync.UI.AppsInstallButton -Text "Instalar selecionados ($n)"
+    Set-WSButtonText -Button $sync.UI.AppsUninstallButton -Text "Desinstalar ($n)"
+}
+
+function Get-WSChecked {
+    param([string]$Group)
+    $boxes = $sync.Controls[$Group]
+    if (-not $boxes) { return @() }
+    return @($boxes.Keys | Where-Object { $boxes[$_].IsChecked } | Sort-Object)
+}
+
+function Build-WSAppsPage {
+    param($Page)
+    $sync.AppCategory = ''
+    $sync.OnlySelected = $false
+    $categories = @("Navegadores", "Comunica$([char]0x00E7)$([char]0x00E3)o", "Utilit$([char]0x00E1)rios", "Multim$([char]0x00ED)dia", "Documentos e escrit$([char]0x00F3)rio", "Jogos", "Desenvolvimento", "Ferramentas Microsoft", "Ferramentas Pro", "Servidores e streaming")
+    foreach ($item in Get-WSItems $sync.configs.apps) { if ($categories -notcontains $item.Value.category) { $categories += $item.Value.category } }
+
+    # Filtros por categoria
+    $chips = New-WSWrap -Margin '0,0,0,4'
+    $sync.AppChips = New-Object System.Collections.ArrayList
+    foreach ($cat in @("Todas") + $categories) {
+        $chip = New-Object System.Windows.Controls.Primitives.ToggleButton
+        $chip.Style = $sync.Form.FindResource('Chip')
+        $chip.Content = $cat
+        $chip.Tag = if ($cat -eq "Todas") { '' } else { $cat }
+        $chip.IsChecked = ($cat -eq "Todas")
+        $chip.Add_Click({
+                foreach ($c in $sync.AppChips) { $c.IsChecked = $false }
+                $this.IsChecked = $true
+                $sync.AppCategory = [string]$this.Tag
+                Update-WSFilter
+            })
+        [void]$sync.AppChips.Add($chip)
+        [void]$chips.Children.Add($chip)
+    }
+    [void]$Page.Toolbar.Children.Add($chips)
+
+    # Acoes
+    $actions = New-WSWrap
+    $sync.UI.AppsInstallButton = New-WSButton -Text "Instalar selecionados (0)" -Icon 0xE896 -Kind Primary -OnClick {
+        $keys = Get-WSChecked -Group apps
+        if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um aplicativo." | Out-Null; return }
+        Start-WSJob -Name "Instalando $($keys.Count) aplicativo(s)" -Arguments @{ Keys = [string[]]$keys; Manager = $sync.PackageManager } -ScriptBlock {
+            param($Keys, $Manager) Invoke-WSApps -Keys $Keys -Action install -Manager $Manager
+        } -OnComplete {
+            $r = @($args[0])[-1]
+            if ($r) {
+                $msg = "Instala$([char]0x00E7)$([char]0x00E3)o conclu$([char]0x00ED)da: $(@($r.Ok).Count) com sucesso."
+                if (@($r.Failed).Count) { $msg += "`n`nN$([char]0x00E3)o foi poss$([char]0x00ED)vel instalar: " + (@($r.Failed) -join ', ') }
+                Show-WSMessage -Message $msg -Title "Aplicativos" | Out-Null
+            }
+        } | Out-Null
+    }
+    $sync.UI.AppsUninstallButton = New-WSButton -Text "Desinstalar (0)" -Icon 0xE74D -Kind Danger -OnClick {
+        $keys = Get-WSChecked -Group apps
+        if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um aplicativo." | Out-Null; return }
+        if (-not (Confirm-WSAction -Message "Desinstalar $($keys.Count) aplicativo(s) selecionado(s)?" -Title "Desinstalar")) { return }
+        Start-WSJob -Name "Desinstalando $($keys.Count) aplicativo(s)" -Arguments @{ Keys = [string[]]$keys; Manager = $sync.PackageManager } -ScriptBlock {
+            param($Keys, $Manager) Invoke-WSApps -Keys $Keys -Action uninstall -Manager $Manager
+        } | Out-Null
+    }
+    [void]$actions.Children.Add($sync.UI.AppsInstallButton)
+    [void]$actions.Children.Add($sync.UI.AppsUninstallButton)
+    [void]$actions.Children.Add((New-WSButton -Text "Atualizar todos os apps" -Icon 0xE895 -OnClick {
+                Start-WSJob -Name "Atualizando todos os aplicativos" -Arguments @{ Manager = $sync.PackageManager } -ScriptBlock { param($Manager) Update-WSAllApps -Manager $Manager } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Detectar instalados" -Icon 0xE773 -ToolTip "Marca com um selo os aplicativos que j$([char]0x00E1) est$([char]0x00E3)o instalados" -OnClick {
+                Start-WSJob -Name "Detectando aplicativos instalados" -ScriptBlock { Get-WSInstalledApps } -OnComplete {
+                    $installed = @($args[0])
+                    foreach ($k in $sync.Markers['apps'].Keys) {
+                        $sync.Markers['apps'][$k].Visibility = if ($installed -contains $k) { 'Visible' } else { 'Collapsed' }
+                    }
+                    Set-WSStatus -Text "$($installed.Count) aplicativo(s) do cat$([char]0x00E1)logo j$([char]0x00E1) est$([char]0x00E3)o instalados." -Percent -2
+                } | Out-Null
+            }))
+    $only = New-Object System.Windows.Controls.Primitives.ToggleButton
+    $only.Style = $sync.Form.FindResource('Chip')
+    $only.Content = "Mostrar s$([char]0x00F3) os selecionados"
+    $only.Margin = '0,0,8,8'
+    $only.Padding = '14,8'
+    $only.Add_Click({ $sync.OnlySelected = [bool]$this.IsChecked; Update-WSFilter })
+    [void]$actions.Children.Add($only)
+    [void]$actions.Children.Add((New-WSButton -Text "Limpar sele$([char]0x00E7)$([char]0x00E3)o" -Icon 0xE894 -OnClick {
+                foreach ($cb in $sync.Controls['apps'].Values) { $cb.IsChecked = $false }
+                Update-WSAppCount
+            }))
+    [void]$Page.Toolbar.Children.Add($actions)
+
+    # Lista de apps agrupada por categoria
+    if (-not $sync.Markers) { $sync.Markers = @{} }
+    $sync.Markers['apps'] = @{}
+    $sync.AppGroups = @{}
+    $groups = @{}
+    foreach ($cat in $categories) {
+        $section = New-WSStack -Margin '0,0,0,8'
+        [void]$section.Children.Add((New-WSSectionHeader -Title $cat))
+        $wrap = New-WSWrap
+        [void]$section.Children.Add($wrap)
+        $groups[$cat] = $wrap
+        $sync.AppGroups[$cat] = $section
+        [void]$Page.Body.Children.Add($section)
+    }
+    foreach ($item in Get-WSItems $sync.configs.apps) {
+        $app = $item.Value
+        $badge = if ($app.foss) { "Livre" } else { '' }
+        $card = New-WSCheckRow -Group apps -Key $item.Key -Title $app.name -Description $app.description -Badge $badge -BadgeBrush SuccessBrush `
+            -Width 292 -Page Apps -Category $app.category
+        $card.Height = 86
+        $cb = $sync.Controls['apps'][$item.Key]
+        $desc = $cb.Content.Children[1]
+        $desc.MaxHeight = 34
+        $desc.TextTrimming = 'CharacterEllipsis'
+        $cb.ToolTip = "$($app.description)`n$($app.link)`nWinGet: $($app.winget)"
+        $cb.Add_Click({ Update-WSAppCount })
+        # Selo "Instalado" e link do site
+        $titleRow = $cb.Content.Children[0]
+        $marker = New-WSBadge -Text "Instalado" -Brush AccentBrush
+        $marker.Visibility = 'Collapsed'
+        [void]$titleRow.Children.Add($marker)
+        $sync.Markers['apps'][$item.Key] = $marker
+        $link = New-Object System.Windows.Controls.Button
+        $link.Style = $sync.Form.FindResource('LinkButton')
+        $link.Content = New-WSIcon -Code 0xE8A7 -Size 12 -Brush SubTextBrush -Margin '8,0,0,0'
+        $link.Tag = $app.link
+        $link.ToolTip = "Abrir o site: $($app.link)"
+        $link.Add_Click({ Start-Process $this.Tag })
+        [void]$titleRow.Children.Add($link)
+        $titleRow.Children[0].MaxWidth = 170
+        [void]$groups[$app.category].Children.Add($card)
+    }
+}
+
+# --------------------------------------------------------------- Ajustes ----
+function Update-WSTweakCount {
+    $n = (Get-WSChecked -Group tweaks).Count
+    Set-WSButtonText -Button $sync.UI.TweaksApplyButton -Text "Aplicar selecionados ($n)"
+}
+
+function Set-WSPreset {
+    param([string]$Name)
+    $preset = $sync.configs.presets.$Name
+    foreach ($k in $sync.Controls['tweaks'].Keys) {
+        $sync.Controls['tweaks'][$k].IsChecked = ($preset.tweaks -contains $k)
+    }
+    Update-WSTweakCount
+    Set-WSStatus -Text "Perfil '$Name' selecionado. Revise e clique em Aplicar." -Percent -2
+}
+
+function Build-WSTweaksPage {
+    param($Page)
+    $presetRow = New-WSWrap
+    $label = New-WSText -Text "Perfis prontos:" -Weight SemiBold -Margin '0,8,12,0'
+    [void]$presetRow.Children.Add($label)
+    foreach ($p in Get-WSItems $sync.configs.presets) {
+        $b = New-WSButton -Text $p.Key -Tag $p.Key -ToolTip $p.Value.description -OnClick { Set-WSPreset -Name $this.Tag }
+        [void]$presetRow.Children.Add($b)
+    }
+    [void]$presetRow.Children.Add((New-WSButton -Text "Limpar" -Icon 0xE894 -OnClick {
+                foreach ($cb in $sync.Controls['tweaks'].Values) { $cb.IsChecked = $false }
+                Update-WSTweakCount
+            }))
+    [void]$Page.Toolbar.Children.Add($presetRow)
+
+    $actions = New-WSWrap
+    $sync.UI.TweaksApplyButton = New-WSButton -Text "Aplicar selecionados (0)" -Icon 0xE73E -Kind Primary -OnClick {
+        $keys = Get-WSChecked -Group tweaks
+        if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um ajuste ou escolha um perfil pronto." | Out-Null; return }
+        $advanced = @($keys | Where-Object { $sync.configs.tweaks.$_.category -eq 'avancado' } | ForEach-Object { "  - " + $sync.configs.tweaks.$_.name })
+        if ($advanced.Count) {
+            if (-not (Confirm-WSAction -Message ("Voc$([char]0x00EA) selecionou ajustes avan$([char]0x00E7)ados:`n`n" + ($advanced -join "`n") + "`n`nEles alteram ou removem componentes do Windows. Deseja continuar?") -Title "Ajustes avan$([char]0x00E7)ados")) { return }
+        }
+        if ($keys -notcontains 'TweakRestorePoint') {
+            $answer = Show-WSMessage -Message "Recomendamos criar um ponto de restaura$([char]0x00E7)$([char]0x00E3)o antes. Deseja criar um agora?" -Title "Ponto de restaura$([char]0x00E7)$([char]0x00E3)o" -Buttons YesNo -Icon Question
+            if ($answer -eq 'Yes') { $keys = @('TweakRestorePoint') + $keys }
+        }
+        Start-WSJob -Name "Aplicando $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys } -OnComplete {
+            Show-WSMessage -Message "Ajustes aplicados! Alguns s$([char]0x00F3) ter$([char]0x00E3)o efeito depois de reiniciar o computador." -Title "Ajustes" | Out-Null
+        } | Out-Null
+    }
+    [void]$actions.Children.Add($sync.UI.TweaksApplyButton)
+    [void]$actions.Children.Add((New-WSButton -Text "Desfazer selecionados" -Icon 0xE7A7 -OnClick {
+                $keys = @(Get-WSChecked -Group tweaks | Where-Object { $_ -ne 'TweakRestorePoint' })
+                if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione os ajustes que deseja desfazer." | Out-Null; return }
+                if (-not (Confirm-WSAction -Message "Restaurar o padr$([char]0x00E3)o do Windows para $($keys.Count) ajuste(s)?" -Title "Desfazer ajustes")) { return }
+                Start-WSJob -Name "Desfazendo $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys -Undo } | Out-Null
+            }))
+    [void]$Page.Toolbar.Children.Add($actions)
+
+    $sections = @(
+        @{ Id = 'essencial'; Title = "Essenciais"; Sub = "Seguros para qualquer computador. Recomendados para todos."; Icon = 0xE73E; Brush = 'SuccessBrush' },
+        @{ Id = 'privacidade'; Title = "Privacidade"; Sub = "Menos rastreamento, an$([char]0x00FA)ncios e coleta de dados."; Icon = 0xE72E; Brush = 'AccentBrush' },
+        @{ Id = 'jogos'; Title = "Desempenho e jogos"; Sub = "Menos lat$([char]0x00EA)ncia e mais prioridade para jogos e programas pesados."; Icon = 0xE7FC; Brush = 'AccentBrush' },
+        @{ Id = 'avancado'; Title = "Avan$([char]0x00E7)ados"; Sub = "Use com cuidado: alguns ajustes removem componentes do Windows. Leia a descri$([char]0x00E7)$([char]0x00E3)o de cada um."; Icon = 0xE7BA; Brush = 'WarningBrush' }
+    )
+    foreach ($s in $sections) {
+        [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $s.Title -Subtitle $s.Sub -Icon $s.Icon -Brush $s.Brush))
+        $grid = New-WSUniformGrid -Columns 2
+        foreach ($item in Get-WSItems $sync.configs.tweaks) {
+            if ($item.Value.category -ne $s.Id) { continue }
+            $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
+            $sync.Controls['tweaks'][$item.Key].Add_Click({ Update-WSTweakCount })
+            [void]$grid.Children.Add($row)
+        }
+        [void]$Page.Body.Children.Add($grid)
+    }
+    $sync.Controls['tweaks']['TweakRestorePoint'].IsChecked = $true
+    Update-WSTweakCount
+}
+
+# ---------------------------------------------------------- Personalizar ----
+function Build-WSCustomizePage {
+    param($Page)
+    $info = New-WSText -Text "As prefer$([char]0x00EA)ncias s$([char]0x00E3)o aplicadas na hora em que voc$([char]0x00EA) clica no interruptor. Algumas reiniciam o Explorador de Arquivos (a barra de tarefas pisca por um instante)." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,8'
+    [void]$Page.Toolbar.Children.Add($info)
+
+    $grid = New-WSUniformGrid -Columns 2
+    foreach ($item in Get-WSItems $sync.configs.toggles) {
+        if ($item.Value.type -eq 'combo') { continue }
+        $row = New-WSToggleRow -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Customize
+        $sw = $sync.Controls['toggles'][$item.Key]
+        $sw.Add_Click({
+                $key = [string]$this.Tag
+                $on = [bool]$this.IsChecked
+                $name = $sync.configs.toggles.$key.name
+                $started = Start-WSJob -Name "$name - $(if ($on) { 'ligando' } else { 'desligando' })" -Arguments @{ Key = $key; On = $on } -ScriptBlock {
+                    param($Key, $On) Invoke-WSTweak -Key $Key -Source toggles -Undo:(-not $On)
+                }
+                if (-not $started) { $this.IsChecked = -not $on }
+            })
+        [void]$grid.Children.Add($row)
+    }
+    [void]$Page.Body.Children.Add($grid)
+
+    # Opcoes com lista (ex.: Multiplane Overlay)
+    foreach ($item in Get-WSItems $sync.configs.toggles) {
+        if ($item.Value.type -ne 'combo') { continue }
+        $card = New-WSCard -Padding '16,14' -Margin '0,0,10,10'
+        $g = New-Object System.Windows.Controls.Grid
+        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto
+        [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1)
+        $text = New-WSStack -Margin '0,0,14,0'
+        [void]$text.Children.Add((New-WSText -Text $item.Value.name -Weight SemiBold))
+        [void]$text.Children.Add((New-WSText -Text $item.Value.description -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0'))
+        [void]$g.Children.Add($text)
+        $combo = New-Object System.Windows.Controls.ComboBox
+        $combo.Width = 240
+        $combo.Tag = $item.Key
+        $combo.IsEnabled = $false
+        $combo.VerticalAlignment = 'Center'
+        foreach ($opt in $item.Value.items) { [void]$combo.Items.Add($opt) }
+        $combo.Add_SelectionChanged({
+                if ($sync.SuppressCombo) { return }
+                $key = [string]$this.Tag
+                $option = [string]$this.SelectedItem
+                Start-WSJob -Name "Multiplane Overlay: $option" -Arguments @{ Key = $key; Option = $option } -ScriptBlock { param($Key, $Option) Set-WSCombo -Key $Key -Option $Option } | Out-Null
+            })
+        [System.Windows.Controls.Grid]::SetColumn($combo, 1)
+        [void]$g.Children.Add($combo)
+        $card.Child = $g
+        $sync.Controls['toggles'][$item.Key] = $combo
+        Register-WSFilterItem -Page Customize -Container $card -Text "$($item.Value.name) $($item.Value.description)"
+        [void]$Page.Body.Children.Add($card)
+    }
+
+    Start-WSJob -Background -Name "Lendo prefer$([char]0x00EA)ncias" -ScriptBlock { Get-WSAllToggleStates } -OnComplete {
+        $states = @($args[0])[0]
+        if (-not $states) { return }
+        $sync.SuppressCombo = $true
+        foreach ($k in $sync.Controls['toggles'].Keys) {
+            $c = $sync.Controls['toggles'][$k]
+            if ($c -is [System.Windows.Controls.ComboBox]) {
+                $c.SelectedItem = $states[$k]
+            } else {
+                $c.IsChecked = [bool]$states[$k]
+            }
+            $c.IsEnabled = $true
+        }
+        $sync.SuppressCombo = $false
+        $sync.TogglesLoaded = $true
+    } | Out-Null
+}
+
+#endregion
+
+#region PagesSystem.ps1
+# ============================================================================
+#  Paginas: Bloatware, Limpeza, Inicializacao, Reparos, Atualizacoes,
+#           Rede e energia, Configuracoes
+# ============================================================================
+
+# ------------------------------------------------------------- Bloatware ----
+function Update-WSAppxStatus {
+    Start-WSJob -Background -Name "Verificando apps instalados" -ScriptBlock { Get-WSInstalledAppx } -OnComplete {
+        $state = @($args[0])[0]
+        if (-not $state) { return }
+        foreach ($k in $sync.Markers['appx'].Keys) {
+            $m = $sync.Markers['appx'][$k]
+            if ($state[$k]) {
+                $m.Child.Text = "Instalado"
+                $m.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'SuccessBrush')
+                $m.Child.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'SuccessBrush')
+            } else {
+                $m.Child.Text = "N$([char]0x00E3)o instalado"
+                $m.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'SubTextBrush')
+                $m.Child.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'SubTextBrush')
+            }
+            $m.Visibility = 'Visible'
+        }
+    } | Out-Null
+}
+
+function Build-WSBloatPage {
+    param($Page)
+    $actions = New-WSWrap
+    [void]$actions.Children.Add((New-WSButton -Text "Remover selecionados" -Icon 0xE74D -Kind Primary -OnClick {
+                $keys = Get-WSChecked -Group appx
+                if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um aplicativo." | Out-Null; return }
+                $names = @($keys | ForEach-Object { "  - " + $sync.configs.appx.items.$_.name }) -join "`n"
+                if (-not (Confirm-WSAction -Message "Remover para todos os usu$([char]0x00E1)rios:`n`n$names`n`nVoc$([char]0x00EA) pode reinstalar depois pela Microsoft Store." -Title "Remover apps")) { return }
+                Start-WSJob -Name "Removendo $($keys.Count) app(s) do Windows" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Remove-WSAppxList -Keys $Keys } -OnComplete { Update-WSAppxStatus } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Reinstalar selecionados" -Icon 0xE72C -OnClick {
+                $keys = Get-WSChecked -Group appx
+                if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um aplicativo." | Out-Null; return }
+                Start-WSJob -Name "Reinstalando $($keys.Count) app(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Install-WSAppxList -Keys $Keys } -OnComplete { Update-WSAppxStatus } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Selecionar recomendados" -Icon 0xE73A -OnClick {
+                foreach ($k in $sync.Controls['appx'].Keys) { $sync.Controls['appx'][$k].IsChecked = ($sync.configs.appx.recommended -contains $k) }
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Limpar sele$([char]0x00E7)$([char]0x00E3)o" -Icon 0xE894 -OnClick {
+                foreach ($cb in $sync.Controls['appx'].Values) { $cb.IsChecked = $false }
+            }))
+    [void]$Page.Toolbar.Children.Add($actions)
+
+    if (-not $sync.Markers) { $sync.Markers = @{} }
+    $sync.Markers['appx'] = @{}
+    $byCategory = [ordered]@{}
+    foreach ($item in Get-WSItems $sync.configs.appx.items) {
+        $cat = $item.Value.category
+        if (-not $byCategory.Contains($cat)) { $byCategory[$cat] = New-Object System.Collections.ArrayList }
+        [void]$byCategory[$cat].Add($item)
+    }
+    foreach ($cat in $byCategory.Keys) {
+        [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $cat))
+        $grid = New-WSUniformGrid -Columns 3
+        foreach ($item in $byCategory[$cat]) {
+            $row = New-WSCheckRow -Group appx -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Bloat
+            $titleRow = $sync.Controls['appx'][$item.Key].Content.Children[0]
+            $marker = New-WSBadge -Text "..." -Brush SubTextBrush
+            $marker.Visibility = 'Collapsed'
+            [void]$titleRow.Children.Add($marker)
+            $sync.Markers['appx'][$item.Key] = $marker
+            [void]$grid.Children.Add($row)
+        }
+        [void]$Page.Body.Children.Add($grid)
+    }
+    Update-WSAppxStatus
+}
+
+# --------------------------------------------------------------- Limpeza ----
+function Update-WSCleanupTotal {
+    $total = 0L
+    foreach ($k in $sync.Controls['cleanup'].Keys) {
+        if ($sync.Controls['cleanup'][$k].IsChecked -and $sync.CleanupSizes -and $sync.CleanupSizes[$k] -gt 0) { $total += $sync.CleanupSizes[$k] }
+    }
+    $sync.UI.CleanupTotal.Text = if ($sync.CleanupSizes) { "Espa$([char]0x00E7)o a liberar: " + (Format-WSSize $total) } else { "Clique em Analisar para calcular o espa$([char]0x00E7)o" }
+}
+
+function Start-WSCleanupAnalysis {
+    foreach ($t in $sync.CleanupLabels.Values) { $t.Text = "calculando..." }
+    Start-WSJob -Background -Name "Analisando o disco" -ScriptBlock { Measure-WSCleanup } -OnComplete {
+        $sizes = @($args[0])[0]
+        if (-not $sizes) { return }
+        $sync.CleanupSizes = $sizes
+        foreach ($k in $sync.CleanupLabels.Keys) {
+            $v = $sizes[$k]
+            $sync.CleanupLabels[$k].Text = if ($v -lt 0) { "tamanho vari$([char]0x00E1)vel" } else { Format-WSSize $v }
+        }
+        Update-WSCleanupTotal
+        Set-WSStatus -Text "An$([char]0x00E1)lise conclu$([char]0x00ED)da." -Percent -2
+    } | Out-Null
+}
+
+function Build-WSCleanupPage {
+    param($Page)
+    $bar = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$bar.ColumnDefinitions.Add($c0); [void]$bar.ColumnDefinitions.Add($c1)
+    $actions = New-WSWrap
+    [void]$actions.Children.Add((New-WSButton -Text "Limpar selecionados" -Icon 0xEA99 -Kind Primary -OnClick {
+                $keys = @($sync.Controls['cleanup'].Keys | Where-Object { $sync.Controls['cleanup'][$_].IsChecked })
+                if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um item." | Out-Null; return }
+                if ($keys -contains 'WindowsOld') {
+                    if (-not (Confirm-WSAction -Message "Apagar a pasta Windows.old impede voltar para a vers$([char]0x00E3)o anterior do Windows. Continuar?" -Title "Windows.old")) { return }
+                }
+                Start-WSJob -Name "Limpando o disco" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSCleanup -Keys $Keys } -OnComplete {
+                    $freed = @($args[0])[-1]
+                    Show-WSMessage -Message ("Limpeza conclu$([char]0x00ED)da! {0} liberados." -f (Format-WSSize $freed)) -Title "Limpeza" | Out-Null
+                    Start-WSCleanupAnalysis
+                } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Analisar novamente" -Icon 0xE72C -OnClick { Start-WSCleanupAnalysis }))
+    [void]$actions.Children.Add((New-WSButton -Text "Limpeza de Disco do Windows" -Icon 0xEDA2 -ToolTip "Abre a ferramenta cleanmgr do Windows" -OnClick { Start-Process cleanmgr.exe }))
+    [void]$bar.Children.Add($actions)
+    $sync.UI.CleanupTotal = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '12,8,0,0'
+    $sync.UI.CleanupTotal.HorizontalAlignment = 'Right'
+    [System.Windows.Controls.Grid]::SetColumn($sync.UI.CleanupTotal, 1)
+    [void]$bar.Children.Add($sync.UI.CleanupTotal)
+    [void]$Page.Toolbar.Children.Add($bar)
+
+    $sync.Controls['cleanup'] = @{}
+    $sync.CleanupLabels = @{}
+    $grid = New-WSUniformGrid -Columns 2
+    foreach ($t in Get-WSCleanupTargets) {
+        $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
+        $g = New-Object System.Windows.Controls.Grid
+        $gc0 = New-Object System.Windows.Controls.ColumnDefinition; $gc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+        $gc1 = New-Object System.Windows.Controls.ColumnDefinition; $gc1.Width = [System.Windows.GridLength]::Auto
+        [void]$g.ColumnDefinitions.Add($gc0); [void]$g.ColumnDefinitions.Add($gc1)
+        $cb = New-Object System.Windows.Controls.CheckBox
+        $cb.IsChecked = $t.Default
+        $cb.Tag = $t.Key
+        $content = New-WSStack
+        [void]$content.Children.Add((New-WSText -Text $t.Name -Weight SemiBold))
+        [void]$content.Children.Add((New-WSText -Text $t.Description -Size 12 -Brush SubTextBrush -Wrap -Margin '0,3,0,0'))
+        $cb.Content = $content
+        $cb.Add_Click({ Update-WSCleanupTotal })
+        [void]$g.Children.Add($cb)
+        $size = New-WSText -Text "" -Size 12.5 -Weight SemiBold -Brush AccentBrush -Margin '10,0,0,0'
+        $size.VerticalAlignment = 'Top'
+        [System.Windows.Controls.Grid]::SetColumn($size, 1)
+        [void]$g.Children.Add($size)
+        $card.Child = $g
+        $sync.Controls['cleanup'][$t.Key] = $cb
+        $sync.CleanupLabels[$t.Key] = $size
+        [void]$grid.Children.Add($card)
+    }
+    [void]$Page.Body.Children.Add($grid)
+    Update-WSCleanupTotal
+    Start-WSCleanupAnalysis
+}
+
+# --------------------------------------------------------- Inicializacao ----
+function Update-WSStartupList {
+    $sync.StartupList.Children.Clear()
+    [void]$sync.StartupList.Children.Add((New-WSText -Text "Carregando..." -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Lendo programas de inicializa$([char]0x00E7)$([char]0x00E3)o" -ScriptBlock { Get-WSStartupItems } -OnComplete {
+        $items = @($args[0])
+        $sync.StartupList.Children.Clear()
+        if ($items.Count -eq 0) {
+            [void]$sync.StartupList.Children.Add((New-WSText -Text "Nenhum programa configurado para iniciar com o Windows." -Brush SubTextBrush))
+            return
+        }
+        $enabled = @($items | Where-Object Enabled).Count
+        $sync.UI.StartupSummary.Text = "$enabled de $($items.Count) programas abrem com o Windows"
+        foreach ($it in $items) {
+            $card = New-WSCard -Padding '16,12' -Margin '0,0,0,8'
+            $g = New-Object System.Windows.Controls.Grid
+            $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+            $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+            $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
+            [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1); [void]$g.ColumnDefinitions.Add($c2)
+            [void]$g.Children.Add((New-WSIcon -Code 0xE7E8 -Size 18 -Brush AccentBrush -Margin '0,0,14,0'))
+            $text = New-WSStack
+            $row = New-WSStack -Orientation Horizontal
+            [void]$row.Children.Add((New-WSText -Text $it.Name -Weight SemiBold))
+            [void]$row.Children.Add((New-WSBadge -Text $it.Location -Brush SubTextBrush))
+            [void]$text.Children.Add($row)
+            $cmd = New-WSText -Text $it.Command -Size 11.5 -Brush SubTextBrush -Trim -Margin '0,3,0,0'
+            $cmd.ToolTip = $it.Command
+            [void]$text.Children.Add($cmd)
+            [System.Windows.Controls.Grid]::SetColumn($text, 1)
+            [void]$g.Children.Add($text)
+            $sw = New-Object System.Windows.Controls.CheckBox
+            $sw.Style = $sync.Form.FindResource('ToggleSwitch')
+            $sw.IsChecked = $it.Enabled
+            $sw.Tag = $it
+            $sw.VerticalAlignment = 'Center'
+            $sw.Margin = '14,0,0,0'
+            $sw.ToolTip = "Abrir com o Windows"
+            $sw.Add_Click({
+                    $item = $this.Tag
+                    try {
+                        Set-WSStartupItem -Approved $item.Approved -Value $item.Value -Enabled ([bool]$this.IsChecked) -Name $item.Name
+                    } catch {
+                        Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel alterar $($item.Name): $($_.Exception.Message)" -Level WARN
+                        $this.IsChecked = -not $this.IsChecked
+                    }
+                })
+            [System.Windows.Controls.Grid]::SetColumn($sw, 2)
+            [void]$g.Children.Add($sw)
+            $card.Child = $g
+            [void]$sync.StartupList.Children.Add($card)
+        }
+    } | Out-Null
+}
+
+function Build-WSStartupPage {
+    param($Page)
+    $actions = New-WSWrap
+    [void]$actions.Children.Add((New-WSButton -Text "Atualizar lista" -Icon 0xE72C -OnClick { Update-WSStartupList }))
+    [void]$actions.Children.Add((New-WSButton -Text "Gerenciador de Tarefas" -Icon 0xE9D9 -OnClick { Start-Process taskmgr.exe -ArgumentList '/0 /startup' }))
+    [void]$actions.Children.Add((New-WSButton -Text "Pasta Inicializar" -Icon 0xE838 -OnClick { Start-Process explorer.exe -ArgumentList ([Environment]::GetFolderPath('Startup')) }))
+    [void]$actions.Children.Add((New-WSButton -Text "Instalar Autoruns (avan$([char]0x00E7)ado)" -Icon 0xE896 -ToolTip "Ferramenta da Microsoft que mostra tudo que inicia com o Windows" -OnClick {
+                Start-WSJob -Name "Instalando Autoruns" -ScriptBlock { Invoke-WSApps -Keys @('autoruns') -Action install } | Out-Null
+            }))
+    [void]$Page.Toolbar.Children.Add($actions)
+    $sync.UI.StartupSummary = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '0,4,0,2'
+    [void]$Page.Toolbar.Children.Add($sync.UI.StartupSummary)
+    [void]$Page.Toolbar.Children.Add((New-WSText -Text "Desativar um item n$([char]0x00E3)o desinstala o programa: ele s$([char]0x00F3) deixa de abrir junto com o Windows, exatamente como no Gerenciador de Tarefas. Menos programas na inicializa$([char]0x00E7)$([char]0x00E3)o = Windows ligando mais r$([char]0x00E1)pido." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,0,0,6'))
+    $sync.StartupList = New-WSStack
+    [void]$Page.Body.Children.Add($sync.StartupList)
+    Update-WSStartupList
+}
+
+# --------------------------------------------------------------- Reparos ----
+function Build-WSRepairPage {
+    param($Page)
+    $body = $Page.Body
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Reparos do sistema" -Subtitle "Corrigem problemas comuns do Windows. A maioria pede para reiniciar no final." -Icon 0xE90F))
+    $wrap = New-WSWrap
+    $tiles = @(
+        @{ T = "Verificar e reparar o sistema"; D = "chkdsk + DISM + SFC (10 a 30 minutos)"; I = 0xE90F; A = 'SystemRepair' },
+        @{ T = "Reparar o Windows Update"; D = "Limpa o cache e reinicia os servi$([char]0x00E7)os"; I = 0xE895; A = 'WUReset' },
+        @{ T = "Reparo completo do Windows Update"; D = "Inclui DISM, SFC e redefine permiss$([char]0x00F5)es"; I = 0xE895; A = 'WUResetFull' },
+        @{ T = "Redefinir a rede"; D = "Winsock, TCP/IP e cache DNS"; I = 0xE968; A = 'NetReset' },
+        @{ T = "Reinstalar o WinGet"; D = "Corrige o instalador de aplicativos"; I = 0xE896; A = 'Winget' },
+        @{ T = "Sincronizar o rel$([char]0x00F3)gio"; D = "Usa os servidores do NTP.br"; I = 0xE823; A = 'Ntp' },
+        @{ T = "Criar ponto de restaura$([char]0x00E7)$([char]0x00E3)o"; D = "C$([char]0x00F3)pia de seguran$([char]0x00E7)a das configura$([char]0x00E7)$([char]0x00F5)es"; I = 0xE777; A = 'Restore' },
+        @{ T = "Restaurar o sistema"; D = "Volta para um ponto de restaura$([char]0x00E7)$([char]0x00E3)o"; I = 0xE7A7; A = 'Rstrui' },
+        @{ T = "Ativar servidor SSH"; D = "Acesso remoto seguro pelo OpenSSH"; I = 0xE756; A = 'SSH' },
+        @{ T = "Login autom$([char]0x00E1)tico"; D = "Autologon da Sysinternals"; I = 0xE77B; A = 'Autologon' },
+        @{ T = "O&O ShutUp10++"; D = "Ajustes finos de privacidade"; I = 0xE72E; A = 'OOSU' },
+        @{ T = "Relat$([char]0x00F3)rio da bateria"; D = "Sa$([char]0x00FA)de e capacidade da bateria (notebooks)"; I = 0xE83F; A = 'Battery' }
+    )
+    foreach ($t in $tiles) {
+        [void]$wrap.Children.Add((New-WSActionTile -Title $t.T -Description $t.D -Icon $t.I -Tag $t.A -Width 300 -OnClick { Invoke-WSRepairAction -Action ([string]$this.Tag) }))
+    }
+    [void]$body.Children.Add($wrap)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Recursos opcionais do Windows" -Subtitle "Componentes extras que o Windows n$([char]0x00E3)o instala por padr$([char]0x00E3)o." -Icon 0xE71D))
+    $grid = New-WSUniformGrid -Columns 2
+    foreach ($item in Get-WSItems $sync.configs.features) {
+        [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
+    }
+    [void]$body.Children.Add($grid)
+    [void]$body.Children.Add((New-WSButton -Text "Instalar recursos selecionados" -Icon 0xE896 -Kind Primary -Margin '0,4,0,8' -OnClick {
+                $keys = Get-WSChecked -Group features
+                if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um recurso." | Out-Null; return }
+                Start-WSJob -Name "Instalando recursos do Windows" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Install-WSFeatures -Keys $Keys } -OnComplete {
+                    Show-WSMessage -Message "Recursos configurados. Reinicie o computador para concluir." -Title "Recursos" | Out-Null
+                } | Out-Null
+            }))
+    $body.Children[$body.Children.Count - 1].HorizontalAlignment = 'Left'
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Pain$([char]0x00E9)is cl$([char]0x00E1)ssicos" -Subtitle "Atalhos para as configura$([char]0x00E7)$([char]0x00F5)es antigas do Windows." -Icon 0xE713))
+    $panels = New-WSWrap
+    foreach ($item in Get-WSItems $sync.configs.panels) {
+        $code = [int][char]([string]$item.Value.icon)[0]
+        [void]$panels.Children.Add((New-WSButton -Text $item.Value.name -Icon $code -Tag $item.Value.command -OnClick {
+                    $cmd = [string]$this.Tag
+                    try {
+                        if ($cmd -like 'Start-Process*') { & ([scriptblock]::Create($cmd)) } else { Start-Process $cmd }
+                    } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel abrir: $cmd" -Level WARN }
+                }))
+    }
+    [void]$body.Children.Add($panels)
+}
+
+function Invoke-WSRepairAction {
+    param([string]$Action)
+    switch ($Action) {
+        'SystemRepair' {
+            if (Confirm-WSAction -Message "O reparo pode levar de 10 a 30 minutos. Deseja come$([char]0x00E7)ar agora?" -Title "Reparar o sistema") {
+                Start-WSJob -Name "Reparando o sistema" -ScriptBlock { Invoke-WSSystemRepair } | Out-Null
+            }
+        }
+        'WUReset' { Start-WSJob -Name "Reparando o Windows Update" -ScriptBlock { Reset-WSWindowsUpdate } | Out-Null }
+        'WUResetFull' {
+            if (Confirm-WSAction -Message "O reparo completo inclui DISM e SFC e pode levar mais de 30 minutos. Continuar?" -Title "Reparo completo") {
+                Start-WSJob -Name "Reparo completo do Windows Update" -ScriptBlock { Reset-WSWindowsUpdate -Aggressive } | Out-Null
+            }
+        }
+        'NetReset' {
+            if (Confirm-WSAction -Message "A rede ser$([char]0x00E1) redefinida e ser$([char]0x00E1) necess$([char]0x00E1)rio reiniciar o computador. Continuar?" -Title "Redefinir a rede") {
+                Start-WSJob -Name "Redefinindo a rede" -ScriptBlock { Reset-WSNetwork } | Out-Null
+            }
+        }
+        'Winget' { Start-WSJob -Name "Reinstalando o WinGet" -ScriptBlock { Install-WSWinget -Force } | Out-Null }
+        'Ntp' { Start-WSJob -Name "Sincronizando o rel$([char]0x00F3)gio" -ScriptBlock { Set-WSNtpPool } | Out-Null }
+        'Restore' { Start-WSJob -Name "Criando ponto de restaura$([char]0x00E7)$([char]0x00E3)o" -ScriptBlock { New-WSRestorePoint -Description 'WINSPEED - manual' } | Out-Null }
+        'Rstrui' { Start-Process rstrui.exe }
+        'SSH' { Start-WSJob -Name "Ativando o servidor SSH" -ScriptBlock { Enable-WSSSHServer } | Out-Null }
+        'Autologon' { Start-WSJob -Name "Abrindo o Autologon" -ScriptBlock { Start-WSExternalTool -Tool Autologon } | Out-Null }
+        'OOSU' { Start-WSJob -Name "Abrindo o O&O ShutUp10++" -ScriptBlock { Start-WSExternalTool -Tool OOSU } | Out-Null }
+        'Battery' { Start-WSJob -Name "Gerando relat$([char]0x00F3)rio da bateria" -ScriptBlock { New-WSReport -Type Battery } | Out-Null }
+    }
+}
+
+# ---------------------------------------------------------- Atualizacoes ----
+function New-WSChoiceCard {
+    param([string]$Title, [string]$Badge, [string]$BadgeBrush = 'AccentBrush', [string]$Text, [int]$Icon, [string]$IconBrush = 'AccentBrush', $Button)
+    $card = New-WSCard -Padding '20' -Margin '0,0,12,12'
+    $s = New-WSStack
+    $head = New-WSStack -Orientation Horizontal
+    [void]$head.Children.Add((New-WSIcon -Code $Icon -Size 22 -Brush $IconBrush -Margin '0,0,12,0'))
+    [void]$head.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold))
+    if ($Badge) { [void]$head.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
+    [void]$s.Children.Add($head)
+    [void]$s.Children.Add((New-WSText -Text $Text -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,12,0,16'))
+    $Button.HorizontalAlignment = 'Left'
+    [void]$s.Children.Add($Button)
+    $card.Child = $s
+    return $card
+}
+
+function Build-WSUpdatesPage {
+    param($Page)
+    $body = $Page.Body
+    $grid = New-WSUniformGrid -Columns 3
+    $b1 = New-WSButton -Text "Usar o padr$([char]0x00E3)o" -Icon 0xE777 -OnClick {
+        Start-WSJob -Name "Restaurando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Default } | Out-Null
+    }
+    $b2 = New-WSButton -Text "Aplicar recomendado" -Icon 0xE73E -Kind Primary -OnClick {
+        Start-WSJob -Name "Configurando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Security } | Out-Null
+    }
+    $b3 = New-WSButton -Text "Desativar" -Icon 0xE711 -Kind Danger -OnClick {
+        $msg = "Desativar o Windows Update interrompe as corre$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a e deixa o computador vulner$([char]0x00E1)vel. Os arquivos de atualiza$([char]0x00E7)$([char]0x00E3)o baixados tamb$([char]0x00E9)m ser$([char]0x00E3)o apagados.`n`nTem certeza?"
+        if ((Show-WSMessage -Message $msg -Title "Desativar o Windows Update" -Buttons YesNo -Icon Warning) -eq 'Yes') {
+            Start-WSJob -Name "Desativando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Disable } | Out-Null
+        }
+    }
+    [void]$grid.Children.Add((New-WSChoiceCard -Title "Padr$([char]0x00E3)o" -Icon 0xE895 -Button $b1 -Text "Restaura todas as configura$([char]0x00E7)$([char]0x00F5)es originais do Windows Update: atualiza$([char]0x00E7)$([char]0x00F5)es, drivers e recursos chegam assim que a Microsoft libera."))
+    [void]$grid.Children.Add((New-WSChoiceCard -Title "Recomendado" -Badge "Melhor escolha" -BadgeBrush SuccessBrush -Icon 0xE72E -IconBrush SuccessBrush -Button $b2 -Text "Corre$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a continuam chegando (com 4 dias de espera). Atualiza$([char]0x00E7)$([char]0x00F5)es grandes de recursos ficam adiadas por 1 ano e o Windows Update deixa de trocar seus drivers."))
+    [void]$grid.Children.Add((New-WSChoiceCard -Title "Desativado" -Badge "N$([char]0x00E3)o recomendado" -BadgeBrush DangerBrush -Icon 0xE7BA -IconBrush DangerBrush -Button $b3 -Text "Desliga completamente o Windows Update. Use apenas em situa$([char]0x00E7)$([char]0x00F5)es espec$([char]0x00ED)ficas, como m$([char]0x00E1)quinas offline. Seu PC deixa de receber corre$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a."))
+    [void]$body.Children.Add($grid)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas" -Icon 0xE90F))
+    $wrap = New-WSWrap
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Abrir o Windows Update" -Description "Verificar atualiza$([char]0x00E7)$([char]0x00F5)es agora" -Icon 0xE895 -Width 300 -OnClick { Start-Process 'ms-settings:windowsupdate' }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Hist$([char]0x00F3)rico de atualiza$([char]0x00E7)$([char]0x00F5)es" -Description "Ver e desinstalar atualiza$([char]0x00E7)$([char]0x00F5)es" -Icon 0xE81C -Width 300 -OnClick { Start-Process 'ms-settings:windowsupdate-history' }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Reparar o Windows Update" -Description "Quando as atualiza$([char]0x00E7)$([char]0x00F5)es falham ou travam" -Icon 0xE90F -Width 300 -OnClick { Invoke-WSRepairAction -Action WUReset }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Atualizar todos os apps" -Description "Atualiza programas com o WinGet" -Icon 0xE896 -Width 300 -OnClick {
+                Start-WSJob -Name "Atualizando todos os aplicativos" -Arguments @{ Manager = $sync.PackageManager } -ScriptBlock { param($Manager) Update-WSAllApps -Manager $Manager } | Out-Null
+            }))
+    [void]$body.Children.Add($wrap)
+}
+
+# --------------------------------------------------------- Rede e energia ----
+function Build-WSNetworkPage {
+    param($Page)
+    $body = $Page.Body
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Servidor DNS" -Subtitle "Um DNS mais r$([char]0x00E1)pido acelera a abertura de sites. Alguns tamb$([char]0x00E9)m bloqueiam an$([char]0x00FA)ncios e sites maliciosos. Quando o Windows permite, o DNS criptografado (DoH) $([char]0x00E9) ativado." -Icon 0xE774))
+    $card = New-WSCard
+    $s = New-WSStack
+    $row = New-WSWrap
+    $combo = New-Object System.Windows.Controls.ComboBox
+    $combo.Width = 320
+    $combo.Margin = '0,0,10,8'
+    $sync.DnsKeys = New-Object System.Collections.ArrayList
+    [void]$combo.Items.Add("Autom$([char]0x00E1)tico (do provedor de internet)")
+    [void]$sync.DnsKeys.Add('DHCP')
+    foreach ($item in Get-WSItems $sync.configs.dns) {
+        [void]$combo.Items.Add("$($item.Value.name) - $($item.Value.Primary)")
+        [void]$sync.DnsKeys.Add($item.Key)
+    }
+    $combo.SelectedIndex = 0
+    $sync.UI.DnsCombo = $combo
+    [void]$row.Children.Add($combo)
+    [void]$row.Children.Add((New-WSButton -Text "Aplicar DNS" -Icon 0xE73E -Kind Primary -OnClick {
+                $key = $sync.DnsKeys[$sync.UI.DnsCombo.SelectedIndex]
+                Start-WSJob -Name "Alterando o DNS" -Arguments @{ Provider = $key } -ScriptBlock { param($Provider) Set-WSDNS -Provider $Provider } | Out-Null
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Testar velocidade dos DNS" -Icon 0xEC4A -OnClick {
+                $sync.DnsResults.Children.Clear()
+                [void]$sync.DnsResults.Children.Add((New-WSText -Text "Testando..." -Brush SubTextBrush))
+                Start-WSJob -Name "Testando servidores DNS" -ScriptBlock { Test-WSDNSLatency } -OnComplete {
+                    $res = @($args[0])
+                    $sync.DnsResults.Children.Clear()
+                    $first = $true
+                    foreach ($r in $res) {
+                        $line = New-WSStack -Orientation Horizontal -Margin '0,2'
+                        $ms = if ($r.Ms -ge 9999) { "sem resposta" } else { "$($r.Ms) ms" }
+                        $t = New-WSText -Text $r.Name -Weight $(if ($first) { 'SemiBold' } else { 'Normal' })
+                        $t.Width = 280
+                        [void]$line.Children.Add($t)
+                        [void]$line.Children.Add((New-WSText -Text $ms -Brush $(if ($first) { 'SuccessBrush' } else { 'SubTextBrush' }) -Weight SemiBold))
+                        if ($first -and $r.Ms -lt 9999) {
+                            [void]$line.Children.Add((New-WSBadge -Text "Mais r$([char]0x00E1)pido" -Brush SuccessBrush))
+                            $idx = $sync.DnsKeys.IndexOf($r.Key)
+                            if ($idx -ge 0) { $sync.UI.DnsCombo.SelectedIndex = $idx }
+                        }
+                        [void]$sync.DnsResults.Children.Add($line)
+                        $first = $false
+                    }
+                } | Out-Null
+            }))
+    [void]$s.Children.Add($row)
+    $sync.DnsResults = New-WSStack -Margin '0,6,0,0'
+    [void]$s.Children.Add($sync.DnsResults)
+    $card.Child = $s
+    [void]$body.Children.Add($card)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas de rede" -Icon 0xE968))
+    $wrap = New-WSWrap
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Limpar cache DNS" -Description "Resolve sites que n$([char]0x00E3)o abrem ap$([char]0x00F3)s mudan$([char]0x00E7)as" -Icon 0xE72C -Width 300 -OnClick {
+                Clear-DnsClientCache -ErrorAction SilentlyContinue; ipconfig /flushdns | Out-Null
+                Write-WSLog "Cache DNS limpo." -Level OK
+                Set-WSStatus -Text "Cache DNS limpo." -Percent -2
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Redefinir a rede" -Description "Winsock, TCP/IP e DNS" -Icon 0xE968 -Width 300 -OnClick { Invoke-WSRepairAction -Action NetReset }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Ver configura$([char]0x00E7)$([char]0x00E3)o de IP" -Description "Mostra o resultado no registro" -Icon 0xE9D9 -Width 300 -OnClick {
+                $out = ipconfig /all
+                foreach ($l in $out) { if ($l.Trim()) { Write-WSLog $l } }
+                if ($sync.UI.LogPanel.Visibility -ne 'Visible') { Switch-WSLogPanel }
+            }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Teste de velocidade" -Description "Abre o Speedtest no navegador" -Icon 0xEC4A -Width 300 -OnClick { Start-Process 'https://www.speedtest.net/pt' }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Conex$([char]0x00F5)es de rede" -Description "Painel de adaptadores de rede" -Icon 0xE839 -Width 300 -OnClick { Start-Process ncpa.cpl }))
+    [void]$wrap.Children.Add((New-WSActionTile -Title "Sincronizar o rel$([char]0x00F3)gio" -Description "Servidores NTP.br" -Icon 0xE823 -Width 300 -OnClick { Invoke-WSRepairAction -Action Ntp }))
+    [void]$body.Children.Add($wrap)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Plano de energia" -Subtitle "Planos de alto desempenho aumentam o consumo. Em notebooks na bateria, prefira o Equilibrado." -Icon 0xE83F))
+    $sync.UI.PowerPlanText = New-WSText -Text "" -Brush AccentBrush -Weight SemiBold -Margin '0,0,0,10'
+    [void]$body.Children.Add($sync.UI.PowerPlanText)
+    $pw = New-WSWrap
+    foreach ($p in @(
+            @{ T = "Desempenho M$([char]0x00E1)ximo"; D = "Plano Ultimate Performance: zero economia de energia"; P = 'Ultimate'; I = 0xE945 },
+            @{ T = "Alto desempenho"; D = "Prioriza velocidade"; P = 'High'; I = 0xEC4A },
+            @{ T = "Equilibrado"; D = "Padr$([char]0x00E3)o do Windows, ideal para notebooks"; P = 'Balanced'; I = 0xE83F },
+            @{ T = "Restaurar planos padr$([char]0x00E3)o"; D = "Remove planos personalizados"; P = 'Restore'; I = 0xE777 })) {
+        [void]$pw.Children.Add((New-WSActionTile -Title $p.T -Description $p.D -Icon $p.I -Tag $p.P -Width 300 -OnClick {
+                    $plan = [string]$this.Tag
+                    if ($plan -eq 'Ultimate' -and (Test-WSLaptop)) {
+                        if (-not (Confirm-WSAction -Message "Este computador parece ser um notebook. O plano Desempenho M$([char]0x00E1)ximo reduz bastante a dura$([char]0x00E7)$([char]0x00E3)o da bateria. Continuar?" -Title "Plano de energia")) { return }
+                    }
+                    Start-WSJob -Name "Alterando plano de energia" -Arguments @{ Plan = $plan } -ScriptBlock { param($Plan) Set-WSPowerPlan -Plan $Plan; Get-WSActivePowerPlan } -OnComplete {
+                        $sync.UI.PowerPlanText.Text = "Plano atual: " + (@($args[0])[-1])
+                    } | Out-Null
+                }))
+    }
+    [void]$body.Children.Add($pw)
+    $sync.UI.PowerPlanText.Text = "Plano atual: " + (Get-WSActivePowerPlan)
+}
+
+# --------------------------------------------------------- Configuracoes ----
+function Initialize-WSAllPages {
+    foreach ($name in 'Apps', 'Tweaks', 'Customize', 'Bloat', 'Repair') { Initialize-WSPage -Name $name }
+}
+
+function Export-WSSelectionDialog {
+    Initialize-WSAllPages
+    $dialog = New-Object Microsoft.Win32.SaveFileDialog
+    $dialog.Filter = "Configura$([char]0x00E7)$([char]0x00E3)o do WINSPEED (*.json)|*.json"
+    $dialog.FileName = "winspeed-$env:COMPUTERNAME.json"
+    if (-not $dialog.ShowDialog($sync.Form)) { return }
+    $sel = Get-WSSelection
+    if (-not $sync.TogglesLoaded) { $sel.Remove('toggles') }
+    $sel.packageManager = $sync.PackageManager
+    $sel.winspeed = $sync.version
+    $sel | ConvertTo-Json -Depth 5 | Set-Content -Path $dialog.FileName -Encoding UTF8
+    Write-WSLog "Sele$([char]0x00E7)$([char]0x00E3)o exportada para $($dialog.FileName)" -Level OK
+    Show-WSMessage -Message "Sele$([char]0x00E7)$([char]0x00E3)o salva em:`n$($dialog.FileName)`n`nUse 'Importar' em outro computador para repetir as mesmas escolhas." -Title "Exportar" | Out-Null
+}
+
+function Import-WSSelection {
+    param([string]$Path)
+    Initialize-WSAllPages
+    $cfg = Read-WSConfigFile -Path $Path
+    $count = 0
+    foreach ($group in 'apps', 'tweaks', 'features', 'appx') {
+        $boxes = $sync.Controls[$group]
+        if (-not $boxes) { continue }
+        $wanted = @($cfg.$group)
+        foreach ($k in $boxes.Keys) {
+            $boxes[$k].IsChecked = ($wanted -contains $k)
+            if ($wanted -contains $k) { $count++ }
+        }
+    }
+    if ($cfg.packageManager) { $sync.PackageManager = $cfg.packageManager }
+    Update-WSAppCount
+    Update-WSTweakCount
+    Write-WSLog "Sele$([char]0x00E7)$([char]0x00E3)o importada de $Path ($count itens marcados)." -Level OK
+    if ($cfg.toggles -and @($cfg.toggles.PSObject.Properties).Count -gt 0) {
+        if (Confirm-WSAction -Message "O arquivo tamb$([char]0x00E9)m tem prefer$([char]0x00EA)ncias de personaliza$([char]0x00E7)$([char]0x00E3)o. Aplic$([char]0x00E1)-las agora?" -Title "Importar") {
+            Start-WSJob -Name "Aplicando prefer$([char]0x00EA)ncias importadas" -Arguments @{ Toggles = $cfg.toggles } -ScriptBlock {
+                param($Toggles)
+                foreach ($p in $Toggles.PSObject.Properties) {
+                    $t = $sync.configs.toggles.($p.Name)
+                    if (-not $t) { continue }
+                    if ($t.type -eq 'combo') { Set-WSCombo -Key $p.Name -Option $p.Value } else { Invoke-WSTweak -Key $p.Name -Source toggles -Undo:(-not [bool]$p.Value) }
+                }
+            } | Out-Null
+        }
+    }
+    Show-WSMessage -Message "Sele$([char]0x00E7)$([char]0x00E3)o importada: $count itens marcados nas abas Apps, Ajustes, Bloatware e Recursos. Revise e clique em aplicar/instalar em cada aba." -Title "Importar" | Out-Null
+}
+
+function Build-WSSettingsPage {
+    param($Page)
+    $body = $Page.Body
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Apar$([char]0x00EA)ncia" -Icon 0xE790))
+    $card = New-WSCard
+    $row = New-WSWrap
+    foreach ($t in @(@{ N = "Escuro"; V = 'Dark' }, @{ N = "Claro"; V = 'Light' })) {
+        [void]$row.Children.Add((New-WSButton -Text $t.N -Tag $t.V -Icon $(if ($t.V -eq 'Dark') { 0xE708 } else { 0xE706 }) -OnClick { Set-WSTheme -Theme ([string]$this.Tag); Save-WSSettings }))
+    }
+    $card.Child = $row
+    [void]$body.Children.Add($card)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Gerenciador de pacotes" -Subtitle "O WinGet j$([char]0x00E1) vem no Windows 10 e 11 e $([char]0x00E9) o recomendado. O Chocolatey $([char]0x00E9) instalado automaticamente se voc$([char]0x00EA) escolh$([char]0x00EA)-lo; apps sem pacote no Chocolatey usam o WinGet." -Icon 0xE7B8))
+    $card2 = New-WSCard
+    $pm = New-WSWrap
+    $sync.PmChips = New-Object System.Collections.ArrayList
+    foreach ($m in @(@{ N = "WinGet (recomendado)"; V = 'winget' }, @{ N = "Chocolatey"; V = 'choco' })) {
+        $chip = New-Object System.Windows.Controls.Primitives.ToggleButton
+        $chip.Style = $sync.Form.FindResource('Chip')
+        $chip.Content = $m.N
+        $chip.Tag = $m.V
+        $chip.Padding = '16,8'
+        $chip.IsChecked = ($sync.PackageManager -eq $m.V)
+        $chip.Add_Click({
+                foreach ($c in $sync.PmChips) { $c.IsChecked = $false }
+                $this.IsChecked = $true
+                $sync.PackageManager = [string]$this.Tag
+                Save-WSSettings
+                Write-WSLog "Gerenciador de pacotes: $($sync.PackageManager)"
+            })
+        [void]$sync.PmChips.Add($chip)
+        [void]$pm.Children.Add($chip)
+    }
+    $card2.Child = $pm
+    [void]$body.Children.Add($card2)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Backup das sele$([char]0x00E7)$([char]0x00F5)es" -Subtitle "Salve os apps, ajustes e prefer$([char]0x00EA)ncias escolhidos em um arquivo e repita tudo em outro computador (ou ap$([char]0x00F3)s formatar)." -Icon 0xE8C8))
+    $card3 = New-WSCard
+    $s3 = New-WSStack
+    $r3 = New-WSWrap
+    [void]$r3.Children.Add((New-WSButton -Text "Exportar sele$([char]0x00E7)$([char]0x00E3)o" -Icon 0xE74E -Kind Primary -OnClick { Export-WSSelectionDialog }))
+    [void]$r3.Children.Add((New-WSButton -Text "Importar sele$([char]0x00E7)$([char]0x00E3)o" -Icon 0xE8E5 -OnClick {
+                $dialog = New-Object Microsoft.Win32.OpenFileDialog
+                $dialog.Filter = "Configura$([char]0x00E7)$([char]0x00E3)o do WINSPEED (*.json)|*.json"
+                if ($dialog.ShowDialog($sync.Form)) { Import-WSSelection -Path $dialog.FileName }
+            }))
+    [void]$s3.Children.Add($r3)
+    [void]$s3.Children.Add((New-WSText -Text "Automa$([char]0x00E7)$([char]0x00E3)o: para aplicar um arquivo sem abrir a interface, execute no PowerShell como administrador:" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,6,0,6'))
+    $cmd = New-Object System.Windows.Controls.TextBox
+    $cmd.IsReadOnly = $true
+    $cmd.FontFamily = 'Cascadia Mono, Consolas'
+    $cmd.FontSize = 12
+    $cmd.Text = "& ([ScriptBlock]::Create((irm $WSUrl))) -Config C:\caminho\winspeed.json -Run"
+    [void]$s3.Children.Add($cmd)
+    $card3.Child = $s3
+    [void]$body.Children.Add($card3)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Registros" -Icon 0xE9D9))
+    $card4 = New-WSCard
+    $r4 = New-WSWrap
+    [void]$r4.Children.Add((New-WSButton -Text "Abrir pasta de logs" -Icon 0xE838 -OnClick { Start-Process explorer.exe -ArgumentList $sync.logDir }))
+    [void]$r4.Children.Add((New-WSButton -Text "Abrir pasta do WINSPEED" -Icon 0xE838 -OnClick { Start-Process explorer.exe -ArgumentList $sync.dir }))
+    [void]$r4.Children.Add((New-WSButton -Text "Mostrar/ocultar registro" -Icon 0xE9D9 -OnClick { Switch-WSLogPanel }))
+    $card4.Child = $r4
+    [void]$body.Children.Add($card4)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Sobre" -Icon 0xE946))
+    $card5 = New-WSCard
+    $s5 = New-WSStack
+    [void]$s5.Children.Add((New-WSText -Text "WINSPEED $($sync.version)" -Size 16 -Weight SemiBold))
+    [void]$s5.Children.Add((New-WSText -Text "Otimizador do Windows 10 e 11 em portugu$([char]0x00EA)s do Brasil: instala apps em lote, aplica ajustes de desempenho e privacidade, remove bloatware, limpa o disco, controla a inicializa$([char]0x00E7)$([char]0x00E3)o, o Windows Update, o DNS e muito mais." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,4,0,8'))
+    [void]$s5.Children.Add((New-WSText -Text "Inspirado no WinUtil, de Chris Titus Tech (licen$([char]0x00E7)a MIT), de onde v$([char]0x00EA)m parte do cat$([char]0x00E1)logo de aplicativos e dos ajustes." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,0,0,10'))
+    $r5 = New-WSWrap
+    [void]$r5.Children.Add((New-WSButton -Text "P$([char]0x00E1)gina no GitHub" -Icon 0xE8A7 -OnClick { Start-Process 'https://github.com/lucilowanderley/WINSPEED' }))
+    [void]$r5.Children.Add((New-WSButton -Text "Projeto WinUtil" -Icon 0xE8A7 -OnClick { Start-Process 'https://github.com/ChrisTitusTech/winutil' }))
+    [void]$s5.Children.Add($r5)
+    $card5.Child = $s5
+    [void]$body.Children.Add($card5)
+}
+
+#endregion
+
+#region Window.ps1
+# ============================================================================
+#  Janela principal: navegacao, pesquisa, registro e temporizador
+# ============================================================================
+
+$WSPages = [ordered]@{
+    Home      = @{ Nav = 'NavHome'; Title = "In$([char]0x00ED)cio"; Subtitle = "Vis$([char]0x00E3)o geral do seu PC e otimiza$([char]0x00E7)$([char]0x00F5)es com um clique"; Build = 'Build-WSHomePage'; Search = $false }
+    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote, sem precisar abrir sites"; Build = 'Build-WSAppsPage'; Search = $true }
+    Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos. Tudo pode ser desfeito"; Build = 'Build-WSTweaksPage'; Search = $true }
+    Customize = @{ Nav = 'NavCustomize'; Title = "Personalizar"; Subtitle = "Prefer$([char]0x00EA)ncias do Windows aplicadas na hora"; Build = 'Build-WSCustomizePage'; Search = $true }
+    Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que v$([char]0x00EA)m com o Windows e que voc$([char]0x00EA) pode dispensar"; Build = 'Build-WSBloatPage'; Search = $true }
+    Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espa$([char]0x00E7)o apagando arquivos desnecess$([char]0x00E1)rios"; Build = 'Build-WSCleanupPage'; Search = $false }
+    Startup   = @{ Nav = 'NavStartup'; Title = "Inicializa$([char]0x00E7)$([char]0x00E3)o"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
+    Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e pain$([char]0x00E9)is cl$([char]0x00E1)ssicos"; Build = 'Build-WSRepairPage'; Search = $false }
+    Updates   = @{ Nav = 'NavUpdates'; Title = "Atualiza$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
+    Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
+    Settings  = @{ Nav = 'NavSettings'; Title = "Configura$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Prefer$([char]0x00EA)ncias do WINSPEED, backup das sele$([char]0x00E7)$([char]0x00F5)es e informa$([char]0x00E7)$([char]0x00F5)es"; Build = 'Build-WSSettingsPage'; Search = $false }
+}
+
+function Initialize-WSPage {
+    <#
+    .SYNOPSIS
+        Cria a pagina na primeira vez em que ela e necessaria.
+    #>
+    param([string]$Name)
+    if ($sync.Pages[$Name]) { return $sync.Pages[$Name] }
+    $root = New-Object System.Windows.Controls.Grid
+    $r0 = New-Object System.Windows.Controls.RowDefinition; $r0.Height = [System.Windows.GridLength]::Auto
+    $r1 = New-Object System.Windows.Controls.RowDefinition; $r1.Height = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$root.RowDefinitions.Add($r0); [void]$root.RowDefinitions.Add($r1)
+    $toolbar = New-WSStack -Margin '0,0,12,6'
+    [void]$root.Children.Add($toolbar)
+    $scroll = New-Object System.Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $scroll.HorizontalScrollBarVisibility = 'Disabled'
+    $scroll.Padding = '0,0,12,16'
+    $body = New-WSStack
+    $scroll.Content = $body
+    [System.Windows.Controls.Grid]::SetRow($scroll, 1)
+    [void]$root.Children.Add($scroll)
+    $root.Visibility = 'Collapsed'
+    [void]$sync.UI.PageHost.Children.Add($root)
+    $page = @{ Root = $root; Toolbar = $toolbar; Body = $body; Scroll = $scroll }
+    $sync.Pages[$Name] = $page
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        & $WSPages[$Name].Build $page
+    } catch {
+        Write-WSLog "Erro ao montar a p$([char]0x00E1)gina ${Name}: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" -Level ERROR
+    }
+    Write-WSLog ("P$([char]0x00E1)gina {0} carregada em {1} ms" -f $Name, $sw.ElapsedMilliseconds)
+    return $page
+}
+
+function Show-WSPage {
+    param([string]$Name)
+    $info = $WSPages[$Name]
+    $sync.UI.Form.Cursor = [System.Windows.Input.Cursors]::Wait
+    $page = Initialize-WSPage -Name $Name
+    $sync.UI.Form.Cursor = $null
+    foreach ($p in $sync.Pages.Values) { $p.Root.Visibility = 'Collapsed' }
+    $page.Root.Visibility = 'Visible'
+    $sync.CurrentPage = $Name
+    $sync.UI.PageTitle.Text = $info.Title
+    $sync.UI.PageSubtitle.Text = $info.Subtitle
+    $sync.UI.SearchHost.Visibility = if ($info.Search) { 'Visible' } else { 'Collapsed' }
+    if ($sync.UI.SearchBox.Text) { $sync.UI.SearchBox.Text = '' } else { Update-WSFilter }
+    $page.Scroll.ScrollToTop()
+}
+
+function Update-WSFilter {
+    $page = $sync.CurrentPage
+    $query = Remove-WSDiacritics $sync.UI.SearchBox.Text
+    $sync.UI.SearchPlaceholder.Visibility = if ($sync.UI.SearchBox.Text) { 'Collapsed' } else { 'Visible' }
+    if (-not $sync.Filter -or -not $sync.Filter[$page]) { return }
+    $visibleByCategory = @{}
+    foreach ($e in $sync.Filter[$page]) {
+        $show = (-not $query) -or $e.Text.Contains($query)
+        if ($page -eq 'Apps') {
+            if ($sync.AppCategory -and $e.Category -ne $sync.AppCategory) { $show = $false }
+            if ($sync.OnlySelected -and -not $e.CheckBox.IsChecked) { $show = $false }
+            if ($show) { $visibleByCategory[$e.Category] = $true }
+        }
+        $e.Container.Visibility = if ($show) { 'Visible' } else { 'Collapsed' }
+    }
+    if ($page -eq 'Apps' -and $sync.AppGroups) {
+        foreach ($cat in $sync.AppGroups.Keys) {
+            $sync.AppGroups[$cat].Visibility = if ($visibleByCategory[$cat]) { 'Visible' } else { 'Collapsed' }
+        }
+    }
+}
+
+function Switch-WSLogPanel {
+    if ($sync.UI.LogPanel.Visibility -eq 'Visible') {
+        $sync.UI.LogPanel.Visibility = 'Collapsed'
+        $sync.UI.LogButtonText.Text = "Mostrar registro"
+    } else {
+        $sync.UI.LogPanel.Visibility = 'Visible'
+        $sync.UI.LogButtonText.Text = "Ocultar registro"
+        $sync.UI.LogBox.ScrollToEnd()
+    }
+}
+
+function Update-WSUi {
+    # Registro de atividades
+    $line = $null
+    $sb = New-Object System.Text.StringBuilder
+    $n = 0
+    while ($n -lt 300 -and $sync.LogQueue.TryDequeue([ref]$line)) { [void]$sb.AppendLine($line); $n++ }
+    if ($n -gt 0) {
+        $box = $sync.UI.LogBox
+        $box.AppendText($sb.ToString())
+        if ($box.Text.Length -gt 150000) { $box.Text = $box.Text.Substring($box.Text.Length - 100000) }
+        $box.ScrollToEnd()
+    }
+    # Barra de status
+    $st = $sync.Status
+    if ($sync.UI.StatusText.Text -ne $st.Text) { $sync.UI.StatusText.Text = $st.Text }
+    $bar = $sync.UI.StatusProgress
+    if ($st.Percent -eq -2 -or ($st.State -ne 'busy' -and -not $sync.Busy)) {
+        $bar.Visibility = 'Collapsed'
+    } else {
+        $bar.Visibility = 'Visible'
+        if ($st.Percent -lt 0) { $bar.IsIndeterminate = $true } else { $bar.IsIndeterminate = $false; $bar.Value = $st.Percent }
+    }
+    $dot = switch ($st.State) { 'busy' { 'WarningBrush' } 'error' { 'DangerBrush' } default { 'SuccessBrush' } }
+    if ($sync.LastDot -ne $dot) {
+        $sync.UI.StatusDot.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, $dot)
+        $sync.LastDot = $dot
+    }
+    Update-WSJobs
+}
+
+function Initialize-WSWindow {
+    [xml]$xml = $inputXML
+    $reader = New-Object System.Xml.XmlNodeReader $xml
+    $window = [Windows.Markup.XamlReader]::Load($reader)
+    $sync.Form = $window
+    $sync.UI.Form = $window
+    $sync.Pages = @{}
+    foreach ($node in $xml.SelectNodes('//*')) {
+        $name = $node.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')
+        if ($name) { $sync.UI[$name] = $window.FindName($name) }
+    }
+
+    $settings = Get-WSSettings
+    $sync.PackageManager = $settings.packageManager
+    Set-WSTheme -Theme $settings.theme
+    $sync.UI.VersionLabel.Text = "Vers$([char]0x00E3)o $($sync.version)"
+    $window.Title = "WINSPEED $($sync.version)"
+
+    # Botoes da janela
+    $sync.UI.BtnMinimize.Add_Click({ $sync.Form.WindowState = 'Minimized' })
+    $sync.UI.BtnMaximize.Add_Click({
+            $sync.Form.WindowState = if ($sync.Form.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }
+        })
+    $sync.UI.BtnClose.Add_Click({ $sync.Form.Close() })
+    $window.Add_StateChanged({
+            if ($sync.Form.WindowState -eq 'Maximized') {
+                $sync.UI.RootBorder.Margin = '7'
+                $sync.UI.MaximizeIcon.Text = [string][char]0xE923
+            } else {
+                $sync.UI.RootBorder.Margin = '0'
+                $sync.UI.MaximizeIcon.Text = [string][char]0xE922
+            }
+        })
+    $window.Add_Closing({
+            if ($sync.Busy) {
+                $answer = Show-WSMessage -Message "Uma tarefa ainda est$([char]0x00E1) em andamento. Fechar agora pode deix$([char]0x00E1)-la incompleta. Fechar mesmo assim?" -Title "Fechar o WINSPEED" -Buttons YesNo -Icon Warning
+                if ($answer -ne 'Yes') { $_.Cancel = $true }
+            }
+        })
+
+    # Tema
+    $sync.UI.ThemeSwitch.Add_Click({
+            $theme = if ($sync.UI.ThemeSwitch.IsChecked) { 'Dark' } else { 'Light' }
+            Set-WSTheme -Theme $theme
+            Save-WSSettings
+        })
+
+    # Navegacao
+    foreach ($name in $WSPages.Keys) {
+        $nav = $sync.UI[$WSPages[$name].Nav]
+        $nav.Add_Checked({
+                foreach ($k in $WSPages.Keys) {
+                    if ($WSPages[$k].Nav -eq $this.Name) { Show-WSPage -Name $k; break }
+                }
+            })
+    }
+
+    # Pesquisa
+    $sync.UI.SearchBox.Add_TextChanged({ Update-WSFilter })
+
+    # Registro
+    $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
+
+    # Temporizador da interface
+    $sync.Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $sync.Timer.Add_Tick({
+            try { Update-WSUi } catch { Write-Host "Erro no temporizador: $($_.Exception.Message)" -ForegroundColor Red }
+        })
+
+    # Atalhos de teclado: Ctrl+F pesquisa, F5 recarrega informacoes
+    $window.Add_KeyDown({
+            if ($_.Key -eq 'F' -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
+                if ($sync.UI.SearchHost.Visibility -eq 'Visible') { [void]$sync.UI.SearchBox.Focus() }
+            }
+        })
+
+    return $window
+}
+
+#endregion
+
+$sync.configs.apps = @'
+{
+  "dotnet10": {
+    "name": ".NET Desktop Runtime 10",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 10 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.10",
+    "choco": "dotnet-10.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/10.0",
+    "foss": true
+  },
+  "dotnet6": {
+    "name": ".NET Desktop Runtime 6",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 6 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.6",
+    "choco": "dotnet-6.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/6.0",
+    "foss": true
+  },
+  "dotnet8": {
+    "name": ".NET Desktop Runtime 8",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 8 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.8",
+    "choco": "dotnet-8.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/8.0",
+    "foss": true
+  },
+  "dotnet9": {
+    "name": ".NET Desktop Runtime 9",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 9 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.9",
+    "choco": "dotnet-9.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/9.0",
+    "foss": true
+  },
+  "1password": {
+    "name": "1Password",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de senhas seguro.",
+    "winget": "AgileBits.1Password",
+    "choco": "1password",
+    "link": "https://1password.com/",
+    "foss": false
+  },
+  "7zip": {
+    "name": "7-Zip",
+    "category": "Utilit\u00e1rios",
+    "description": "Compactador de arquivos gratuito e de c\u00f3digo aberto (7z, zip, rar).",
+    "winget": "7zip.7zip",
+    "choco": "7zip",
+    "link": "https://www.7-zip.org/",
+    "foss": true
+  },
+  "abdownloadmanager": {
+    "name": "AB Download Manager",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de downloads de c\u00f3digo aberto com acelera\u00e7\u00e3o e agendamento.",
+    "winget": "amir1376.ABDownloadManager",
+    "choco": "ab-download-manager",
+    "link": "https://abdownloadmanager.com/",
+    "foss": true
+  },
+  "adobe": {
+    "name": "Adobe Acrobat Reader",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Leitor de PDF gratuito da Adobe.",
+    "winget": "Adobe.Acrobat.Reader.64-bit",
+    "choco": "adobereader",
+    "link": "https://www.adobe.com/acrobat/pdf-reader.html",
+    "foss": false
+  },
+  "adobecc": {
+    "name": "Adobe Creative Cloud",
+    "category": "Multim\u00eddia",
+    "description": "Instalador dos apps da Adobe (Photoshop, Premiere etc.).",
+    "winget": "Adobe.CreativeCloud",
+    "choco": "adobe-creative-cloud",
+    "link": "https://www.adobe.com/br/creativecloud.html",
+    "foss": false
+  },
+  "advancedip": {
+    "name": "Advanced IP Scanner",
+    "category": "Ferramentas Pro",
+    "description": "Escaneia a rede local e lista os dispositivos conectados.",
+    "winget": "Famatech.AdvancedIPScanner",
+    "choco": "advanced-ip-scanner",
+    "link": "https://www.advanced-ip-scanner.com/",
+    "foss": false
+  },
+  "aimp": {
+    "name": "AIMP (Music Player)",
+    "category": "Multim\u00eddia",
+    "description": "Player de m\u00fasicas leve e completo.",
+    "winget": "AIMP.AIMP",
+    "choco": "aimp",
+    "link": "https://www.aimp.ru/",
+    "foss": false
+  },
+  "java21": {
+    "name": "Amazon Corretto 21 (LTS)",
+    "category": "Desenvolvimento",
+    "description": "Java 21 LTS (OpenJDK Amazon Corretto).",
+    "winget": "Amazon.Corretto.21.JDK",
+    "choco": "corretto21jdk",
+    "link": "https://aws.amazon.com/corretto",
+    "foss": true
+  },
+  "java25": {
+    "name": "Amazon Corretto 25 (LTS)",
+    "category": "Desenvolvimento",
+    "description": "Java 25 LTS (OpenJDK Amazon Corretto).",
+    "winget": "Amazon.Corretto.25.JDK",
+    "choco": "corretto25jdk",
+    "link": "https://aws.amazon.com/corretto",
+    "foss": true
+  },
+  "java8": {
+    "name": "Amazon Corretto 8 (LTS)",
+    "category": "Desenvolvimento",
+    "description": "Java 8 (OpenJDK Amazon Corretto).",
+    "winget": "Amazon.Corretto.8.JDK",
+    "choco": "corretto8jdk",
+    "link": "https://aws.amazon.com/corretto",
+    "foss": true
+  },
+  "angryipscanner": {
+    "name": "Angry IP Scanner",
+    "category": "Ferramentas Pro",
+    "description": "Escaneador de IPs e portas r\u00e1pido e de c\u00f3digo aberto.",
+    "winget": "angryziber.AngryIPScanner",
+    "choco": "angryip",
+    "link": "https://angryip.org/",
+    "foss": true
+  },
+  "anydesk": {
+    "name": "AnyDesk",
+    "category": "Utilit\u00e1rios",
+    "description": "Acesso remoto r\u00e1pido a outros computadores.",
+    "winget": "AnyDesk.AnyDesk",
+    "choco": "anydesk",
+    "link": "https://anydesk.com/",
+    "foss": false
+  },
+  "arc": {
+    "name": "Arc",
+    "category": "Navegadores",
+    "description": "Navegador moderno com organiza\u00e7\u00e3o por espa\u00e7os.",
+    "winget": "TheBrowserCompany.Arc",
+    "choco": "na",
+    "link": "https://arc.net/",
+    "foss": false
+  },
+  "audacity": {
+    "name": "Audacity",
+    "category": "Multim\u00eddia",
+    "description": "Editor e gravador de \u00e1udio gratuito.",
+    "winget": "Audacity.Audacity",
+    "choco": "audacity",
+    "link": "https://www.audacityteam.org/",
+    "foss": true
+  },
+  "autohotkey": {
+    "name": "AutoHotkey",
+    "category": "Utilit\u00e1rios",
+    "description": "Linguagem de automa\u00e7\u00e3o para atalhos e macros.",
+    "winget": "AutoHotkey.AutoHotkey",
+    "choco": "autohotkey",
+    "link": "https://www.autohotkey.com/",
+    "foss": true
+  },
+  "autoruns": {
+    "name": "Autoruns",
+    "category": "Ferramentas Microsoft",
+    "description": "Mostra tudo que inicia com o Windows (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.Autoruns",
+    "choco": "autoruns",
+    "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns",
+    "foss": false
+  },
+  "battlenet": {
+    "name": "Battle.net",
+    "category": "Jogos",
+    "description": "Launcher dos jogos da Blizzard.",
+    "winget": "Blizzard.BattleNet",
+    "choco": "na",
+    "link": "https://battle.net",
+    "foss": false
+  },
+  "betterbird": {
+    "name": "Betterbird",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Vers\u00e3o melhorada do Thunderbird.",
+    "winget": "Betterbird.Betterbird",
+    "choco": "betterbird",
+    "link": "https://www.betterbird.eu/",
+    "foss": true
+  },
+  "bitwarden": {
+    "name": "Bitwarden",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de senhas de c\u00f3digo aberto.",
+    "winget": "Bitwarden.Bitwarden",
+    "choco": "bitwarden",
+    "link": "https://bitwarden.com/",
+    "foss": true
+  },
+  "blender": {
+    "name": "Blender (3D Graphics)",
+    "category": "Multim\u00eddia",
+    "description": "Modelagem, anima\u00e7\u00e3o e renderiza\u00e7\u00e3o 3D.",
+    "winget": "BlenderFoundation.Blender",
+    "choco": "blender",
+    "link": "https://www.blender.org/",
+    "foss": true
+  },
+  "blurautoclicker": {
+    "name": "BlurAutoClicker",
+    "category": "Utilit\u00e1rios",
+    "description": "Auto clicker simples e preciso.",
+    "winget": "Blur009.BlurAutoClicker",
+    "choco": "na",
+    "link": "https://autoclicker.blur009.com/",
+    "foss": true
+  },
+  "brave": {
+    "name": "Brave",
+    "category": "Navegadores",
+    "description": "Navegador focado em privacidade com bloqueio de an\u00fancios.",
+    "winget": "Brave.Brave",
+    "choco": "brave",
+    "link": "https://www.brave.com",
+    "foss": true
+  },
+  "bruno": {
+    "name": "Bruno",
+    "category": "Desenvolvimento",
+    "description": "Cliente de APIs de c\u00f3digo aberto, alternativa ao Postman.",
+    "winget": "Bruno.Bruno",
+    "choco": "bruno",
+    "link": "https://www.usebruno.com/",
+    "foss": true
+  },
+  "bulkcrapuninstaller": {
+    "name": "Bulk Crap Uninstaller",
+    "category": "Utilit\u00e1rios",
+    "description": "Desinstala v\u00e1rios programas de uma vez, removendo sobras.",
+    "winget": "Klocman.BulkCrapUninstaller",
+    "choco": "bulk-crap-uninstaller",
+    "link": "https://www.bcuninstaller.com/",
+    "foss": true
+  },
+  "calibre": {
+    "name": "Calibre",
+    "category": "Multim\u00eddia",
+    "description": "Gerencia e converte e-books.",
+    "winget": "calibre.calibre",
+    "choco": "calibre",
+    "link": "https://calibre-ebook.com/",
+    "foss": true
+  },
+  "canva": {
+    "name": "Canva",
+    "category": "Multim\u00eddia",
+    "description": "Design gr\u00e1fico f\u00e1cil para redes sociais e apresenta\u00e7\u00f5es.",
+    "winget": "Canva.Canva",
+    "choco": "na",
+    "link": "https://www.canva.com/pt_br/",
+    "foss": false
+  },
+  "capcut": {
+    "name": "CapCut",
+    "category": "Multim\u00eddia",
+    "description": "Editor de v\u00eddeo f\u00e1cil com efeitos e legendas autom\u00e1ticas.",
+    "winget": "ByteDance.CapCut",
+    "choco": "na",
+    "link": "https://www.capcut.com/",
+    "foss": false
+  },
+  "cemu": {
+    "name": "Cemu",
+    "category": "Jogos",
+    "description": "Emulador de Wii U.",
+    "winget": "Cemu.Cemu",
+    "choco": "cemu",
+    "link": "https://cemu.info/",
+    "foss": true
+  },
+  "chatgpt": {
+    "name": "ChatGPT Desktop",
+    "category": "Desenvolvimento",
+    "description": "Aplicativo do ChatGPT para Windows.",
+    "winget": "msstore:9NT1R1C2HH7J",
+    "choco": "na",
+    "link": "https://openai.com/chatgpt/download/",
+    "foss": false
+  },
+  "chatterino": {
+    "name": "Chatterino",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Cliente de chat para a Twitch.",
+    "winget": "ChatterinoTeam.Chatterino",
+    "choco": "chatterino",
+    "link": "https://www.chatterino.com/",
+    "foss": true
+  },
+  "chrome": {
+    "name": "Chrome",
+    "category": "Navegadores",
+    "description": "Navegador do Google.",
+    "winget": "Google.Chrome",
+    "choco": "googlechrome",
+    "link": "https://www.google.com/chrome/",
+    "foss": false
+  },
+  "chromium": {
+    "name": "Chromium",
+    "category": "Navegadores",
+    "description": "Vers\u00e3o de c\u00f3digo aberto do Chrome.",
+    "winget": "Hibbiki.Chromium",
+    "choco": "chromium",
+    "link": "https://www.chromium.org/",
+    "foss": true
+  },
+  "cinebenchr23": {
+    "name": "Cinebench R23",
+    "category": "Ferramentas Pro",
+    "description": "Teste de desempenho de CPU.",
+    "winget": "Maxon.CinebenchR23",
+    "choco": "na",
+    "link": "https://www.maxon.net/en/cinebench",
+    "foss": false
+  },
+  "claude-code": {
+    "name": "Claude Code",
+    "category": "Desenvolvimento",
+    "description": "Assistente de programa\u00e7\u00e3o com IA no terminal (Anthropic).",
+    "winget": "Anthropic.ClaudeCode",
+    "choco": "claude-code",
+    "link": "https://code.claude.com/",
+    "foss": false
+  },
+  "claude": {
+    "name": "Claude Desktop",
+    "category": "Desenvolvimento",
+    "description": "Aplicativo do Claude (Anthropic) para Windows.",
+    "winget": "Anthropic.Claude",
+    "choco": "claude",
+    "link": "https://claude.ai/download",
+    "foss": false
+  },
+  "CloudflareWARP": {
+    "name": "Cloudflare WARP",
+    "category": "Utilit\u00e1rios",
+    "description": "VPN gratuita e DNS 1.1.1.1 da Cloudflare.",
+    "winget": "Cloudflare.Warp",
+    "choco": "warp",
+    "link": "https://one.one.one.one",
+    "foss": false
+  },
+  "cmake": {
+    "name": "CMake",
+    "category": "Desenvolvimento",
+    "description": "Sistema de build multiplataforma para C/C++.",
+    "winget": "Kitware.CMake",
+    "choco": "cmake",
+    "link": "https://cmake.org/",
+    "foss": true
+  },
+  "codex": {
+    "name": "Codex",
+    "category": "Desenvolvimento",
+    "description": "Agente de programa\u00e7\u00e3o da OpenAI.",
+    "winget": "OpenAI.Codex",
+    "choco": "codex",
+    "link": "https://developers.openai.com/codex/cli",
+    "foss": true
+  },
+  "cpuz": {
+    "name": "CPU-Z",
+    "category": "Ferramentas Pro",
+    "description": "Informa\u00e7\u00f5es detalhadas do processador, placa-m\u00e3e e mem\u00f3ria.",
+    "winget": "CPUID.CPU-Z",
+    "choco": "cpu-z",
+    "link": "https://www.cpuid.com/softwares/cpu-z.html",
+    "foss": false
+  },
+  "crystaldiskinfo": {
+    "name": "Crystal Disk Info",
+    "category": "Utilit\u00e1rios",
+    "description": "Monitora a sa\u00fade e a temperatura de HDs e SSDs.",
+    "winget": "CrystalDewWorld.CrystalDiskInfo",
+    "choco": "crystaldiskinfo",
+    "link": "https://crystalmark.info/en/software/crystaldiskinfo/",
+    "foss": true
+  },
+  "crystaldiskmark": {
+    "name": "Crystal Disk Mark",
+    "category": "Utilit\u00e1rios",
+    "description": "Testa a velocidade de leitura e grava\u00e7\u00e3o de discos.",
+    "winget": "CrystalDewWorld.CrystalDiskMark",
+    "choco": "crystaldiskmark",
+    "link": "https://crystalmark.info/en/software/crystaldiskmark/",
+    "foss": true
+  },
+  "Overwolf": {
+    "name": "CurseForge",
+    "category": "Jogos",
+    "description": "Gerenciador de mods (CurseForge).",
+    "winget": "Overwolf.CurseForge",
+    "choco": "na",
+    "link": "https://www.overwolf.com/app/overwolf-curseforge",
+    "foss": false
+  },
+  "cursor": {
+    "name": "Cursor",
+    "category": "Desenvolvimento",
+    "description": "Editor de c\u00f3digo com IA baseado no VS Code.",
+    "winget": "Anysphere.Cursor",
+    "choco": "cursoride",
+    "link": "https://cursor.com/",
+    "foss": false
+  },
+  "deezer": {
+    "name": "Deezer",
+    "category": "Multim\u00eddia",
+    "description": "Streaming de m\u00fasicas.",
+    "winget": "Deezer.Deezer",
+    "choco": "na",
+    "link": "https://www.deezer.com/br/",
+    "foss": false
+  },
+  "deskflow": {
+    "name": "Deskflow",
+    "category": "Utilit\u00e1rios",
+    "description": "Compartilha mouse e teclado entre computadores.",
+    "winget": "Deskflow.Deskflow",
+    "choco": "deskflow",
+    "link": "https://github.com/deskflow/deskflow",
+    "foss": true
+  },
+  "directx": {
+    "name": "DirectX (Runtime legado)",
+    "category": "Ferramentas Microsoft",
+    "description": "Bibliotecas DirectX 9/10/11 exigidas por jogos antigos.",
+    "winget": "Microsoft.DirectX",
+    "choco": "directx",
+    "link": "https://www.microsoft.com/pt-br/download/details.aspx?id=35",
+    "foss": false
+  },
+  "discord": {
+    "name": "Discord",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Chat de voz, v\u00eddeo e texto para comunidades e jogos.",
+    "winget": "Discord.Discord",
+    "choco": "discord",
+    "link": "https://discord.com/",
+    "foss": false
+  },
+  "dismtools": {
+    "name": "DISMTools",
+    "category": "Ferramentas Microsoft",
+    "description": "Interface gr\u00e1fica para o DISM e imagens do Windows.",
+    "winget": "CodingWondersSoftware.DISMTools.Stable",
+    "choco": "dismtools",
+    "link": "https://github.com/CodingWonders/DISMTools",
+    "foss": true
+  },
+  "ddu": {
+    "name": "Display Driver Uninstaller",
+    "category": "Ferramentas Pro",
+    "description": "Remove completamente drivers de v\u00eddeo antigos.",
+    "winget": "Wagnardsoft.DisplayDriverUninstaller",
+    "choco": "ddu",
+    "link": "https://www.wagnardsoft.com/display-driver-uninstaller-DDU-",
+    "foss": true
+  },
+  "dockerdesktop": {
+    "name": "Docker Desktop",
+    "category": "Desenvolvimento",
+    "description": "Containers Docker no Windows.",
+    "winget": "Docker.DockerDesktop",
+    "choco": "docker-desktop",
+    "link": "https://www.docker.com/products/docker-desktop/",
+    "foss": false
+  },
+  "dorion": {
+    "name": "Dorion",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Cliente leve e alternativo do Discord.",
+    "winget": "SpikeHD.Dorion",
+    "choco": "dorion",
+    "link": "https://spikehd.dev/projects/dorion/",
+    "foss": true
+  },
+  "dropbox": {
+    "name": "Dropbox",
+    "category": "Utilit\u00e1rios",
+    "description": "Armazenamento e sincroniza\u00e7\u00e3o de arquivos na nuvem.",
+    "winget": "Dropbox.Dropbox",
+    "choco": "dropbox",
+    "link": "https://www.dropbox.com/desktop",
+    "foss": false
+  },
+  "duckduckgo": {
+    "name": "DuckDuckGo",
+    "category": "Navegadores",
+    "description": "Navegador do DuckDuckGo focado em privacidade.",
+    "winget": "DuckDuckGo.DesktopBrowser",
+    "choco": "na",
+    "link": "https://duckduckgo.com/windows",
+    "foss": false
+  },
+  "eaapp": {
+    "name": "EA App",
+    "category": "Jogos",
+    "description": "Launcher dos jogos da Electronic Arts.",
+    "winget": "ElectronicArts.EADesktop",
+    "choco": "ea-app",
+    "link": "https://www.ea.com/ea-app",
+    "foss": false
+  },
+  "eartrumpet": {
+    "name": "EarTrumpet (Audio)",
+    "category": "Multim\u00eddia",
+    "description": "Controle de volume por aplicativo na bandeja.",
+    "winget": "File-New-Project.EarTrumpet",
+    "choco": "eartrumpet",
+    "link": "https://eartrumpet.app/",
+    "foss": true
+  },
+  "edge": {
+    "name": "Edge",
+    "category": "Navegadores",
+    "description": "Navegador da Microsoft.",
+    "winget": "Microsoft.Edge",
+    "choco": "microsoft-edge",
+    "link": "https://www.microsoft.com/edge",
+    "foss": false
+  },
+  "matrix": {
+    "name": "Element",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Cliente do protocolo Matrix (Element).",
+    "winget": "Element.Element",
+    "choco": "element-desktop",
+    "link": "https://element.io/",
+    "foss": true
+  },
+  "es-de": {
+    "name": "EmulationStation Desktop Edition",
+    "category": "Jogos",
+    "description": "Interface unificada para emuladores e jogos retr\u00f4.",
+    "winget": "ES-DE.EmulationStation-DE",
+    "choco": "na",
+    "link": "https://es-de.org/",
+    "foss": true
+  },
+  "enteauth": {
+    "name": "Ente Auth",
+    "category": "Utilit\u00e1rios",
+    "description": "Autenticador 2FA de c\u00f3digo aberto com backup criptografado.",
+    "winget": "ente-io.auth-desktop",
+    "choco": "ente-auth",
+    "link": "https://ente.io/auth/",
+    "foss": true
+  },
+  "epicgames": {
+    "name": "Epic Games Launcher",
+    "category": "Jogos",
+    "description": "Launcher da Epic Games Store.",
+    "winget": "EpicGames.EpicGamesLauncher",
+    "choco": "epicgameslauncher",
+    "link": "https://www.epicgames.com/store/en-US/",
+    "foss": false
+  },
+  "everything": {
+    "name": "Everything",
+    "category": "Utilit\u00e1rios",
+    "description": "Busca de arquivos instant\u00e2nea.",
+    "winget": "voidtools.Everything",
+    "choco": "everything",
+    "link": "https://www.voidtools.com/",
+    "foss": false
+  },
+  "explorerpatcher": {
+    "name": "ExplorerPatcher",
+    "category": "Utilit\u00e1rios",
+    "description": "Restaura a barra de tarefas e o menu Iniciar do Windows 10 no Windows 11.",
+    "winget": "valinet.ExplorerPatcher",
+    "choco": "explorerpatcher",
+    "link": "https://github.com/valinet/ExplorerPatcher",
+    "foss": true
+  },
+  "flux": {
+    "name": "F.lux",
+    "category": "Utilit\u00e1rios",
+    "description": "Ajusta a cor da tela conforme o hor\u00e1rio para descansar a vista.",
+    "winget": "flux.flux",
+    "choco": "f.lux",
+    "link": "https://justgetflux.com/",
+    "foss": false
+  },
+  "fnm": {
+    "name": "Fast Node Manager",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador r\u00e1pido de vers\u00f5es do Node.js.",
+    "winget": "Schniz.fnm",
+    "choco": "fnm",
+    "link": "https://github.com/Schniz/fnm",
+    "foss": true
+  },
+  "fileconverter": {
+    "name": "File Converter",
+    "category": "Multim\u00eddia",
+    "description": "Converte arquivos pelo menu do bot\u00e3o direito.",
+    "winget": "AdrienAllard.FileConverter",
+    "choco": "file-converter",
+    "link": "https://file-converter.io/",
+    "foss": true
+  },
+  "files": {
+    "name": "Files",
+    "category": "Utilit\u00e1rios",
+    "description": "Explorador de arquivos moderno com abas.",
+    "winget": "FilesCommunity.Files",
+    "choco": "files",
+    "link": "https://files.community",
+    "foss": true
+  },
+  "firefox": {
+    "name": "Firefox",
+    "category": "Navegadores",
+    "description": "Navegador da Mozilla.",
+    "winget": "Mozilla.Firefox",
+    "choco": "firefox",
+    "link": "https://www.mozilla.org/en-US/firefox/new/",
+    "foss": true
+  },
+  "firefoxptbr": {
+    "name": "Firefox (Portugu\u00eas do Brasil)",
+    "category": "Navegadores",
+    "description": "Firefox j\u00e1 em portugu\u00eas do Brasil.",
+    "winget": "Mozilla.Firefox.pt-BR",
+    "choco": "firefox",
+    "link": "https://www.mozilla.org/pt-BR/firefox/",
+    "foss": true
+  },
+  "firefoxesr": {
+    "name": "Firefox ESR",
+    "category": "Navegadores",
+    "description": "Firefox com suporte estendido, ideal para empresas.",
+    "winget": "Mozilla.Firefox.ESR",
+    "choco": "FirefoxESR",
+    "link": "https://www.mozilla.org/en-US/firefox/enterprise/",
+    "foss": true
+  },
+  "floorp": {
+    "name": "Floorp",
+    "category": "Navegadores",
+    "description": "Navegador baseado no Firefox, muito personaliz\u00e1vel.",
+    "winget": "Ablaze.Floorp",
+    "choco": "floorp",
+    "link": "https://floorp.app/",
+    "foss": true
+  },
+  "foobar": {
+    "name": "foobar2000 (Music Player)",
+    "category": "Multim\u00eddia",
+    "description": "Player de m\u00fasicas leve e altamente personaliz\u00e1vel.",
+    "winget": "PeterPawlowski.foobar2000",
+    "choco": "foobar2000",
+    "link": "https://www.foobar2000.org/",
+    "foss": false
+  },
+  "foxpdfreader": {
+    "name": "Foxit PDF Reader",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Leitor de PDF leve.",
+    "winget": "Foxit.FoxitReader",
+    "choco": "foxitreader",
+    "link": "https://www.foxit.com/pdf-reader/",
+    "foss": false
+  },
+  "fdm": {
+    "name": "Free Download Manager",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de downloads gratuito com acelera\u00e7\u00e3o.",
+    "winget": "SoftDeluxe.FreeDownloadManager",
+    "choco": "freedownloadmanager",
+    "link": "https://www.freedownloadmanager.org/",
+    "foss": false
+  },
+  "geforcenow": {
+    "name": "GeForce NOW",
+    "category": "Jogos",
+    "description": "Jogos na nuvem da NVIDIA.",
+    "winget": "Nvidia.GeForceNow",
+    "choco": "nvidia-geforce-now",
+    "link": "https://www.nvidia.com/en-us/geforce-now/",
+    "foss": false
+  },
+  "gimp": {
+    "name": "GIMP (Image Editor)",
+    "category": "Multim\u00eddia",
+    "description": "Editor de imagens gratuito e de c\u00f3digo aberto.",
+    "winget": "GIMP.GIMP.3",
+    "choco": "gimp",
+    "link": "https://www.gimp.org/",
+    "foss": true
+  },
+  "git": {
+    "name": "Git",
+    "category": "Desenvolvimento",
+    "description": "Controle de vers\u00e3o distribu\u00eddo.",
+    "winget": "Git.Git",
+    "choco": "git",
+    "link": "https://git-scm.com/",
+    "foss": true
+  },
+  "gitextensions": {
+    "name": "Git Extensions",
+    "category": "Desenvolvimento",
+    "description": "Interface gr\u00e1fica para o Git.",
+    "winget": "GitExtensionsTeam.GitExtensions",
+    "choco": "gitextensions",
+    "link": "https://gitextensions.github.io/",
+    "foss": true
+  },
+  "githubcli": {
+    "name": "GitHub CLI",
+    "category": "Desenvolvimento",
+    "description": "GitHub na linha de comando.",
+    "winget": "GitHub.cli",
+    "choco": "gh",
+    "link": "https://cli.github.com/",
+    "foss": true
+  },
+  "githubdesktop": {
+    "name": "GitHub Desktop",
+    "category": "Desenvolvimento",
+    "description": "Aplicativo do GitHub para gerenciar reposit\u00f3rios.",
+    "winget": "GitHub.GitHubDesktop",
+    "choco": "git;github-desktop",
+    "link": "https://desktop.github.com/",
+    "foss": true
+  },
+  "glazewm": {
+    "name": "GlazeWM",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de janelas lado a lado (tiling).",
+    "winget": "glzr-io.glazewm",
+    "choco": "glazewm",
+    "link": "https://github.com/glzr-io/glazewm",
+    "foss": true
+  },
+  "golang": {
+    "name": "Go",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programa\u00e7\u00e3o Go.",
+    "winget": "GoLang.Go",
+    "choco": "golang",
+    "link": "https://go.dev/",
+    "foss": true
+  },
+  "gog": {
+    "name": "GOG Galaxy",
+    "category": "Jogos",
+    "description": "Launcher da GOG que unifica suas bibliotecas de jogos.",
+    "winget": "GOG.Galaxy",
+    "choco": "goggalaxy",
+    "link": "https://www.gog.com/galaxy",
+    "foss": false
+  },
+  "googledrive": {
+    "name": "Google Drive",
+    "category": "Utilit\u00e1rios",
+    "description": "Sincroniza\u00e7\u00e3o de arquivos com o Google Drive.",
+    "winget": "Google.GoogleDrive",
+    "choco": "googledrive",
+    "link": "https://www.google.com/drive/",
+    "foss": false
+  },
+  "gpuz": {
+    "name": "GPU-Z",
+    "category": "Ferramentas Pro",
+    "description": "Informa\u00e7\u00f5es detalhadas da placa de v\u00eddeo.",
+    "winget": "TechPowerUp.GPU-Z",
+    "choco": "gpu-z",
+    "link": "https://www.techpowerup.com/gpuz/",
+    "foss": false
+  },
+  "greenshot": {
+    "name": "Greenshot",
+    "category": "Multim\u00eddia",
+    "description": "Capturas de tela r\u00e1pidas com anota\u00e7\u00f5es.",
+    "winget": "Greenshot.Greenshot",
+    "choco": "greenshot",
+    "link": "https://getgreenshot.org/",
+    "foss": true
+  },
+  "gsudo": {
+    "name": "gsudo",
+    "category": "Ferramentas Pro",
+    "description": "Comando sudo para o Windows.",
+    "winget": "gerardog.gsudo",
+    "choco": "gsudo",
+    "link": "https://github.com/gerardog/gsudo",
+    "foss": true
+  },
+  "handbrake": {
+    "name": "HandBrake",
+    "category": "Multim\u00eddia",
+    "description": "Converte e compacta v\u00eddeos.",
+    "winget": "HandBrake.HandBrake",
+    "choco": "handbrake",
+    "link": "https://handbrake.fr/",
+    "foss": true
+  },
+  "helium": {
+    "name": "Helium",
+    "category": "Navegadores",
+    "description": "Navegador leve baseado no Chromium focado em privacidade.",
+    "winget": "ImputNet.Helium",
+    "choco": "helium",
+    "link": "https://helium.computer",
+    "foss": true
+  },
+  "heroiclauncher": {
+    "name": "Heroic Games Launcher",
+    "category": "Jogos",
+    "description": "Launcher alternativo para Epic, GOG e Amazon Games.",
+    "winget": "HeroicGamesLauncher.HeroicGamesLauncher",
+    "choco": "heroic-games-launcher",
+    "link": "https://heroicgameslauncher.com/",
+    "foss": true
+  },
+  "hugo": {
+    "name": "Hugo",
+    "category": "Desenvolvimento",
+    "description": "Gerador de sites est\u00e1ticos.",
+    "winget": "Hugo.Hugo.Extended",
+    "choco": "hugo-extended",
+    "link": "https://gohugo.io",
+    "foss": true
+  },
+  "hwinfo": {
+    "name": "HWiNFO",
+    "category": "Ferramentas Pro",
+    "description": "Monitoramento completo de hardware e sensores.",
+    "winget": "REALiX.HWiNFO",
+    "choco": "hwinfo",
+    "link": "https://www.hwinfo.com/",
+    "foss": false
+  },
+  "hwmonitor": {
+    "name": "HWMonitor",
+    "category": "Ferramentas Pro",
+    "description": "Monitora temperaturas, tens\u00f5es e ventoinhas.",
+    "winget": "CPUID.HWMonitor",
+    "choco": "hwmonitor",
+    "link": "https://www.cpuid.com/softwares/hwmonitor.html",
+    "foss": false
+  },
+  "xeheditor": {
+    "name": "HxD Hex Editor",
+    "category": "Utilit\u00e1rios",
+    "description": "Editor hexadecimal (HxD).",
+    "winget": "MHNexus.HxD",
+    "choco": "HxD",
+    "link": "https://mh-nexus.de/en/hxd/",
+    "foss": false
+  },
+  "imageglass": {
+    "name": "ImageGlass (Image Viewer)",
+    "category": "Multim\u00eddia",
+    "description": "Visualizador de imagens r\u00e1pido e leve.",
+    "winget": "DuongDieuPhap.ImageGlass",
+    "choco": "imageglass",
+    "link": "https://imageglass.org/",
+    "foss": true
+  },
+  "imhex": {
+    "name": "ImHex",
+    "category": "Ferramentas Pro",
+    "description": "Editor hexadecimal para engenharia reversa.",
+    "winget": "WerWolv.ImHex",
+    "choco": "imhex",
+    "link": "https://imhex.werwolv.net/",
+    "foss": true
+  },
+  "internetdownloadmanager": {
+    "name": "Internet Download Manager",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de downloads com acelera\u00e7\u00e3o (pago).",
+    "winget": "Tonec.InternetDownloadManager",
+    "choco": "internet-download-manager",
+    "link": "https://www.internetdownloadmanager.com/",
+    "foss": false
+  },
+  "irfanview": {
+    "name": "IrfanView",
+    "category": "Multim\u00eddia",
+    "description": "Visualizador e editor de imagens r\u00e1pido.",
+    "winget": "IrfanSkiljan.IrfanView",
+    "choco": "irfanview",
+    "link": "https://irfanview.com/",
+    "foss": false
+  },
+  "itch": {
+    "name": "Itch.io",
+    "category": "Jogos",
+    "description": "Loja e launcher de jogos independentes.",
+    "winget": "ItchIo.Itch",
+    "choco": "itch",
+    "link": "https://itch.io/",
+    "foss": true
+  },
+  "itunes": {
+    "name": "iTunes",
+    "category": "Multim\u00eddia",
+    "description": "Player de m\u00eddia e gerenciador de dispositivos Apple.",
+    "winget": "Apple.iTunes",
+    "choco": "itunes",
+    "link": "https://www.apple.com/itunes/",
+    "foss": false
+  },
+  "javaruntime": {
+    "name": "Java (Oracle JRE 8)",
+    "category": "Ferramentas Microsoft",
+    "description": "Java cl\u00e1ssico exigido por bancos, governo e sistemas antigos.",
+    "winget": "Oracle.JavaRuntimeEnvironment",
+    "choco": "javaruntime",
+    "link": "https://www.java.com/pt-BR/",
+    "foss": false
+  },
+  "jellyfinmediaplayer": {
+    "name": "Jellyfin Media Player",
+    "category": "Servidores e streaming",
+    "description": "Player para servidores Jellyfin.",
+    "winget": "Jellyfin.JellyfinMediaPlayer",
+    "choco": "jellyfin-media-player",
+    "link": "https://jellyfin.org/",
+    "foss": true
+  },
+  "jellyfinserver": {
+    "name": "Jellyfin Server",
+    "category": "Servidores e streaming",
+    "description": "Servidor de m\u00eddia pr\u00f3prio e gratuito.",
+    "winget": "Jellyfin.Server",
+    "choco": "jellyfin",
+    "link": "https://jellyfin.org/",
+    "foss": true
+  },
+  "jetbrains": {
+    "name": "Jetbrains Toolbox",
+    "category": "Desenvolvimento",
+    "description": "Gerencia as IDEs da JetBrains.",
+    "winget": "JetBrains.Toolbox",
+    "choco": "jetbrainstoolbox",
+    "link": "https://www.jetbrains.com/toolbox/",
+    "foss": false
+  },
+  "joplin": {
+    "name": "Joplin",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Anota\u00e7\u00f5es em Markdown com sincroniza\u00e7\u00e3o.",
+    "winget": "Joplin.Joplin",
+    "choco": "joplin",
+    "link": "https://joplinapp.org/",
+    "foss": true
+  },
+  "jpegview": {
+    "name": "JPEG View",
+    "category": "Utilit\u00e1rios",
+    "description": "Visualizador de imagens minimalista.",
+    "winget": "sylikc.JPEGView",
+    "choco": "jpegview",
+    "link": "https://github.com/sylikc/jpegview",
+    "foss": true
+  },
+  "klite": {
+    "name": "K-Lite Codec Standard",
+    "category": "Multim\u00eddia",
+    "description": "Pacote de codecs de \u00e1udio e v\u00eddeo.",
+    "winget": "CodecGuide.K-LiteCodecPack.Standard",
+    "choco": "k-litecodecpack-standard",
+    "link": "https://www.codecguide.com/",
+    "foss": false
+  },
+  "kdenlive": {
+    "name": "Kdenlive",
+    "category": "Multim\u00eddia",
+    "description": "Editor de v\u00eddeo de c\u00f3digo aberto.",
+    "winget": "KDE.Kdenlive",
+    "choco": "kdenlive",
+    "link": "https://kdenlive.org/",
+    "foss": true
+  },
+  "keepassxc": {
+    "name": "KeePassXC",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de senhas offline de c\u00f3digo aberto.",
+    "winget": "KeePassXCTeam.KeePassXC",
+    "choco": "keepassxc",
+    "link": "https://keepassxc.org/",
+    "foss": true
+  },
+  "kodi": {
+    "name": "Kodi Media Center",
+    "category": "Servidores e streaming",
+    "description": "Central de m\u00eddia para TV e PC.",
+    "winget": "XBMCFoundation.Kodi",
+    "choco": "kodi",
+    "link": "https://kodi.tv/",
+    "foss": true
+  },
+  "krita": {
+    "name": "Krita (Image Editor)",
+    "category": "Multim\u00eddia",
+    "description": "Pintura digital e ilustra\u00e7\u00e3o.",
+    "winget": "KDE.Krita",
+    "choco": "krita",
+    "link": "https://krita.org/en/features/",
+    "foss": true
+  },
+  "lazygit": {
+    "name": "Lazygit",
+    "category": "Desenvolvimento",
+    "description": "Interface de terminal para o Git.",
+    "winget": "JesseDuffield.lazygit",
+    "choco": "lazygit",
+    "link": "https://github.com/jesseduffield/lazygit/",
+    "foss": true
+  },
+  "lol": {
+    "name": "League of Legends (BR)",
+    "category": "Jogos",
+    "description": "League of Legends com o servidor brasileiro.",
+    "winget": "RiotGames.LeagueOfLegends.BR",
+    "choco": "na",
+    "link": "https://www.leagueoflegends.com/pt-br/",
+    "foss": false
+  },
+  "libreoffice": {
+    "name": "LibreOffice",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Pacote de escrit\u00f3rio gratuito compat\u00edvel com o Office.",
+    "winget": "TheDocumentFoundation.LibreOffice",
+    "choco": "libreoffice-fresh",
+    "link": "https://www.libreoffice.org/",
+    "foss": true
+  },
+  "librewolf": {
+    "name": "LibreWolf",
+    "category": "Navegadores",
+    "description": "Firefox focado em privacidade.",
+    "winget": "LibreWolf.LibreWolf",
+    "choco": "librewolf",
+    "link": "https://librewolf.net/",
+    "foss": true
+  },
+  "lmstudio": {
+    "name": "LM Studio",
+    "category": "Desenvolvimento",
+    "description": "Baixa e conversa com modelos de IA locais.",
+    "winget": "ElementLabs.LMStudio",
+    "choco": "na",
+    "link": "https://lmstudio.ai/",
+    "foss": false
+  },
+  "localsend": {
+    "name": "LocalSend",
+    "category": "Servidores e streaming",
+    "description": "Compartilha arquivos na rede local, como um AirDrop.",
+    "winget": "LocalSend.LocalSend",
+    "choco": "localsend.install",
+    "link": "https://localsend.org/",
+    "foss": true
+  },
+  "lghub": {
+    "name": "Logitech G HUB",
+    "category": "Utilit\u00e1rios",
+    "description": "Configura mouses, teclados e headsets gamer da Logitech.",
+    "winget": "Logitech.GHUB",
+    "choco": "lghub",
+    "link": "https://www.logitechg.com/pt-br/innovation/g-hub.html",
+    "foss": false
+  },
+  "Lua": {
+    "name": "Lua",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programa\u00e7\u00e3o Lua.",
+    "winget": "rjpcomputing.luaforwindows",
+    "choco": "lua",
+    "link": "https://github.com/rjpcomputing/luaforwindows",
+    "foss": true
+  },
+  "malwarebytes": {
+    "name": "Malwarebytes",
+    "category": "Utilit\u00e1rios",
+    "description": "Remove malwares, adwares e ransomwares.",
+    "winget": "Malwarebytes.Malwarebytes",
+    "choco": "malwarebytes",
+    "link": "https://www.malwarebytes.com/",
+    "foss": false
+  },
+  "mpchc": {
+    "name": "Media Player Classic - Home Cinema",
+    "category": "Multim\u00eddia",
+    "description": "Player de v\u00eddeo leve e cl\u00e1ssico.",
+    "winget": "clsid2.mpc-hc",
+    "choco": "mpc-hc-clsid2",
+    "link": "https://mpc-hc.org/",
+    "foss": true
+  },
+  "office": {
+    "name": "Microsoft 365 (Office)",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Word, Excel, PowerPoint e Outlook (requer licen\u00e7a).",
+    "winget": "Microsoft.Office",
+    "choco": "na",
+    "link": "https://www.microsoft.com/pt-br/microsoft-365",
+    "foss": false
+  },
+  "minitoolpartitionwizard": {
+    "name": "MiniTool Partition Wizard",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerencia parti\u00e7\u00f5es de disco.",
+    "winget": "MiniTool.PartitionWizard.Free",
+    "choco": "partitionwizard",
+    "link": "https://www.partitionwizard.com/",
+    "foss": false
+  },
+  "modrinth": {
+    "name": "Modrinth App",
+    "category": "Jogos",
+    "description": "Launcher e gerenciador de mods de Minecraft.",
+    "winget": "Modrinth.ModrinthApp",
+    "choco": "modrinth-app",
+    "link": "https://modrinth.com/app",
+    "foss": true
+  },
+  "moonlight": {
+    "name": "Moonlight/GameStream Client",
+    "category": "Servidores e streaming",
+    "description": "Cliente de streaming de jogos (GameStream/Sunshine).",
+    "winget": "MoonlightGameStreamingProject.Moonlight",
+    "choco": "moonlight-qt",
+    "link": "https://moonlight-stream.org/",
+    "foss": true
+  },
+  "mpc-qt": {
+    "name": "mpc-qt",
+    "category": "Multim\u00eddia",
+    "description": "Player de v\u00eddeo inspirado no MPC-HC.",
+    "winget": "mpc-qt.mpc-qt",
+    "choco": "mpc-qt",
+    "link": "https://mpc-qt.github.io",
+    "foss": true
+  },
+  "mpv": {
+    "name": "mpv",
+    "category": "Multim\u00eddia",
+    "description": "Player de v\u00eddeo minimalista e poderoso.",
+    "winget": "shinchiro.mpv",
+    "choco": "na",
+    "link": "https://mpv.io/",
+    "foss": true
+  },
+  "msedgeredirect": {
+    "name": "MSEdgeRedirect",
+    "category": "Utilit\u00e1rios",
+    "description": "Redireciona links for\u00e7ados do Edge para seu navegador padr\u00e3o.",
+    "winget": "rcmaehl.MSEdgeRedirect",
+    "choco": "msedgeredirect",
+    "link": "https://github.com/rcmaehl/MSEdgeRedirect",
+    "foss": true
+  },
+  "msiafterburner": {
+    "name": "MSI Afterburner",
+    "category": "Ferramentas Pro",
+    "description": "Overclock e monitoramento da placa de v\u00eddeo.",
+    "winget": "Guru3D.Afterburner",
+    "choco": "msiafterburner",
+    "link": "https://www.msi.com/Landing/afterburner",
+    "foss": false
+  },
+  "mullvadbrowser": {
+    "name": "Mullvad Browser",
+    "category": "Navegadores",
+    "description": "Navegador da Mullvad focado em privacidade.",
+    "winget": "MullvadVPN.MullvadBrowser",
+    "choco": "na",
+    "link": "https://mullvad.net/browser",
+    "foss": true
+  },
+  "mullvadvpn": {
+    "name": "Mullvad VPN",
+    "category": "Ferramentas Pro",
+    "description": "VPN focada em privacidade.",
+    "winget": "MullvadVPN.MullvadVPN",
+    "choco": "mullvad-app",
+    "link": "https://mullvad.net/",
+    "foss": true
+  },
+  "nanazip": {
+    "name": "NanaZip",
+    "category": "Utilit\u00e1rios",
+    "description": "Fork moderno do 7-Zip integrado ao Windows 11.",
+    "winget": "M2Team.NanaZip",
+    "choco": "nanazip",
+    "link": "https://nanazip.org",
+    "foss": true
+  },
+  "naps2": {
+    "name": "NAPS2 (Scanner)",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Digitaliza documentos em PDF.",
+    "winget": "Cyanfish.NAPS2",
+    "choco": "naps2",
+    "link": "https://www.naps2.com/",
+    "foss": true
+  },
+  "neovim": {
+    "name": "Neovim",
+    "category": "Desenvolvimento",
+    "description": "Editor de texto baseado no Vim.",
+    "winget": "Neovim.Neovim",
+    "choco": "neovim",
+    "link": "https://neovim.io/",
+    "foss": true
+  },
+  "netbird": {
+    "name": "NetBird",
+    "category": "Servidores e streaming",
+    "description": "VPN mesh baseada em WireGuard.",
+    "winget": "Netbird.Netbird",
+    "choco": "netbird",
+    "link": "https://netbird.io/",
+    "foss": true
+  },
+  "nextclouddesktop": {
+    "name": "Nextcloud Desktop",
+    "category": "Servidores e streaming",
+    "description": "Sincroniza\u00e7\u00e3o com servidor Nextcloud.",
+    "winget": "Nextcloud.NextcloudDesktop",
+    "choco": "nextcloud-client",
+    "link": "https://nextcloud.com/install/#install-clients",
+    "foss": true
+  },
+  "nilesoftShell": {
+    "name": "Nilesoft Shell",
+    "category": "Utilit\u00e1rios",
+    "description": "Personaliza o menu de contexto do Explorador.",
+    "winget": "Nilesoft.Shell",
+    "choco": "nilesoft-shell",
+    "link": "https://nilesoft.org/",
+    "foss": true
+  },
+  "nmap": {
+    "name": "Nmap",
+    "category": "Ferramentas Pro",
+    "description": "Escaneador de redes e portas.",
+    "winget": "Insecure.Nmap",
+    "choco": "nmap",
+    "link": "https://nmap.org/",
+    "foss": true
+  },
+  "nodejs": {
+    "name": "NodeJS",
+    "category": "Desenvolvimento",
+    "description": "Node.js (vers\u00e3o atual).",
+    "winget": "OpenJS.NodeJS",
+    "choco": "nodejs",
+    "link": "https://nodejs.org/",
+    "foss": true
+  },
+  "nodejslts": {
+    "name": "NodeJS LTS",
+    "category": "Desenvolvimento",
+    "description": "Node.js (vers\u00e3o LTS).",
+    "winget": "OpenJS.NodeJS.LTS",
+    "choco": "nodejs-lts",
+    "link": "https://nodejs.org/",
+    "foss": true
+  },
+  "nomacs": {
+    "name": "nomacs",
+    "category": "Multim\u00eddia",
+    "description": "Visualizador de imagens de c\u00f3digo aberto.",
+    "winget": "nomacs.nomacs",
+    "choco": "nomacs",
+    "link": "https://nomacs.org/",
+    "foss": true
+  },
+  "notepadplus": {
+    "name": "Notepad++",
+    "category": "Desenvolvimento",
+    "description": "Editor de texto e c\u00f3digo leve.",
+    "winget": "Notepad++.Notepad++",
+    "choco": "notepadplusplus",
+    "link": "https://notepad-plus-plus.org/",
+    "foss": true
+  },
+  "notion": {
+    "name": "Notion",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Notas, documentos e projetos em um s\u00f3 lugar.",
+    "winget": "Notion.Notion",
+    "choco": "notion",
+    "link": "https://www.notion.so/",
+    "foss": false
+  },
+  "ntlite": {
+    "name": "NTLite",
+    "category": "Ferramentas Microsoft",
+    "description": "Personaliza e enxuga imagens de instala\u00e7\u00e3o do Windows.",
+    "winget": "Nlitesoft.NTLite",
+    "choco": "ntlite-free",
+    "link": "https://ntlite.com",
+    "foss": false
+  },
+  "nuget": {
+    "name": "NuGet",
+    "category": "Ferramentas Microsoft",
+    "description": "Gerenciador de pacotes do .NET.",
+    "winget": "Microsoft.NuGet",
+    "choco": "nuget.commandline",
+    "link": "https://www.nuget.org/",
+    "foss": true
+  },
+  "nvclean": {
+    "name": "NVCleanstall",
+    "category": "Utilit\u00e1rios",
+    "description": "Instala drivers NVIDIA sem componentes desnecess\u00e1rios.",
+    "winget": "TechPowerUp.NVCleanstall",
+    "choco": "na",
+    "link": "https://www.techpowerup.com/nvcleanstall/",
+    "foss": false
+  },
+  "obs": {
+    "name": "OBS Studio",
+    "category": "Multim\u00eddia",
+    "description": "Grava\u00e7\u00e3o de tela e transmiss\u00f5es ao vivo.",
+    "winget": "OBSProject.OBSStudio",
+    "choco": "obs-studio",
+    "link": "https://obsproject.com/",
+    "foss": true
+  },
+  "obsidian": {
+    "name": "Obsidian",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Anota\u00e7\u00f5es em Markdown com liga\u00e7\u00f5es entre notas.",
+    "winget": "Obsidian.Obsidian",
+    "choco": "obsidian",
+    "link": "https://obsidian.md/",
+    "foss": false
+  },
+  "OFGB": {
+    "name": "OFGB (Oh Frick Go Back)",
+    "category": "Utilit\u00e1rios",
+    "description": "Remove an\u00fancios do Windows 11 com um clique.",
+    "winget": "xM4ddy.OFGB",
+    "choco": "ofgb",
+    "link": "https://github.com/xM4ddy/OFGB",
+    "foss": true
+  },
+  "posh": {
+    "name": "Oh My Posh (Prompt)",
+    "category": "Desenvolvimento",
+    "description": "Personaliza o prompt do terminal.",
+    "winget": "JanDeDobbeleer.OhMyPosh",
+    "choco": "oh-my-posh",
+    "link": "https://ohmyposh.dev/",
+    "foss": true
+  },
+  "okular": {
+    "name": "Okular",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Leitor de PDF e documentos do KDE.",
+    "winget": "KDE.Okular",
+    "choco": "okular",
+    "link": "https://okular.kde.org/",
+    "foss": true
+  },
+  "ollama": {
+    "name": "Ollama",
+    "category": "Desenvolvimento",
+    "description": "Roda modelos de IA localmente no seu PC.",
+    "winget": "Ollama.Ollama",
+    "choco": "ollama",
+    "link": "https://ollama.com/",
+    "foss": true
+  },
+  "onedrive": {
+    "name": "OneDrive",
+    "category": "Ferramentas Microsoft",
+    "description": "Armazenamento na nuvem da Microsoft.",
+    "winget": "Microsoft.OneDrive",
+    "choco": "onedrive",
+    "link": "https://onedrive.live.com/",
+    "foss": false
+  },
+  "onlyoffice": {
+    "name": "ONLYOFFICE Desktop",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Pacote de escrit\u00f3rio compat\u00edvel com o Office.",
+    "winget": "ONLYOFFICE.DesktopEditors",
+    "choco": "onlyoffice",
+    "link": "https://www.onlyoffice.com/desktop.aspx",
+    "foss": true
+  },
+  "OPAutoClicker": {
+    "name": "OPAutoClicker",
+    "category": "Utilit\u00e1rios",
+    "description": "Auto clicker simples.",
+    "winget": "OPAutoClicker.OPAutoClicker",
+    "choco": "autoclicker",
+    "link": "https://www.opautoclicker.com",
+    "foss": false
+  },
+  "opencode": {
+    "name": "OpenCode",
+    "category": "Desenvolvimento",
+    "description": "Agente de programa\u00e7\u00e3o com IA de c\u00f3digo aberto no terminal.",
+    "winget": "Anomaly.OpenCode",
+    "choco": "opencode",
+    "link": "https://opencode.ai/",
+    "foss": true
+  },
+  "openrgb": {
+    "name": "OpenRGB",
+    "category": "Utilit\u00e1rios",
+    "description": "Controla a ilumina\u00e7\u00e3o RGB de v\u00e1rios fabricantes.",
+    "winget": "OpenRGB.OpenRGB",
+    "choco": "openrgb",
+    "link": "https://openrgb.org/",
+    "foss": true
+  },
+  "OpenVPN": {
+    "name": "OpenVPN Connect",
+    "category": "Ferramentas Pro",
+    "description": "Cliente oficial do OpenVPN.",
+    "winget": "OpenVPNTechnologies.OpenVPNConnect",
+    "choco": "openvpn-connect",
+    "link": "https://openvpn.net/",
+    "foss": false
+  },
+  "opera": {
+    "name": "Opera",
+    "category": "Navegadores",
+    "description": "Navegador com VPN gratuita e bloqueador de an\u00fancios.",
+    "winget": "Opera.Opera",
+    "choco": "opera",
+    "link": "https://www.opera.com/pt-br",
+    "foss": false
+  },
+  "operagx": {
+    "name": "Opera GX",
+    "category": "Navegadores",
+    "description": "Navegador feito para gamers, com limites de CPU e RAM.",
+    "winget": "Opera.OperaGX",
+    "choco": "opera-gx",
+    "link": "https://www.opera.com/pt-br/gx",
+    "foss": false
+  },
+  "OVirtualBox": {
+    "name": "Oracle VirtualBox",
+    "category": "Utilit\u00e1rios",
+    "description": "M\u00e1quinas virtuais gratuitas.",
+    "winget": "Oracle.VirtualBox",
+    "choco": "virtualbox",
+    "link": "https://www.virtualbox.org/",
+    "foss": true
+  },
+  "Paintdotnet": {
+    "name": "Paint.NET",
+    "category": "Multim\u00eddia",
+    "description": "Editor de imagens simples e poderoso.",
+    "winget": "dotPDN.PaintDotNet",
+    "choco": "paint.net",
+    "link": "https://www.getpaint.net/",
+    "foss": false
+  },
+  "parsec": {
+    "name": "Parsec",
+    "category": "Utilit\u00e1rios",
+    "description": "Acesso remoto e jogos com baixa lat\u00eancia.",
+    "winget": "Parsec.Parsec",
+    "choco": "parsec",
+    "link": "https://parsec.app/",
+    "foss": false
+  },
+  "pdf-xchange": {
+    "name": "PDF-XChange Editor",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Editor e leitor de PDF.",
+    "winget": "TrackerSoftware.PDF-XChangeEditor",
+    "choco": "pdfxchangeeditor",
+    "link": "https://www.pdf-xchange.com/",
+    "foss": false
+  },
+  "pdf24creator": {
+    "name": "PDF24 Creator",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Cria, junta e edita PDFs gratuitamente.",
+    "winget": "geeksoftwareGmbH.PDF24Creator",
+    "choco": "pdf24",
+    "link": "https://tools.pdf24.org/en/creator",
+    "foss": false
+  },
+  "pdfgear": {
+    "name": "PDFgear",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Editor de PDF gratuito com IA.",
+    "winget": "PDFgear.PDFgear",
+    "choco": "pdfgear",
+    "link": "https://www.pdfgear.com/",
+    "foss": false
+  },
+  "pdfsam": {
+    "name": "PDFsam Basic",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Divide e junta arquivos PDF.",
+    "winget": "PDFsam.PDFsam",
+    "choco": "pdfsam",
+    "link": "https://pdfsam.org/",
+    "foss": true
+  },
+  "peazip": {
+    "name": "PeaZip",
+    "category": "Utilit\u00e1rios",
+    "description": "Compactador de arquivos de c\u00f3digo aberto.",
+    "winget": "Giorgiotani.Peazip",
+    "choco": "peazip",
+    "link": "https://peazip.github.io/",
+    "foss": true
+  },
+  "playnite": {
+    "name": "Playnite",
+    "category": "Jogos",
+    "description": "Re\u00fane todas as suas bibliotecas de jogos.",
+    "winget": "Playnite.Playnite",
+    "choco": "playnite",
+    "link": "https://playnite.link/",
+    "foss": true
+  },
+  "plexdesktop": {
+    "name": "Plex Desktop",
+    "category": "Servidores e streaming",
+    "description": "Player do Plex para Windows.",
+    "winget": "Plex.Plex",
+    "choco": "plex",
+    "link": "https://www.plex.tv",
+    "foss": false
+  },
+  "plex": {
+    "name": "Plex Media Server",
+    "category": "Servidores e streaming",
+    "description": "Servidor de m\u00eddia Plex.",
+    "winget": "Plex.PlexMediaServer",
+    "choco": "plexmediaserver",
+    "link": "https://www.plex.tv/your-media/",
+    "foss": false
+  },
+  "pnpm": {
+    "name": "pnpm",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador de pacotes r\u00e1pido para Node.js.",
+    "winget": "pnpm.pnpm",
+    "choco": "na",
+    "link": "https://pnpm.io/",
+    "foss": true
+  },
+  "policyplus": {
+    "name": "Policy Plus",
+    "category": "Utilit\u00e1rios",
+    "description": "Editor de Pol\u00edtica de Grupo para todas as edi\u00e7\u00f5es do Windows.",
+    "winget": "Fleex255.PolicyPlus",
+    "choco": "na",
+    "link": "https://github.com/Fleex255/PolicyPlus",
+    "foss": true
+  },
+  "postman": {
+    "name": "Postman",
+    "category": "Desenvolvimento",
+    "description": "Testes e desenvolvimento de APIs.",
+    "winget": "Postman.Postman",
+    "choco": "postman",
+    "link": "https://www.postman.com/downloads/",
+    "foss": false
+  },
+  "powershell": {
+    "name": "PowerShell",
+    "category": "Ferramentas Microsoft",
+    "description": "PowerShell 7 (vers\u00e3o mais recente).",
+    "winget": "Microsoft.PowerShell",
+    "choco": "powershell-core",
+    "link": "https://github.com/PowerShell/PowerShell",
+    "foss": true
+  },
+  "powertoys": {
+    "name": "PowerToys",
+    "category": "Ferramentas Microsoft",
+    "description": "Utilit\u00e1rios extras da Microsoft para o Windows.",
+    "winget": "Microsoft.PowerToys",
+    "choco": "powertoys",
+    "link": "https://github.com/microsoft/PowerToys",
+    "foss": true
+  },
+  "prismlauncher": {
+    "name": "Prism Launcher",
+    "category": "Jogos",
+    "description": "Launcher de Minecraft com v\u00e1rias inst\u00e2ncias.",
+    "winget": "PrismLauncher.PrismLauncher",
+    "choco": "prismlauncher",
+    "link": "https://prismlauncher.org/",
+    "foss": true
+  },
+  "processexplorer": {
+    "name": "Process Explorer",
+    "category": "Ferramentas Microsoft",
+    "description": "Gerenciador de tarefas avan\u00e7ado (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.ProcessExplorer",
+    "choco": "procexp",
+    "link": "https://learn.microsoft.com/sysinternals/downloads/process-explorer",
+    "foss": false
+  },
+  "processlasso": {
+    "name": "Process Lasso",
+    "category": "Utilit\u00e1rios",
+    "description": "Otimiza prioridades e afinidade de processos.",
+    "winget": "BitSum.ProcessLasso",
+    "choco": "plasso",
+    "link": "https://bitsum.com/",
+    "foss": false
+  },
+  "processmonitor": {
+    "name": "Process Monitor",
+    "category": "Ferramentas Microsoft",
+    "description": "Monitora arquivos, registro e processos em tempo real (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.ProcessMonitor",
+    "choco": "procmon",
+    "link": "https://docs.microsoft.com/en-us/sysinternals/downloads/procmon",
+    "foss": false
+  },
+  "protonauth": {
+    "name": "Proton Authenticator",
+    "category": "Utilit\u00e1rios",
+    "description": "Autenticador 2FA da Proton.",
+    "winget": "Proton.ProtonAuthenticator",
+    "choco": "protonauth",
+    "link": "https://proton.me/authenticator",
+    "foss": true
+  },
+  "protondrive": {
+    "name": "Proton Drive",
+    "category": "Utilit\u00e1rios",
+    "description": "Armazenamento em nuvem criptografado da Proton.",
+    "winget": "Proton.ProtonDrive",
+    "choco": "protondrive",
+    "link": "https://proton.me/drive",
+    "foss": true
+  },
+  "protonmail": {
+    "name": "Proton Mail",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "E-mail criptografado da Proton.",
+    "winget": "Proton.ProtonMail",
+    "choco": "protonmail",
+    "link": "https://proton.me/mail",
+    "foss": true
+  },
+  "protonpass": {
+    "name": "Proton Pass",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de senhas da Proton.",
+    "winget": "Proton.ProtonPass",
+    "choco": "protonpass",
+    "link": "https://proton.me/pass",
+    "foss": true
+  },
+  "protonvpn": {
+    "name": "Proton VPN",
+    "category": "Ferramentas Pro",
+    "description": "VPN da Proton com plano gratuito.",
+    "winget": "Proton.ProtonVPN",
+    "choco": "protonvpn",
+    "link": "https://protonvpn.com/",
+    "foss": true
+  },
+  "pstools": {
+    "name": "PsTools",
+    "category": "Ferramentas Microsoft",
+    "description": "Ferramentas de linha de comando da Sysinternals.",
+    "winget": "Microsoft.Sysinternals.PsTools",
+    "choco": "pstools",
+    "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/pstools",
+    "foss": false
+  },
+  "putty": {
+    "name": "PuTTY",
+    "category": "Ferramentas Pro",
+    "description": "Cliente SSH e Telnet.",
+    "winget": "PuTTY.PuTTY",
+    "choco": "putty",
+    "link": "https://www.chiark.greenend.org.uk/~sgtatham/putty/",
+    "foss": true
+  },
+  "python3": {
+    "name": "Python3",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programa\u00e7\u00e3o Python 3.",
+    "winget": "Python.Python.3.14",
+    "choco": "python",
+    "link": "https://www.python.org/",
+    "foss": true
+  },
+  "qbittorrent": {
+    "name": "qBittorrent",
+    "category": "Utilit\u00e1rios",
+    "description": "Cliente BitTorrent de c\u00f3digo aberto sem an\u00fancios.",
+    "winget": "qBittorrent.qBittorrent",
+    "choco": "qbittorrent",
+    "link": "https://www.qbittorrent.org/",
+    "foss": true
+  },
+  "qownnotes": {
+    "name": "QOwnNotes",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Anota\u00e7\u00f5es em Markdown com integra\u00e7\u00e3o Nextcloud.",
+    "winget": "pbek.QOwnNotes",
+    "choco": "qownnotes",
+    "link": "https://www.qownnotes.org/",
+    "foss": true
+  },
+  "qtox": {
+    "name": "QTox",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Mensageiro criptografado peer-to-peer.",
+    "winget": "Tox.qTox",
+    "choco": "qtox",
+    "link": "https://qtox.github.io/",
+    "foss": true
+  },
+  "rdcman": {
+    "name": "RDCMan",
+    "category": "Ferramentas Microsoft",
+    "description": "Gerencia v\u00e1rias conex\u00f5es de \u00c1rea de Trabalho Remota (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.RDCMan",
+    "choco": "rdcman",
+    "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/rdcman",
+    "foss": false
+  },
+  "revo": {
+    "name": "Revo Uninstaller",
+    "category": "Utilit\u00e1rios",
+    "description": "Desinstala programas e limpa sobras.",
+    "winget": "RevoUninstaller.RevoUninstaller",
+    "choco": "revo-uninstaller",
+    "link": "https://www.revouninstaller.com/",
+    "foss": false
+  },
+  "roblox": {
+    "name": "Roblox",
+    "category": "Jogos",
+    "description": "Plataforma de jogos Roblox.",
+    "winget": "Roblox.Roblox",
+    "choco": "na",
+    "link": "https://www.roblox.com/",
+    "foss": false
+  },
+  "Ruby": {
+    "name": "Ruby",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programa\u00e7\u00e3o Ruby.",
+    "winget": "RubyInstallerTeam.Ruby.4.0",
+    "choco": "ruby",
+    "link": "https://rubyinstaller.org/",
+    "foss": true
+  },
+  "rufus": {
+    "name": "Rufus Imager",
+    "category": "Ferramentas Pro",
+    "description": "Cria pendrives de instala\u00e7\u00e3o do Windows e Linux.",
+    "winget": "Rufus.Rufus",
+    "choco": "rufus",
+    "link": "https://rufus.ie/",
+    "foss": true
+  },
+  "rustlang": {
+    "name": "Rust",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programa\u00e7\u00e3o Rust.",
+    "winget": "Rustlang.Rust.MSVC",
+    "choco": "rust",
+    "link": "https://www.rust-lang.org/",
+    "foss": true
+  },
+  "sharex": {
+    "name": "ShareX (Screenshots)",
+    "category": "Multim\u00eddia",
+    "description": "Capturas e grava\u00e7\u00f5es de tela avan\u00e7adas.",
+    "winget": "ShareX.ShareX",
+    "choco": "sharex",
+    "link": "https://getsharex.com/",
+    "foss": true
+  },
+  "signal": {
+    "name": "Signal",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Mensageiro criptografado e privado.",
+    "winget": "OpenWhisperSystems.Signal",
+    "choco": "signal",
+    "link": "https://signal.org/",
+    "foss": true
+  },
+  "signalrgb": {
+    "name": "SignalRGB",
+    "category": "Utilit\u00e1rios",
+    "description": "Controla e sincroniza a ilumina\u00e7\u00e3o RGB.",
+    "winget": "WhirlwindFX.SignalRgb",
+    "choco": "na",
+    "link": "https://www.signalrgb.com/",
+    "foss": false
+  },
+  "simplenote": {
+    "name": "Simplenote",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Notas simples e sincronizadas.",
+    "winget": "Automattic.Simplenote",
+    "choco": "simplenote",
+    "link": "https://simplenote.com/",
+    "foss": true
+  },
+  "simplewall": {
+    "name": "Simplewall",
+    "category": "Ferramentas Pro",
+    "description": "Firewall simples para controlar o acesso \u00e0 internet.",
+    "winget": "Henry++.simplewall",
+    "choco": "simplewall",
+    "link": "https://github.com/henrypp/simplewall",
+    "foss": true
+  },
+  "slack": {
+    "name": "Slack",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Comunica\u00e7\u00e3o para equipes.",
+    "winget": "SlackTechnologies.Slack",
+    "choco": "slack",
+    "link": "https://slack.com/",
+    "foss": false
+  },
+  "sdio": {
+    "name": "Snappy Driver Installer Origin",
+    "category": "Utilit\u00e1rios",
+    "description": "Instala e atualiza drivers offline.",
+    "winget": "GlennDelahoy.SnappyDriverInstallerOrigin",
+    "choco": "sdio",
+    "link": "https://www.glenn.delahoy.com/snappy-driver-installer-origin/",
+    "foss": true
+  },
+  "speedtest": {
+    "name": "Speedtest by Ookla",
+    "category": "Utilit\u00e1rios",
+    "description": "Testa a velocidade da sua internet.",
+    "winget": "Ookla.Speedtest.Desktop",
+    "choco": "na",
+    "link": "https://www.speedtest.net/apps/windows",
+    "foss": false
+  },
+  "spotify": {
+    "name": "Spotify",
+    "category": "Multim\u00eddia",
+    "description": "Streaming de m\u00fasicas e podcasts.",
+    "winget": "Spotify.Spotify",
+    "choco": "spotify",
+    "link": "https://www.spotify.com/br-pt/",
+    "foss": false
+  },
+  "starship": {
+    "name": "Starship (Shell Prompt)",
+    "category": "Desenvolvimento",
+    "description": "Prompt de terminal r\u00e1pido e personaliz\u00e1vel.",
+    "winget": "Starship.Starship",
+    "choco": "starship",
+    "link": "https://starship.rs/",
+    "foss": true
+  },
+  "startallback": {
+    "name": "StartAllBack",
+    "category": "Utilit\u00e1rios",
+    "description": "Restaura o menu Iniciar e a barra de tarefas cl\u00e1ssicos (pago).",
+    "winget": "StartIsBack.StartAllBack",
+    "choco": "StartAllBack",
+    "link": "https://www.startallback.com/",
+    "foss": false
+  },
+  "steam": {
+    "name": "Steam",
+    "category": "Jogos",
+    "description": "Loja e launcher de jogos da Valve.",
+    "winget": "Valve.Steam",
+    "choco": "steam-client",
+    "link": "https://store.steampowered.com/about/",
+    "foss": false
+  },
+  "stremio": {
+    "name": "Stremio",
+    "category": "Multim\u00eddia",
+    "description": "Central de filmes e s\u00e9ries com complementos.",
+    "winget": "Stremio.Stremio",
+    "choco": "na",
+    "link": "https://www.stremio.com/",
+    "foss": false
+  },
+  "sublimetext": {
+    "name": "Sublime Text",
+    "category": "Desenvolvimento",
+    "description": "Editor de c\u00f3digo r\u00e1pido.",
+    "winget": "SublimeHQ.SublimeText.4",
+    "choco": "sublimetext4",
+    "link": "https://www.sublimetext.com/",
+    "foss": false
+  },
+  "sumatra": {
+    "name": "Sumatra PDF",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Leitor de PDF e e-books ultraleve.",
+    "winget": "SumatraPDF.SumatraPDF",
+    "choco": "sumatrapdf",
+    "link": "https://www.sumatrapdfreader.org/free-pdf-reader.html",
+    "foss": true
+  },
+  "sunshine": {
+    "name": "Sunshine/GameStream Server",
+    "category": "Servidores e streaming",
+    "description": "Servidor de streaming de jogos para o Moonlight.",
+    "winget": "LizardByte.Sunshine",
+    "choco": "sunshine",
+    "link": "https://app.lizardbyte.dev/Sunshine/",
+    "foss": true
+  },
+  "syncthing": {
+    "name": "Syncthing (CLI / Web UI)",
+    "category": "Servidores e streaming",
+    "description": "Sincroniza\u00e7\u00e3o de arquivos entre dispositivos, sem nuvem.",
+    "winget": "Syncthing.Syncthing",
+    "choco": "syncthing",
+    "link": "https://syncthing.net/",
+    "foss": true
+  },
+  "synctrayzor": {
+    "name": "SyncTrayzor",
+    "category": "Servidores e streaming",
+    "description": "Interface de bandeja para o Syncthing.",
+    "winget": "GermanCoding.SyncTrayzor",
+    "choco": "synctrayzor",
+    "link": "https://github.com/GermanCoding/SyncTrayzor",
+    "foss": true
+  },
+  "systeminformer": {
+    "name": "System Informer",
+    "category": "Ferramentas Pro",
+    "description": "Monitor de sistema e processos avan\u00e7ado.",
+    "winget": "WinsiderSS.SystemInformer",
+    "choco": "systeminformer",
+    "link": "https://systeminformer.com/",
+    "foss": true
+  },
+  "tailscale": {
+    "name": "Tailscale",
+    "category": "Ferramentas Pro",
+    "description": "VPN mesh f\u00e1cil baseada em WireGuard.",
+    "winget": "Tailscale.Tailscale",
+    "choco": "tailscale",
+    "link": "https://tailscale.com/",
+    "foss": false
+  },
+  "tcpview": {
+    "name": "TCPView",
+    "category": "Ferramentas Microsoft",
+    "description": "Mostra todas as conex\u00f5es de rede ativas (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.TCPView",
+    "choco": "tcpview",
+    "link": "https://docs.microsoft.com/en-us/sysinternals/downloads/tcpview",
+    "foss": false
+  },
+  "teams": {
+    "name": "Teams",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Chat e reuni\u00f5es da Microsoft.",
+    "winget": "Microsoft.Teams",
+    "choco": "microsoft-teams",
+    "link": "https://www.microsoft.com/en-us/microsoft-teams/group-chat-software",
+    "foss": false
+  },
+  "teamspeak3": {
+    "name": "TeamSpeak 3",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Chat de voz para jogos.",
+    "winget": "TeamSpeakSystems.TeamSpeakClient",
+    "choco": "teamspeak",
+    "link": "https://www.teamspeak.com/",
+    "foss": false
+  },
+  "teamspeak6": {
+    "name": "TeamSpeak 6",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Nova vers\u00e3o do TeamSpeak (beta).",
+    "winget": "TeamSpeakSystems.TeamSpeakClient.Beta.6",
+    "choco": "na",
+    "link": "https://www.teamspeak.com/",
+    "foss": false
+  },
+  "teamviewer": {
+    "name": "TeamViewer",
+    "category": "Utilit\u00e1rios",
+    "description": "Acesso e suporte remoto.",
+    "winget": "TeamViewer.TeamViewer",
+    "choco": "teamviewer",
+    "link": "https://www.teamviewer.com/",
+    "foss": false
+  },
+  "telegram": {
+    "name": "Telegram",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Mensageiro r\u00e1pido e na nuvem.",
+    "winget": "Telegram.TelegramDesktop",
+    "choco": "telegram",
+    "link": "https://telegram.org/",
+    "foss": true
+  },
+  "thunderbird": {
+    "name": "Thunderbird",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Cliente de e-mail da Mozilla.",
+    "winget": "Mozilla.Thunderbird",
+    "choco": "thunderbird",
+    "link": "https://www.thunderbird.net/",
+    "foss": true
+  },
+  "tightvnc": {
+    "name": "TightVNC",
+    "category": "Utilit\u00e1rios",
+    "description": "Acesso remoto via VNC.",
+    "winget": "GlavSoft.TightVNC",
+    "choco": "TightVNC",
+    "link": "https://www.tightvnc.com/",
+    "foss": true
+  },
+  "tor": {
+    "name": "Tor Browser",
+    "category": "Navegadores",
+    "description": "Navega\u00e7\u00e3o an\u00f4nima pela rede Tor.",
+    "winget": "TorProject.TorBrowser",
+    "choco": "tor-browser",
+    "link": "https://www.torproject.org/",
+    "foss": true
+  },
+  "totalcommander": {
+    "name": "Total Commander",
+    "category": "Utilit\u00e1rios",
+    "description": "Gerenciador de arquivos com dois pain\u00e9is.",
+    "winget": "Ghisler.TotalCommander",
+    "choco": "TotalCommander",
+    "link": "https://www.ghisler.com/",
+    "foss": false
+  },
+  "ttaskbar": {
+    "name": "TranslucentTB",
+    "category": "Utilit\u00e1rios",
+    "description": "Deixa a barra de tarefas transparente.",
+    "winget": "CharlesMilette.TranslucentTB",
+    "choco": "translucenttb",
+    "link": "https://translucenttb.github.io",
+    "foss": true
+  },
+  "treesize": {
+    "name": "TreeSize Free",
+    "category": "Utilit\u00e1rios",
+    "description": "Mostra o que ocupa espa\u00e7o no disco.",
+    "winget": "JAMSoftware.TreeSize.Free",
+    "choco": "treesizefree",
+    "link": "https://www.jam-software.com/treesize_free/",
+    "foss": false
+  },
+  "ubisoft": {
+    "name": "Ubisoft Connect",
+    "category": "Jogos",
+    "description": "Launcher dos jogos da Ubisoft.",
+    "winget": "Ubisoft.Connect",
+    "choco": "ubisoft-connect",
+    "link": "https://ubisoftconnect.com/",
+    "foss": false
+  },
+  "ungoogled": {
+    "name": "Ungoogled Chromium",
+    "category": "Navegadores",
+    "description": "Chromium sem integra\u00e7\u00e3o com o Google.",
+    "winget": "eloston.ungoogled-chromium",
+    "choco": "ungoogled-chromium",
+    "link": "https://github.com/Eloston/ungoogled-chromium",
+    "foss": true
+  },
+  "wingetui": {
+    "name": "UniGetUI",
+    "category": "Utilit\u00e1rios",
+    "description": "Interface gr\u00e1fica para WinGet, Chocolatey e Scoop.",
+    "winget": "Devolutions.UniGetUI",
+    "choco": "wingetui",
+    "link": "https://devolutions.net/unigetui/",
+    "foss": true
+  },
+  "unity": {
+    "name": "Unity Game Engine",
+    "category": "Desenvolvimento",
+    "description": "Motor de jogos Unity (Unity Hub).",
+    "winget": "Unity.UnityHub",
+    "choco": "unity-hub",
+    "link": "https://unity.com/",
+    "foss": false
+  },
+  "uv": {
+    "name": "uv",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador de pacotes e projetos Python extremamente r\u00e1pido.",
+    "winget": "astral-sh.uv",
+    "choco": "uv",
+    "link": "https://docs.astral.sh/uv/getting-started/installation/",
+    "foss": true
+  },
+  "vagrant": {
+    "name": "Vagrant",
+    "category": "Desenvolvimento",
+    "description": "Automatiza ambientes de desenvolvimento virtuais.",
+    "winget": "Hashicorp.Vagrant",
+    "choco": "vagrant",
+    "link": "https://developer.hashicorp.com/vagrant",
+    "foss": false
+  },
+  "valorant": {
+    "name": "Valorant (BR)",
+    "category": "Jogos",
+    "description": "Valorant com o servidor brasileiro.",
+    "winget": "RiotGames.Valorant.BR",
+    "choco": "na",
+    "link": "https://playvalorant.com/pt-br/",
+    "foss": false
+  },
+  "ventoy": {
+    "name": "Ventoy",
+    "category": "Ferramentas Pro",
+    "description": "Pendrive com v\u00e1rias ISOs inicializ\u00e1veis.",
+    "winget": "Ventoy.Ventoy",
+    "choco": "ventoy",
+    "link": "https://www.ventoy.net/",
+    "foss": true
+  },
+  "vesktop": {
+    "name": "Vesktop",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Cliente do Discord com Vencord.",
+    "winget": "Vencord.Vesktop",
+    "choco": "na",
+    "link": "https://vesktop.dev",
+    "foss": true
+  },
+  "viber": {
+    "name": "Viber",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Mensagens e chamadas gratuitas.",
+    "winget": "Rakuten.Viber",
+    "choco": "viber",
+    "link": "https://www.viber.com/",
+    "foss": false
+  },
+  "vrdesktopstreamer": {
+    "name": "Virtual Desktop Streamer",
+    "category": "Jogos",
+    "description": "Streaming do PC para \u00f3culos de realidade virtual.",
+    "winget": "VirtualDesktop.Streamer",
+    "choco": "na",
+    "link": "https://www.vrdesktop.net/",
+    "foss": false
+  },
+  "vc2015_32": {
+    "name": "Visual C++ 2015-2022 32-bit",
+    "category": "Ferramentas Microsoft",
+    "description": "Bibliotecas Visual C++ 2015-2022 (32 bits), exigidas por muitos jogos.",
+    "winget": "Microsoft.VCRedist.2015+.x86",
+    "choco": "vcredist2015",
+    "link": "https://support.microsoft.com/en-us/help/2977003/the-latest-supported-visual-c-downloads",
+    "foss": false
+  },
+  "vc2015_64": {
+    "name": "Visual C++ 2015-2022 64-bit",
+    "category": "Ferramentas Microsoft",
+    "description": "Bibliotecas Visual C++ 2015-2022 (64 bits), exigidas por muitos jogos.",
+    "winget": "Microsoft.VCRedist.2015+.x64",
+    "choco": "vcredist2015",
+    "link": "https://support.microsoft.com/en-us/help/2977003/the-latest-supported-visual-c-downloads",
+    "foss": false
+  },
+  "visualstudio2022": {
+    "name": "Visual Studio 2022",
+    "category": "Desenvolvimento",
+    "description": "IDE da Microsoft (Community 2022).",
+    "winget": "Microsoft.VisualStudio.2022.Community",
+    "choco": "visualstudio2022community",
+    "link": "https://visualstudio.microsoft.com/",
+    "foss": false
+  },
+  "visualstudio2026": {
+    "name": "Visual Studio 2026",
+    "category": "Desenvolvimento",
+    "description": "IDE da Microsoft (Community 2026).",
+    "winget": "Microsoft.VisualStudio.Community",
+    "choco": "visualstudio2026community",
+    "link": "https://visualstudio.microsoft.com/",
+    "foss": false
+  },
+  "vivaldi": {
+    "name": "Vivaldi",
+    "category": "Navegadores",
+    "description": "Navegador altamente personaliz\u00e1vel.",
+    "winget": "Vivaldi.Vivaldi",
+    "choco": "vivaldi",
+    "link": "https://vivaldi.com/",
+    "foss": false
+  },
+  "vlc": {
+    "name": "VLC (Video Player)",
+    "category": "Multim\u00eddia",
+    "description": "Player que abre praticamente qualquer v\u00eddeo.",
+    "winget": "VideoLAN.VLC",
+    "choco": "vlc",
+    "link": "https://www.videolan.org/vlc/",
+    "foss": true
+  },
+  "vscode": {
+    "name": "VS Code",
+    "category": "Desenvolvimento",
+    "description": "Editor de c\u00f3digo da Microsoft.",
+    "winget": "Microsoft.VisualStudioCode",
+    "choco": "vscode",
+    "link": "https://code.visualstudio.com/",
+    "foss": true
+  },
+  "vscodium": {
+    "name": "VS Codium",
+    "category": "Desenvolvimento",
+    "description": "VS Code sem telemetria.",
+    "winget": "VSCodium.VSCodium",
+    "choco": "vscodium",
+    "link": "https://vscodium.com/",
+    "foss": true
+  },
+  "waterfox": {
+    "name": "Waterfox",
+    "category": "Navegadores",
+    "description": "Navegador baseado no Firefox focado em privacidade.",
+    "winget": "Waterfox.Waterfox",
+    "choco": "waterfox",
+    "link": "https://www.waterfox.net/",
+    "foss": true
+  },
+  "whatsapp": {
+    "name": "WhatsApp Desktop",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "WhatsApp para Windows.",
+    "winget": "msstore:9NKSQGP7F2NH",
+    "choco": "na",
+    "link": "https://www.whatsapp.com/download",
+    "foss": false
+  },
+  "windirstat": {
+    "name": "WinDirStat",
+    "category": "Utilit\u00e1rios",
+    "description": "Mostra visualmente o uso do disco.",
+    "winget": "WinDirStat.WinDirStat",
+    "choco": "windirstat",
+    "link": "https://windirstat.net/",
+    "foss": true
+  },
+  "terminal": {
+    "name": "Windows Terminal",
+    "category": "Ferramentas Microsoft",
+    "description": "Terminal moderno com abas da Microsoft.",
+    "winget": "Microsoft.WindowsTerminal",
+    "choco": "microsoft-windows-terminal",
+    "link": "https://aka.ms/terminal",
+    "foss": true
+  },
+  "winmerge": {
+    "name": "WinMerge",
+    "category": "Desenvolvimento",
+    "description": "Compara e mescla arquivos e pastas.",
+    "winget": "WinMerge.WinMerge",
+    "choco": "winmerge",
+    "link": "https://winmerge.org/",
+    "foss": true
+  },
+  "winrar": {
+    "name": "WinRAR",
+    "category": "Utilit\u00e1rios",
+    "description": "Compactador de arquivos RAR e ZIP.",
+    "winget": "RARLab.WinRAR",
+    "choco": "winrar",
+    "link": "https://www.win-rar.com/",
+    "foss": false
+  },
+  "winscp": {
+    "name": "WinSCP",
+    "category": "Ferramentas Pro",
+    "description": "Cliente SFTP, FTP e SCP.",
+    "winget": "WinSCP.WinSCP",
+    "choco": "winscp",
+    "link": "https://winscp.net/",
+    "foss": true
+  },
+  "wireguard": {
+    "name": "WireGuard",
+    "category": "Ferramentas Pro",
+    "description": "VPN moderna e r\u00e1pida.",
+    "winget": "WireGuard.WireGuard",
+    "choco": "wireguard",
+    "link": "https://www.wireguard.com/",
+    "foss": true
+  },
+  "wireshark": {
+    "name": "Wireshark",
+    "category": "Ferramentas Pro",
+    "description": "Analisador de tr\u00e1fego de rede.",
+    "winget": "WiresharkFoundation.Wireshark",
+    "choco": "wireshark",
+    "link": "https://www.wireshark.org/",
+    "foss": true
+  },
+  "WiseProgramUninstaller": {
+    "name": "Wise Program Uninstaller (WiseCleaner)",
+    "category": "Utilit\u00e1rios",
+    "description": "Desinstalador de programas da WiseCleaner.",
+    "winget": "WiseCleaner.WiseProgramUninstaller",
+    "choco": "na",
+    "link": "https://www.wisecleaner.com/wise-program-uninstaller.html",
+    "foss": false
+  },
+  "wiztree": {
+    "name": "WizTree",
+    "category": "Utilit\u00e1rios",
+    "description": "Analisador de espa\u00e7o em disco muito r\u00e1pido.",
+    "winget": "AntibodySoftware.WizTree",
+    "choco": "wiztree",
+    "link": "https://wiztreefree.com/",
+    "foss": false
+  },
+  "xournal": {
+    "name": "Xournal++",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Anota\u00e7\u00f5es \u00e0 m\u00e3o e em PDFs.",
+    "winget": "Xournal++.Xournal++",
+    "choco": "xournalplusplus",
+    "link": "https://xournalpp.github.io/",
+    "foss": true
+  },
+  "yarn": {
+    "name": "Yarn",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador de pacotes para Node.js.",
+    "winget": "Yarn.Yarn",
+    "choco": "yarn",
+    "link": "https://yarnpkg.com/",
+    "foss": true
+  },
+  "Zed": {
+    "name": "Zed",
+    "category": "Desenvolvimento",
+    "description": "Editor de c\u00f3digo de alto desempenho.",
+    "winget": "ZedIndustries.Zed",
+    "choco": "zed",
+    "link": "https://zed.dev/",
+    "foss": true
+  },
+  "ZenBrowser": {
+    "name": "Zen Browser",
+    "category": "Navegadores",
+    "description": "Navegador baseado no Firefox com visual moderno.",
+    "winget": "Zen-Team.Zen-Browser",
+    "choco": "na",
+    "link": "https://zen-browser.app/",
+    "foss": true
+  },
+  "zoom": {
+    "name": "Zoom",
+    "category": "Comunica\u00e7\u00e3o",
+    "description": "Videoconfer\u00eancias.",
+    "winget": "Zoom.Zoom",
+    "choco": "zoom",
+    "link": "https://zoom.us/",
+    "foss": false
+  },
+  "zotero": {
+    "name": "Zotero",
+    "category": "Documentos e escrit\u00f3rio",
+    "description": "Organiza refer\u00eancias e cita\u00e7\u00f5es acad\u00eamicas.",
+    "winget": "DigitalScholar.Zotero",
+    "choco": "zotero",
+    "link": "https://www.zotero.org/",
+    "foss": true
+  }
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.appx = @'
+{
+  "items": {
+    "AppxMicrosoft_WindowsFeedbackHub": {
+      "name": "Hub de Coment\u00e1rios",
+      "description": "Envia relat\u00f3rios de erro e sugest\u00f5es para a Microsoft.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.WindowsFeedbackHub",
+      "storeId": "9NBLGGH4R32N"
+    },
+    "AppxMicrosoft_GetHelp": {
+      "name": "Obter Ajuda",
+      "description": "Guias de solu\u00e7\u00e3o de problemas e suporte da Microsoft.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.GetHelp",
+      "storeId": "9PKDZBMV1H3T"
+    },
+    "AppxMicrosoft_OutlookForWindows": {
+      "name": "Outlook (novo)",
+      "description": "Novo app de e-mail e calend\u00e1rio.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.OutlookForWindows",
+      "storeId": "9NRX63209R7B"
+    },
+    "AppxMSTeams": {
+      "name": "Microsoft Teams",
+      "description": "Chat, videochamadas e colabora\u00e7\u00e3o.",
+      "category": "Apps Microsoft",
+      "packageId": "MSTeams",
+      "storeId": "XP8BT8DW290MPQ"
+    },
+    "AppxClipchamp_Clipchamp": {
+      "name": "Clipchamp",
+      "description": "Editor de v\u00eddeo online da Microsoft.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Clipchamp.Clipchamp",
+      "storeId": "9P1J8S7CCWWT"
+    },
+    "AppxMicrosoft_MicrosoftOfficeHub": {
+      "name": "Microsoft 365 (Office)",
+      "description": "Atalho para os apps e arquivos do Microsoft 365.",
+      "category": "Apps Microsoft",
+      "packageId": "Microsoft.MicrosoftOfficeHub",
+      "storeId": "9WZDNCRD29V9"
+    },
+    "AppxMicrosoft_ZuneMusic": {
+      "name": "Media Player",
+      "description": "Player de m\u00fasicas e v\u00eddeos locais.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.ZuneMusic",
+      "storeId": "9WZDNCRFJ3PT"
+    },
+    "AppxMicrosoft_BingSearch": {
+      "name": "Pesquisa Bing",
+      "description": "Integra\u00e7\u00e3o da pesquisa Bing ao Windows.",
+      "category": "Bing e servi\u00e7os web",
+      "packageId": "Microsoft.BingSearch",
+      "storeId": "9NZBF4GT040C"
+    },
+    "AppxMicrosoftCorporationII_QuickAssist": {
+      "name": "Assist\u00eancia R\u00e1pida",
+      "description": "Suporte remoto e compartilhamento de tela.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "MicrosoftCorporationII.QuickAssist",
+      "storeId": "9P7BP5VNWKX5"
+    },
+    "AppxMicrosoft_WindowsDevHome": {
+      "name": "Dev Home",
+      "description": "Painel para desenvolvedores.",
+      "category": "Ferramentas de desenvolvedor",
+      "packageId": "Microsoft.Windows.DevHome",
+      "storeId": "9N8MHTPHNGVV"
+    },
+    "AppxMicrosoft_WindowsCrossDevice": {
+      "name": "Dispositivos m\u00f3veis",
+      "description": "Conectividade em segundo plano com o celular pareado.",
+      "category": "Ecossistema Microsoft",
+      "packageId": "MicrosoftWindows.CrossDevice",
+      "storeId": "9NTXGKQ8P7N0"
+    },
+    "AppxMicrosoft_Todos": {
+      "name": "Microsoft To Do",
+      "description": "Listas de tarefas sincronizadas.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.Todos",
+      "storeId": "9NBLGGH5R558"
+    },
+    "AppxMicrosoft_PowerAutomateDesktop": {
+      "name": "Power Automate",
+      "description": "Automa\u00e7\u00e3o de tarefas repetitivas.",
+      "category": "Ferramentas de desenvolvedor",
+      "packageId": "Microsoft.PowerAutomateDesktop",
+      "storeId": "9NFTCH6J7FHV"
+    },
+    "AppxMicrosoft_YourPhone": {
+      "name": "Vincular ao Celular",
+      "description": "Sincroniza mensagens, notifica\u00e7\u00f5es e fotos do celular.",
+      "category": "Ecossistema Microsoft",
+      "packageId": "Microsoft.YourPhone",
+      "storeId": "9NMPJ99VJBWV"
+    },
+    "AppxMicrosoft_MicrosoftStickyNotes": {
+      "name": "Notas Autoadesivas",
+      "description": "Notas r\u00e1pidas na \u00e1rea de trabalho.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.MicrosoftStickyNotes",
+      "storeId": "9NBLGGH4QGHW"
+    },
+    "AppxMicrosoft_WindowsSoundRecorder": {
+      "name": "Gravador de Som",
+      "description": "Grava \u00e1udio do microfone.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.WindowsSoundRecorder",
+      "storeId": "9WZDNCRFHWKN"
+    },
+    "AppxMicrosoft_WindowsAlarms": {
+      "name": "Rel\u00f3gio",
+      "description": "Alarmes, timer, cron\u00f4metro e sess\u00f5es de foco.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.WindowsAlarms",
+      "storeId": "9WZDNCRFJ3PR"
+    },
+    "AppxMicrosoft_Paint": {
+      "name": "Paint",
+      "description": "Desenho e edi\u00e7\u00e3o b\u00e1sica de imagens.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.Paint",
+      "storeId": "9PCFS5B6T72H"
+    },
+    "AppxMicrosoft_WindowsNotepad": {
+      "name": "Bloco de Notas",
+      "description": "Editor de texto simples.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.WindowsNotepad",
+      "storeId": "9MSMLRH6LZF3"
+    },
+    "AppxMicrosoft_ScreenSketch": {
+      "name": "Ferramenta de Captura",
+      "description": "Captura e grava a tela.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.ScreenSketch",
+      "storeId": "9MZ95KL8MR0L"
+    },
+    "AppxMicrosoft_Copilot": {
+      "name": "Copilot",
+      "description": "Assistente de IA da Microsoft.",
+      "category": "Bing e servi\u00e7os web",
+      "packageId": "Microsoft.Copilot",
+      "storeId": "9NHT9RB2F4HD"
+    },
+    "AppxMicrosoft_WindowsCalculator": {
+      "name": "Calculadora",
+      "description": "Calculadora padr\u00e3o, cient\u00edfica e conversor.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.WindowsCalculator",
+      "storeId": "9WZDNCRFHVN5"
+    },
+    "AppxMicrosoft_WindowsCamera": {
+      "name": "C\u00e2mera",
+      "description": "Fotos e v\u00eddeos com a webcam.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.WindowsCamera",
+      "storeId": "9WZDNCRFJBBG"
+    },
+    "AppxMicrosoft_WindowsPhotos": {
+      "name": "Fotos",
+      "description": "Visualizador e editor b\u00e1sico de imagens.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.Windows.Photos",
+      "storeId": "9WZDNCRFJBH4"
+    },
+    "AppxMicrosoft_BingNews": {
+      "name": "Not\u00edcias",
+      "description": "Manchetes e not\u00edcias personalizadas.",
+      "category": "Bing e servi\u00e7os web",
+      "packageId": "Microsoft.BingNews",
+      "storeId": "9WZDNCRFHVFW"
+    },
+    "AppxMicrosoft_BingWeather": {
+      "name": "Clima",
+      "description": "Previs\u00e3o do tempo e radar.",
+      "category": "Bing e servi\u00e7os web",
+      "packageId": "Microsoft.BingWeather",
+      "storeId": "9WZDNCRFJ3Q2"
+    },
+    "AppxMicrosoft_GamingApp": {
+      "name": "App Xbox",
+      "description": "Biblioteca de jogos e Game Pass.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.GamingApp",
+      "storeId": "9MV0B5HZVK9Z"
+    },
+    "AppxMicrosoft_XboxGamingOverlay": {
+      "name": "Xbox Game Bar",
+      "description": "Sobreposi\u00e7\u00e3o de jogos (Win+G) com grava\u00e7\u00e3o e widgets.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.XboxGamingOverlay",
+      "storeId": "9NZKPSTSNW4P"
+    },
+    "AppxMicrosoft_XboxIdentityProvider": {
+      "name": "Xbox Identity Provider",
+      "description": "Login da conta Xbox em jogos.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.XboxIdentityProvider",
+      "storeId": "9WZDNCRD1HKW"
+    },
+    "AppxMicrosoft_XboxSpeechToTextOverlay": {
+      "name": "Xbox Fala para Texto",
+      "description": "Legendas e transcri\u00e7\u00e3o de voz em jogos.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.XboxSpeechToTextOverlay",
+      "storeId": ""
+    },
+    "AppxMicrosoft_Xbox_TCUI": {
+      "name": "Xbox TCUI",
+      "description": "Interface de conta Xbox usada por jogos.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.Xbox.TCUI",
+      "storeId": ""
+    },
+    "AppxMicrosoft_StartExperiencesApp": {
+      "name": "Start Experiences (Widgets)",
+      "description": "Alimenta o painel de Widgets.",
+      "category": "Bing e servi\u00e7os web",
+      "packageId": "Microsoft.StartExperiencesApp",
+      "storeId": "9PC1H9VN18CM"
+    },
+    "AppxMicrosoft_MicrosoftSolitaireCollection": {
+      "name": "Paci\u00eancia (Solitaire)",
+      "description": "Cole\u00e7\u00e3o de jogos de cartas.",
+      "category": "Xbox e jogos",
+      "packageId": "Microsoft.MicrosoftSolitaireCollection",
+      "storeId": ""
+    },
+    "AppxMicrosoft_ZuneVideo": {
+      "name": "Filmes e TV",
+      "description": "Player e loja de v\u00eddeos.",
+      "category": "Utilit\u00e1rios e produtividade",
+      "packageId": "Microsoft.ZuneVideo",
+      "storeId": "9WZDNCRFJ3P2"
+    }
+  },
+  "recommended": [
+    "AppxMicrosoft_WindowsFeedbackHub",
+    "AppxMicrosoft_GetHelp",
+    "AppxMicrosoft_MicrosoftOfficeHub",
+    "AppxMicrosoft_WindowsCalculator",
+    "AppxClipchamp_Clipchamp",
+    "AppxMicrosoft_WindowsAlarms",
+    "AppxMicrosoftCorporationII_QuickAssist",
+    "AppxMicrosoft_WindowsSoundRecorder",
+    "AppxMicrosoft_MicrosoftStickyNotes",
+    "AppxMicrosoft_Todos",
+    "AppxMicrosoft_MicrosoftSolitaireCollection",
+    "AppxMicrosoft_PowerAutomateDesktop",
+    "AppxMicrosoft_WindowsDevHome",
+    "AppxMicrosoft_BingWeather",
+    "AppxMicrosoft_StartExperiencesApp",
+    "AppxMicrosoft_BingNews",
+    "AppxMicrosoft_Copilot",
+    "AppxMicrosoft_BingSearch"
+  ]
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.dns = @'
+{
+  "Google": {
+    "BenchmarkEligible": true,
+    "Primary": "8.8.8.8",
+    "Secondary": "8.8.4.4",
+    "Primary6": "2001:4860:4860::8888",
+    "Secondary6": "2001:4860:4860::8844",
+    "DohTemplate": "https://dns.google/dns-query",
+    "name": "Google"
+  },
+  "Cloudflare": {
+    "BenchmarkEligible": true,
+    "Primary": "1.1.1.1",
+    "Secondary": "1.0.0.1",
+    "Primary6": "2606:4700:4700::1111",
+    "Secondary6": "2606:4700:4700::1001",
+    "DohTemplate": "https://cloudflare-dns.com/dns-query",
+    "name": "Cloudflare"
+  },
+  "Cloudflare_Malware": {
+    "Primary": "1.1.1.2",
+    "Secondary": "1.0.0.2",
+    "Primary6": "2606:4700:4700::1112",
+    "Secondary6": "2606:4700:4700::1002",
+    "DohTemplate": "https://security.cloudflare-dns.com/dns-query",
+    "name": "Cloudflare (bloqueia malware)"
+  },
+  "Cloudflare_Malware_Adult": {
+    "Primary": "1.1.1.3",
+    "Secondary": "1.0.0.3",
+    "Primary6": "2606:4700:4700::1113",
+    "Secondary6": "2606:4700:4700::1003",
+    "DohTemplate": "https://family.cloudflare-dns.com/dns-query",
+    "name": "Cloudflare (malware + adulto)"
+  },
+  "Open_DNS": {
+    "Primary": "208.67.222.222",
+    "Secondary": "208.67.220.220",
+    "Primary6": "2620:119:35::35",
+    "Secondary6": "2620:119:53::53",
+    "DohTemplate": "https://doh.opendns.com/dns-query",
+    "name": "OpenDNS"
+  },
+  "Quad9": {
+    "Primary": "9.9.9.9",
+    "Secondary": "149.112.112.112",
+    "Primary6": "2620:fe::fe",
+    "Secondary6": "2620:fe::9",
+    "DohTemplate": "https://dns.quad9.net/dns-query",
+    "name": "Quad9 (bloqueia malware)"
+  },
+  "AdGuard_Ads_Trackers": {
+    "Primary": "94.140.14.14",
+    "Secondary": "94.140.15.15",
+    "Primary6": "2a10:50c0::ad1:ff",
+    "Secondary6": "2a10:50c0::ad2:ff",
+    "DohTemplate": "https://dns.adguard-dns.com/dns-query",
+    "name": "AdGuard (bloqueia an\u00fancios)"
+  },
+  "AdGuard_Ads_Trackers_Malware_Adult": {
+    "Primary": "94.140.14.15",
+    "Secondary": "94.140.15.16",
+    "Primary6": "2a10:50c0::bad1:ff",
+    "Secondary6": "2a10:50c0::bad2:ff",
+    "DohTemplate": "https://family.adguard-dns.com/dns-query",
+    "name": "AdGuard Fam\u00edlia"
+  }
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.features = @'
+{
+  "FeatureDotNet": {
+    "name": ".NET Framework 2, 3 e 4",
+    "description": "Necess\u00e1rio para muitos programas e jogos antigos.",
+    "feature": [
+      "NetFx4-AdvSrvs",
+      "NetFx3"
+    ]
+  },
+  "FeatureHyperV": {
+    "name": "Hyper-V",
+    "description": "Virtualiza\u00e7\u00e3o da Microsoft para criar e gerenciar m\u00e1quinas virtuais.",
+    "feature": [
+      "Microsoft-Hyper-V-All"
+    ]
+  },
+  "FeatureLegacyMedia": {
+    "name": "Componentes de m\u00eddia legados",
+    "description": "Windows Media Player, DirectPlay e componentes de jogos antigos.",
+    "feature": [
+      "WindowsMediaPlayer",
+      "MediaPlayback",
+      "DirectPlay",
+      "LegacyComponents"
+    ]
+  },
+  "FeatureWSL": {
+    "name": "Subsistema do Windows para Linux (WSL)",
+    "description": "Roda programas Linux direto no Windows, sem m\u00e1quina virtual separada.",
+    "feature": [
+      "VirtualMachinePlatform",
+      "Microsoft-Windows-Subsystem-Linux"
+    ]
+  },
+  "FeatureNFS": {
+    "name": "Cliente NFS",
+    "description": "Acesso a pastas compartilhadas via Network File System.",
+    "feature": [
+      "ServicesForNFS-ClientOnly",
+      "ClientForNFS-Infrastructure",
+      "NFS-Administration"
+    ],
+    "invokeScript": [
+      "nfsadmin client stop",
+      "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\ClientForNFS\\CurrentVersion\\Default' -Name 'AnonymousUID' -Type DWord -Value 0",
+      "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\ClientForNFS\\CurrentVersion\\Default' -Name 'AnonymousGID' -Type DWord -Value 0",
+      "nfsadmin client start",
+      "nfsadmin client localhost config fileaccess=755 SecFlavors=+sys -krb5 -krb5i"
+    ]
+  },
+  "FeatureRegBackup": {
+    "name": "Backup di\u00e1rio do Registro",
+    "description": "Reativa o backup autom\u00e1tico do Registro todos os dias \u00e0s 00:30.",
+    "invokeScript": [
+      "New-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager' -Name 'EnablePeriodicBackup' -Type DWord -Value 1 -Force\nNew-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager' -Name 'BackupCount' -Type DWord -Value 2 -Force\n$action = New-ScheduledTaskAction -Execute 'schtasks' -Argument '/run /i /tn \"\\Microsoft\\Windows\\Registry\\RegIdleBackup\"'\n$trigger = New-ScheduledTaskTrigger -Daily -At 00:30\nRegister-ScheduledTask -Action $action -Trigger $trigger -TaskName 'AutoRegBackup' -Description 'Create System Registry Backups' -User 'System'"
+    ]
+  },
+  "FeatureEnableLegacyRecovery": {
+    "name": "Ativar recupera\u00e7\u00e3o F8 cl\u00e1ssica",
+    "description": "Ativa o menu de op\u00e7\u00f5es avan\u00e7adas de inicializa\u00e7\u00e3o com a tecla F8.",
+    "invokeScript": [
+      "bcdedit /set bootmenupolicy legacy"
+    ]
+  },
+  "FeatureDisableLegacyRecovery": {
+    "name": "Desativar recupera\u00e7\u00e3o F8 cl\u00e1ssica",
+    "description": "Volta ao menu de inicializa\u00e7\u00e3o padr\u00e3o do Windows.",
+    "invokeScript": [
+      "bcdedit /set bootmenupolicy standard"
+    ]
+  },
+  "FeatureSandbox": {
+    "name": "\u00c1rea Restrita do Windows (Sandbox)",
+    "description": "Uma m\u00e1quina virtual leve e descart\u00e1vel para testar programas com seguran\u00e7a. Requer Windows Pro ou superior.",
+    "feature": [
+      "Containers-DisposableClientVM"
+    ]
+  }
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.panels = @'
+{
+  "PanelControl": {
+    "name": "Painel de Controle",
+    "command": "control",
+    "icon": "\ue713"
+  },
+  "PanelComputer": {
+    "name": "Gerenciamento do Computador",
+    "command": "compmgmt.msc",
+    "icon": "\ue7f4"
+  },
+  "PanelNetwork": {
+    "name": "Conex\u00f5es de Rede",
+    "command": "ncpa.cpl",
+    "icon": "\ue968"
+  },
+  "PanelPower": {
+    "name": "Op\u00e7\u00f5es de Energia",
+    "command": "powercfg.cpl",
+    "icon": "\ue83f"
+  },
+  "PanelPrinter": {
+    "name": "Impressoras",
+    "command": "Start-Process 'shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}'",
+    "icon": "\ue749"
+  },
+  "PanelPrograms": {
+    "name": "Programas e Recursos",
+    "command": "appwiz.cpl",
+    "icon": "\ue71d"
+  },
+  "PanelRegion": {
+    "name": "Regi\u00e3o",
+    "command": "intl.cpl",
+    "icon": "\ue909"
+  },
+  "PanelSecurity": {
+    "name": "Seguran\u00e7a e Manuten\u00e7\u00e3o",
+    "command": "wscui.cpl",
+    "icon": "\ue72e"
+  },
+  "PanelSound": {
+    "name": "Som",
+    "command": "mmsys.cpl",
+    "icon": "\ue767"
+  },
+  "PanelSystem": {
+    "name": "Propriedades do Sistema",
+    "command": "sysdm.cpl",
+    "icon": "\ue770"
+  },
+  "PanelTimedate": {
+    "name": "Data e Hora",
+    "command": "timedate.cpl",
+    "icon": "\ue823"
+  },
+  "PanelFirewall": {
+    "name": "Firewall do Windows",
+    "command": "firewall.cpl",
+    "icon": "\ue785"
+  },
+  "PanelRestore": {
+    "name": "Restaura\u00e7\u00e3o do Sistema",
+    "command": "rstrui.exe",
+    "icon": "\ue777"
+  },
+  "PanelMouse": {
+    "name": "Mouse",
+    "command": "main.cpl",
+    "icon": "\ue962"
+  }
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.presets = @'
+{
+  "Recomendado": {
+    "description": "Ajustes seguros para qualquer PC.",
+    "tweaks": [
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDiskCleanup",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakRestorePoint",
+      "TweakTips",
+      "TweakAdvertisingID"
+    ]
+  },
+  "M\u00ednimo": {
+    "description": "S\u00f3 o essencial: telemetria, servi\u00e7os e apps patrocinados.",
+    "tweaks": [
+      "TweakConsumerFeatures",
+      "TweakWPBT",
+      "TweakServices",
+      "TweakTelemetry"
+    ]
+  },
+  "Jogos": {
+    "description": "Recomendado + ajustes de desempenho para jogos.",
+    "tweaks": [
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDiskCleanup",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakRestorePoint",
+      "TweakGameDVR",
+      "TweakFSO",
+      "TweakGamePriority",
+      "TweakMenuDelay",
+      "TweakStartupDelay"
+    ]
+  },
+  "Privacidade": {
+    "description": "Recomendado + todos os ajustes de privacidade.",
+    "tweaks": [
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDiskCleanup",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakRestorePoint",
+      "TweakAdvertisingID",
+      "TweakTailored",
+      "TweakFeedback",
+      "TweakTips",
+      "TweakLockScreenAds",
+      "TweakInking",
+      "TweakCopilot",
+      "TweakRecall",
+      "TweakErrorReporting"
+    ]
+  },
+  "Avan\u00e7ado": {
+    "description": "Para quem sabe o que est\u00e1 fazendo: remove OneDrive, IA, Widgets e mais.",
+    "tweaks": [
+      "TweakRestorePoint",
+      "TweakActivity",
+      "TweakConsumerFeatures",
+      "TweakDisableExplorerAutoDiscovery",
+      "TweakWPBT",
+      "TweakLocation",
+      "TweakServices",
+      "TweakTelemetry",
+      "TweakDeliveryOptimization",
+      "TweakDeleteTempFiles",
+      "TweakEndTaskOnTaskbar",
+      "TweakDisableStoreSearch",
+      "TweakRevertStartMenu",
+      "TweakWidget",
+      "TweakRemoveOneDrive",
+      "TweakWindowsAI",
+      "TweakRightClickMenu"
+    ]
+  }
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.toggles = @'
+{
+  "ToggleMouseAcceleration": {
+    "name": "Acelera\u00e7\u00e3o do mouse",
+    "description": "Faz o cursor se mover conforme a velocidade do movimento f\u00edsico do mouse. Muitos jogadores preferem desligar.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseSpeed",
+        "Value": "1",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseThreshold1",
+        "Value": "6",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseThreshold2",
+        "Value": "10",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleWindowSnapping": {
+    "name": "Ajuste de janelas (Snap)",
+    "description": "Encaixa janelas nas bordas da tela ao arrast\u00e1-las.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "WindowArrangementActive",
+        "Value": "1",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleScrollbars": {
+    "name": "Barras de rolagem sempre vis\u00edveis",
+    "description": "Ligado: barras de rolagem sempre aparecem. Desligado: o Windows as oculta quando n\u00e3o est\u00e3o em uso.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Accessibility",
+        "Name": "DynamicScrollbars",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleTaskView": {
+    "name": "Bot\u00e3o Vis\u00e3o de Tarefas",
+    "description": "Mostra ou oculta o bot\u00e3o Vis\u00e3o de Tarefas na barra de tarefas.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShowTaskViewButton",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleLongPaths": {
+    "name": "Caminhos longos",
+    "description": "Permite caminhos de arquivo com mais de 260 caracteres.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "LongPathsEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleLoginBlur": {
+    "name": "Desfoque na tela de login",
+    "description": "Aplica o efeito acr\u00edlico desfocado no fundo da tela de login.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "DisableAcrylicBackgroundOnLogon",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleTransparency": {
+    "name": "Efeitos de transpar\u00eancia",
+    "description": "Aplica transpar\u00eancia na barra de tarefas, menu Iniciar e janelas. Desligar economiza um pouco de GPU.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "Name": "EnableTransparency",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleExplorerThisPC": {
+    "name": "Explorador abre em Este Computador",
+    "description": "Abre o Explorador de Arquivos em Este Computador em vez da p\u00e1gina In\u00edcio.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "LaunchTo",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleVerboseLogon": {
+    "name": "Mensagens detalhadas ao iniciar",
+    "description": "Mostra mensagens detalhadas durante a inicializa\u00e7\u00e3o e o desligamento.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+        "Name": "VerboseStatus",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleGameMode": {
+    "name": "Modo de Jogo",
+    "description": "Faz o Windows priorizar recursos para jogos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\GameBar",
+        "Name": "AllowAutoGameMode",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\GameBar",
+        "Name": "AutoGameModeEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleHiddenFiles": {
+    "name": "Mostrar arquivos ocultos",
+    "description": "Exibe arquivos e pastas ocultos no Explorador.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "Hidden",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ToggleShowExt": {
+    "name": "Mostrar extens\u00f5es de arquivos",
+    "description": "Exibe as extens\u00f5es (.exe, .png, .pdf) no Explorador de Arquivos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "HideFileExt",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ComboMPO": {
+    "name": "Multiplane Overlay (MPO)",
+    "description": "Combina camadas de imagem na tela. Desativar pode resolver tremula\u00e7\u00e3o e travamentos em algumas placas de v\u00eddeo. Aplicado na hora.",
+    "type": "combo",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Dwm",
+        "Name": "OverlayTestMode",
+        "Type": "DWord",
+        "DefaultValue": "0",
+        "Values": {
+          "Ativado": "<RemoveEntry>",
+          "Desativado (compatibilidade)": "5",
+          "Totalmente desativado": "5"
+        }
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "Name": "DisableOverlays",
+        "Type": "DWord",
+        "DefaultValue": "0",
+        "Values": {
+          "Ativado": "<RemoveEntry>",
+          "Desativado (compatibilidade)": "<RemoveEntry>",
+          "Totalmente desativado": "1"
+        }
+      }
+    ],
+    "items": [
+      "Ativado",
+      "Desativado (compatibilidade)",
+      "Totalmente desativado"
+    ],
+    "itemDescriptions": {
+      "Ativado": "Comportamento padr\u00e3o do Windows.",
+      "Desativado (compatibilidade)": "Desativa o MPO pelo m\u00e9todo menos agressivo (OverlayTestMode=5).",
+      "Totalmente desativado": "Desativa o MPO pelo m\u00e9todo mais agressivo (OverlayTestMode=5 e DisableOverlays=1)."
+    }
+  },
+  "ToggleNewOutlook": {
+    "name": "Novo Outlook",
+    "description": "Usa a nova vers\u00e3o do aplicativo Outlook.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Office\\16.0\\Outlook\\Preferences",
+        "Name": "UseNewOutlook",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Office\\16.0\\Outlook\\Options\\General",
+        "Name": "HideNewOutlookToggle",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Office\\16.0\\Outlook\\Options\\General",
+        "Name": "DoNewOutlookAutoMigration",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Office\\16.0\\Outlook\\Preferences",
+        "Name": "NewOutlookMigrationUserSetting",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleNumLock": {
+    "name": "Num Lock ao ligar o PC",
+    "description": "Liga o Num Lock automaticamente ao iniciar o Windows.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKU:\\.Default\\Control Panel\\Keyboard",
+        "Name": "InitialKeyboardIndicators",
+        "Value": "2",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Keyboard",
+        "Name": "InitialKeyboardIndicators",
+        "Value": "2",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleBingSearch": {
+    "name": "Pesquisa Bing no menu Iniciar",
+    "description": "Mostra resultados da web (Bing) na pesquisa do Windows.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "Name": "BingSearchEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleBatteryPercentage": {
+    "name": "Porcentagem da bateria",
+    "description": "Mostra a porcentagem num\u00e9rica ao lado do \u00edcone da bateria.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "IsBatteryPercentageEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleDisableLockscreen": {
+    "name": "Pular a tela de bloqueio",
+    "description": "Vai direto para a tela de login ao ligar ou acordar o PC.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization",
+        "Name": "NoLockScreen",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "ToggleHideSettingsHome": {
+    "name": "P\u00e1gina In\u00edcio das Configura\u00e7\u00f5es",
+    "description": "Mostra a p\u00e1gina In\u00edcio no app Configura\u00e7\u00f5es.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "SettingsPageVisibility",
+        "Value": "show:home",
+        "Type": "String",
+        "OriginalValue": "hide:home",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleStartMenuRecommendations": {
+    "name": "Recomenda\u00e7\u00f5es no menu Iniciar",
+    "description": "Mostra a se\u00e7\u00e3o Recomendados no menu Iniciar. Desligar tamb\u00e9m desativa o Windows Spotlight na tela de bloqueio.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Start",
+        "Name": "HideRecommendedSection",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Education",
+        "Name": "IsEducationEnvironment",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer",
+        "Name": "HideRecommendedSection",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ToggleStandbyFix": {
+    "name": "Rede durante o modo de espera moderno",
+    "description": "Mant\u00e9m a rede conectada durante o modo de espera S0 em notebooks modernos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Policies\\Microsoft\\Power\\PowerSettings\\f15576e8-98b7-4186-b944-eafa664402d9",
+        "Name": "ACSettingIndex",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleClockSeconds": {
+    "name": "Segundos no rel\u00f3gio",
+    "description": "Mostra os segundos no rel\u00f3gio da barra de tarefas.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShowSecondsInSystemClock",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ToggleS3Sleep": {
+    "name": "Suspens\u00e3o S3",
+    "description": "Alterna entre o Modern Standby e a suspens\u00e3o S3 cl\u00e1ssica, que corta a energia da CPU.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power",
+        "Name": "PlatformAoAcOverride",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleStickyKeys": {
+    "name": "Teclas de Ader\u00eancia",
+    "description": "Ativa as Teclas de Ader\u00eancia ao apertar Shift cinco vezes.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Accessibility\\StickyKeys",
+        "Name": "Flags",
+        "Value": "506",
+        "Type": "DWord",
+        "OriginalValue": "58",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleDetailedBSoD": {
+    "name": "Tela azul detalhada",
+    "description": "Mostra mais informa\u00e7\u00f5es t\u00e9cnicas quando ocorre uma tela azul (BSoD).",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CrashControl",
+        "Name": "DisplayParameters",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CrashControl",
+        "Name": "DisableEmoticon",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleDarkMode": {
+    "name": "Tema escuro do Windows",
+    "description": "Usa o modo escuro no sistema e nos aplicativos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "Name": "AppsUseLightTheme",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "Name": "SystemUsesLightTheme",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate"
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate"
+    ]
+  },
+  "ToggleThisPCDesktop": {
+    "name": "\u00cdcone Este Computador na \u00e1rea de trabalho",
+    "description": "Mostra o \u00edcone Este Computador na \u00e1rea de trabalho.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+        "Name": "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate"
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate"
+    ]
+  },
+  "ToggleTaskbarSearch": {
+    "name": "\u00cdcone de pesquisa na barra de tarefas",
+    "description": "Mostra ou oculta o bot\u00e3o de pesquisa na barra de tarefas.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "Name": "SearchboxTaskbarMode",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleTaskbarAlignment": {
+    "name": "\u00cdcones centralizados na barra de tarefas",
+    "description": "Ligado: \u00edcones no centro. Desligado: \u00edcones \u00e0 esquerda, como no Windows 10.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarAl",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  }
+}
+'@ | ConvertFrom-Json
+
+$sync.configs.tweaks = @'
+{
+  "TweakRestorePoint": {
+    "name": "Criar ponto de restaura\u00e7\u00e3o",
+    "description": "Cria um ponto de restaura\u00e7\u00e3o do sistema antes de aplicar as altera\u00e7\u00f5es, para voc\u00ea poder voltar atr\u00e1s se algo der errado.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore",
+        "Name": "SystemRestorePointCreationFrequency",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1440"
+      }
+    ],
+    "invokeScript": [
+      "if (-not (Get-ComputerRestorePoint)) {\n    Enable-ComputerRestore -Drive $Env:SystemDrive\n}\n\nCheckpoint-Computer -Description \"Ponto de restauracao criado pelo WINSPEED\" -RestorePointType MODIFY_SETTINGS\nWrite-Host \"System Restore Point Created Successfully\" -ForegroundColor Green"
+    ]
+  },
+  "TweakDeleteTempFiles": {
+    "name": "Apagar arquivos tempor\u00e1rios",
+    "description": "Esvazia as pastas TEMP do usu\u00e1rio e do Windows.",
+    "category": "essencial",
+    "invokeScript": [
+      "# A temp folder always holds files something has open, including this run's own, and\n# the job layer counts a logged error as a failed step. Preserve PowerShell 7's\n# Windows PowerShell compatibility proxy modules (remoteIpMoProxy_*) so subsequent\n# tweaks calling Get-AppxPackage continue to work in the same session.\n$TempDirs = @($Env:Temp)\nif (-not [string]::IsNullOrWhiteSpace($Env:SystemRoot)) {\n    $TempDirs += Join-Path $Env:SystemRoot 'Temp'\n}\nforeach ($TempDir in $TempDirs) {\n    if (-not [string]::IsNullOrWhiteSpace($TempDir) -and (Test-Path -LiteralPath $TempDir -PathType Container -ErrorAction SilentlyContinue)) {\n        Get-ChildItem -LiteralPath $TempDir -Force -ErrorAction SilentlyContinue |\n            Where-Object Name -notlike 'remoteIpMoProxy_*' |\n            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\n    }\n}"
+    ]
+  },
+  "TweakPreventDeviceMetadataFromNetwork": {
+    "name": "Bloquear apps de dispositivos",
+    "description": "Impede a instala\u00e7\u00e3o autom\u00e1tica de apps e propagandas ao conectar dispositivos, como monitores e perif\u00e9ricos.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+        "Name": "PreventDeviceMetadataFromNetwork",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDeliveryOptimization": {
+    "name": "Desativar Otimiza\u00e7\u00e3o de Entrega",
+    "description": "Impede que o Windows use sua internet para enviar atualiza\u00e7\u00f5es a outros PCs da rede ou da internet.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+        "Name": "DODownloadMode",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakWPBT": {
+    "name": "Desativar WPBT",
+    "description": "Impede que o fabricante do PC execute ou instale programas automaticamente na inicializa\u00e7\u00e3o (tabela WPBT da BIOS).",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+        "Name": "DisableWpbtExecution",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakConsumerFeatures": {
+    "name": "Desativar apps patrocinados",
+    "description": "Impede a instala\u00e7\u00e3o autom\u00e1tica de apps promovidos (jogos, redes sociais) e reduz sugest\u00f5es da Store.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+        "Name": "DisableWindowsConsumerFeatures",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDisableExplorerAutoDiscovery": {
+    "name": "Desativar detec\u00e7\u00e3o autom\u00e1tica de pastas",
+    "description": "Impede o Explorador de adivinhar o tipo de cada pasta, deixando a navega\u00e7\u00e3o mais r\u00e1pida. Desativa o agrupamento autom\u00e1tico.",
+    "category": "essencial",
+    "invokeScript": [
+      "# Previously detected folders\n$bags = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\"\n\n# Folder types lookup table\n$bagMRU = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU\"\n\n# Save current folder views so undo can put them back\n$backup = \"$Env:LocalAppData\\WINSPEED\\FolderViews\"\n$hasBackup = Test-Path -LiteralPath \"$backup\\Saved\"\nif (!$hasBackup -and ((Test-Path -LiteralPath \"$backup\\Bags.reg\") -or (Test-Path -LiteralPath \"$backup\\BagMRU.reg\"))) {\n  Write-Warning \"The folder view backup in $backup is incomplete, leaving folder views untouched\"\n  return\n}\nif (!$hasBackup) {\n  New-Item -Path $backup -ItemType Directory -Force -ErrorAction Stop | Out-Null\n  $saved = $true\n  if (Test-Path $bags) {\n    reg export \"HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\" \"$backup\\Bags.reg\" /y | Out-Null\n    $saved = $LASTEXITCODE -eq 0\n  }\n  if ($saved -and (Test-Path $bagMRU)) {\n    reg export \"HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU\" \"$backup\\BagMRU.reg\" /y | Out-Null\n    $saved = $LASTEXITCODE -eq 0\n  }\n  if (!$saved) {\n    Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue\n    Write-Warning \"Could not back up folder views, leaving them untouched\"\n    return\n  }\n  # Also record an originally empty view database, and keep the first snapshot for retries\n  Set-Content -LiteralPath \"$backup\\Saved\" -Value 'Original folder views saved' -ErrorAction Stop\n  Write-Host \"Saved folder views to $backup\"\n}\n\n# Flush Explorer view database. Explorer creates these keys only after a folder\n# view has been saved, so skip them when missing or already removed\nif (Test-Path $bags) {\n  Remove-Item -Path $bags -Recurse -Force\n  Write-Host \"Removed $bags\"\n}\n\nif (Test-Path $bagMRU) {\n  Remove-Item -Path $bagMRU -Recurse -Force\n  Write-Host \"Removed $bagMRU\"\n}\n\n# Every folder\n$allFolders = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell\"\n\nif (!(Test-Path $allFolders)) {\n  New-Item -Path $allFolders -Force\n  Write-Host \"Created $allFolders\"\n}\n\n# Generic view\nNew-ItemProperty -Path $allFolders -Name \"FolderType\" -Value \"NotSpecified\" -PropertyType String -Force\nWrite-Host \"Set FolderType to NotSpecified\"\n\nWrite-Host Please sign out and back in, or restart your computer to apply the changes!"
+    ],
+    "undoScript": [
+      "# Previously detected folders\n$bags = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\"\n\n# Folder types lookup table\n$bagMRU = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU\"\n\n# Read the saved folder views once and check them before removing anything.\n# The checked copy is what gets imported, so the file can't be swapped in between\n$backup = \"$Env:LocalAppData\\WINSPEED\\FolderViews\"\nif (!(Test-Path -LiteralPath \"$backup\\Saved\") -and ((Test-Path -LiteralPath \"$backup\\Bags.reg\") -or (Test-Path -LiteralPath \"$backup\\BagMRU.reg\"))) {\n  Write-Warning \"The folder view backup in $backup is incomplete, leaving folder views untouched\"\n  return\n}\n$allowedKey = '^\\[HKEY_CURRENT_USER\\\\Software\\\\Classes\\\\Local Settings\\\\Software\\\\Microsoft\\\\Windows\\\\Shell\\\\(?:Bags|BagMRU)(?:\\\\[^\\]]*)?\\]\\s*$'\n$saved = @()\nforeach ($f in \"$backup\\Bags.reg\", \"$backup\\BagMRU.reg\") {\n  if (Test-Path -LiteralPath $f) {\n    $text = Get-Content -LiteralPath $f -Raw -ErrorAction Stop\n    if ($text -split \"`r?`n\" | Where-Object { $_.TrimStart().StartsWith(\"[\") -and $_.TrimStart() -notmatch $allowedKey }) {\n      Write-Warning \"Backup in $backup has unexpected keys, leaving folder views untouched\"\n      return\n    }\n    $saved += $text\n  }\n}\n\n# Flush Explorer view database. Explorer creates these keys only after a folder\n# view has been saved, so skip them when missing or already removed\nif (Test-Path $bags) {\n  Remove-Item -Path $bags -Recurse -Force\n  Write-Host \"Removed $bags\"\n}\n\nif (Test-Path $bagMRU) {\n  Remove-Item -Path $bagMRU -Recurse -Force\n  Write-Host \"Removed $bagMRU\"\n}\n\n# Put back the folder views saved when the tweak was applied\nif ($saved.Count -gt 0) {\n  $restored = $true\n  foreach ($text in $saved) {\n    # Only the admin that creates a file in Windows\\Temp can change it\n    $tmp = \"$Env:SystemRoot\\Temp\\WINSPEED-$([guid]::NewGuid()).reg\"\n    Set-Content -LiteralPath $tmp -Value $text -Encoding Unicode -ErrorAction Stop\n    reg import $tmp 2>&1 | Out-Null\n    $restored = $restored -and $LASTEXITCODE -eq 0\n    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue\n  }\n  if ($restored) {\n    Write-Host \"Restored folder views from $backup\"\n  } else {\n    Write-Warning \"Could not fully restore folder views, the backup is still in $backup\"\n  }\n} else {\n  Write-Host \"No saved folder views found, Explorer will use default views\"\n}\n\nWrite-Host Please sign out and back in, or restart your computer to apply the changes!"
+    ]
+  },
+  "TweakActivity": {
+    "name": "Desativar hist\u00f3rico de atividades",
+    "description": "Impede que o Windows publique ou envie suas atividades para a Microsoft, mantendo o hist\u00f3rico da \u00e1rea de transfer\u00eancia.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "EnableActivityFeed",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "PublishUserActivities",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "UploadUserActivities",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakLocation": {
+    "name": "Desativar rastreamento de localiza\u00e7\u00e3o",
+    "description": "Desliga o servi\u00e7o e as permiss\u00f5es de localiza\u00e7\u00e3o do Windows.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location",
+        "Name": "Value",
+        "Value": "Deny",
+        "Type": "String",
+        "OriginalValue": "Allow"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Sensor\\Overrides\\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}",
+        "Name": "SensorPermissionState",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\Maps",
+        "Name": "AutoUpdateEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "service": [
+      {
+        "Name": "lfsvc",
+        "StartupType": "Disabled",
+        "OriginalType": "Manual"
+      }
+    ]
+  },
+  "TweakDisableStoreSearch": {
+    "name": "Desativar resultados da Microsoft Store na pesquisa",
+    "description": "Bloqueia os cat\u00e1logos de pesquisa da Store no menu Iniciar. Pode afetar outras fun\u00e7\u00f5es da Store. Desfazer restaura as permiss\u00f5es salvas pelo WINSPEED.",
+    "category": "essencial",
+    "invokeScript": [
+      "Set-WSStoreSearch"
+    ],
+    "undoScript": [
+      "Set-WSStoreSearch -Undo"
+    ]
+  },
+  "TweakTelemetry": {
+    "name": "Desativar telemetria",
+    "description": "Desativa a coleta e o envio de dados de diagn\u00f3stico para a Microsoft.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "Name": "Enabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+        "Name": "TailoredExperiencesWithDiagnosticDataEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy",
+        "Name": "HasAccepted",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Input\\TIPC",
+        "Name": "Enabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitInkCollection",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitTextCollection",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization\\TrainedDataStore",
+        "Name": "HarvestContacts",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Personalization\\Settings",
+        "Name": "AcceptedPrivacyPolicy",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection",
+        "Name": "AllowTelemetry",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "Start_TrackProgs",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "PublishUserActivities",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+        "Name": "NumberOfSIUFInPeriod",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+        "Name": "PeriodInNanoSeconds",
+        "Value": "<RemoveEntry>",
+        "Type": "QWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ],
+    "service": [
+      {
+        "Name": "diagtrack",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "WerSvc",
+        "StartupType": "Disabled",
+        "OriginalType": "Manual"
+      }
+    ],
+    "invokeScript": [
+      "# Disable Defender Auto Sample Submission\ntry {\n    Set-MpPreference -SubmitSamplesConsent 2 -ErrorAction Stop\n} catch {\n    # Skip Defender error 0x800106ba when its service is unavailable; other errors must fail.\n    if ($_.Exception.Message -notmatch '\\b0x800106ba\\b' -and $_.Exception.HResult -ne 0x800106BA) {\n        throw\n    }\n    Write-Warning 'Defender sample submission preference could not be changed; Defender may be unavailable or disabled.'\n    Write-WSLog -Level 'WARN' -Component 'Script' -Message 'Defender sample submission preference could not be changed; Defender may be unavailable or disabled.'\n}\n\n# Disable PowerShell 7 telemetry\n[Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '1', 'Machine')"
+    ],
+    "undoScript": [
+      "# Enable Defender Auto Sample Submission\ntry {\n    Set-MpPreference -SubmitSamplesConsent 1 -ErrorAction Stop\n} catch {\n    # Skip Defender error 0x800106ba when its service is unavailable; other errors must fail.\n    if ($_.Exception.Message -notmatch '\\b0x800106ba\\b' -and $_.Exception.HResult -ne 0x800106BA) {\n        throw\n    }\n    Write-Warning 'Defender sample submission preference could not be restored; Defender may be unavailable or disabled.'\n    Write-WSLog -Level 'WARN' -Component 'Script' -Message 'Defender sample submission preference could not be restored; Defender may be unavailable or disabled.'\n}\n\n# Enable PowerShell 7 telemetry\n[Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '', 'Machine')"
+    ]
+  },
+  "TweakDiskCleanup": {
+    "name": "Executar Limpeza de Disco",
+    "description": "Executa a Limpeza de Disco no C: e remove arquivos de atualiza\u00e7\u00f5es antigas. Pode demorar.",
+    "category": "essencial",
+    "invokeScript": [
+      "cleanmgr.exe /d C: /VERYLOWDISK\nDism.exe /online /Cleanup-Image /StartComponentCleanup /ResetBase"
+    ]
+  },
+  "TweakEndTaskOnTaskbar": {
+    "name": "Finalizar tarefa com bot\u00e3o direito",
+    "description": "Adiciona a op\u00e7\u00e3o 'Finalizar tarefa' ao clicar com o bot\u00e3o direito em um app na barra de tarefas.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
+        "Name": "TaskbarEndTask",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakWidget": {
+    "name": "Remover Widgets",
+    "description": "Remove o painel de Widgets (not\u00edcias e clima) da barra de tarefas.",
+    "category": "essencial",
+    "invokeScript": [
+      "# Sometimes if you dont stop the Widgets process the removal may fail\n\nGet-Process *Widget* | Stop-Process\nGet-AppxPackage Microsoft.WidgetsPlatformRuntime -AllUsers | Remove-AppxPackage -AllUsers\nGet-AppxPackage MicrosoftWindows.Client.WebExperience -AllUsers | Remove-AppxPackage -AllUsers\n\nInvoke-WSExplorerUpdate -action \"restart\"\nWrite-Host \"Removed widgets\""
+    ]
+  },
+  "TweakServices": {
+    "name": "Servi\u00e7os em modo Manual",
+    "description": "Coloca dezenas de servi\u00e7os que n\u00e3o precisam iniciar com o Windows em modo Manual. Eles continuam funcionando quando forem necess\u00e1rios.",
+    "category": "essencial",
+    "service": [
+      {
+        "Name": "CscService",
+        "StartupType": "Disabled",
+        "OriginalType": "Manual"
+      },
+      {
+        "Name": "DiagTrack",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "MapsBroker",
+        "StartupType": "Manual",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "StorSvc",
+        "StartupType": "Manual",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "SharedAccess",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      }
+    ]
+  },
+  "TweakCopilot": {
+    "name": "Desativar Copilot (sem remover)",
+    "description": "Desliga o Copilot e esconde o bot\u00e3o, sem desinstalar nada. Para remover toda a IA, use o ajuste avan\u00e7ado.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "Name": "TurnOffWindowsCopilot",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "Name": "TurnOffWindowsCopilot",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShowCopilotButton",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakAdvertisingID": {
+    "name": "Desativar ID de publicidade",
+    "description": "Impede que apps usem um identificador para mostrar an\u00fancios personalizados.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "Name": "Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo",
+        "Name": "DisabledByGroupPolicy",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRecall": {
+    "name": "Desativar Recall (capturas de tela da IA)",
+    "description": "Impede que o Windows tire capturas peri\u00f3dicas da tela para o recurso Recall.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "Name": "DisableAIDataAnalysis",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "Name": "DisableAIDataAnalysis",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakErrorReporting": {
+    "name": "Desativar Relat\u00f3rio de Erros do Windows",
+    "description": "N\u00e3o envia relat\u00f3rios de travamentos de programas para a Microsoft.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting",
+        "Name": "Disabled",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakLockScreenAds": {
+    "name": "Desativar an\u00fancios na tela de bloqueio",
+    "description": "Remove curiosidades, dicas e propagandas da tela de bloqueio.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "RotatingLockScreenOverlayEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-338387Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakInking": {
+    "name": "Desativar coleta de escrita e digita\u00e7\u00e3o",
+    "description": "Impede o envio do que voc\u00ea digita e escreve \u00e0 m\u00e3o para melhorar o reconhecimento da Microsoft.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitInkCollection",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitTextCollection",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization\\TrainedDataStore",
+        "Name": "HarvestContacts",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Personalization\\Settings",
+        "Name": "AcceptedPrivacyPolicy",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakTips": {
+    "name": "Desativar dicas, sugest\u00f5es e an\u00fancios do Windows",
+    "description": "Remove sugest\u00f5es nas Configura\u00e7\u00f5es, dicas do sistema e a tela 'Vamos concluir a configura\u00e7\u00e3o do seu dispositivo'.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-338388Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-338389Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-353694Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-353696Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SystemPaneSuggestionsEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SoftLandingEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement",
+        "Name": "ScoobeSystemSettingEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakTailored": {
+    "name": "Desativar experi\u00eancias personalizadas",
+    "description": "Impede a Microsoft de usar seus dados de diagn\u00f3stico para dicas e an\u00fancios personalizados.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+        "Name": "TailoredExperiencesWithDiagnosticDataEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakFeedback": {
+    "name": "Desativar pedidos de feedback",
+    "description": "O Windows deixa de pedir sua opini\u00e3o em notifica\u00e7\u00f5es.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+        "Name": "NumberOfSIUFInPeriod",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+        "Name": "DoNotShowFeedbackNotifications",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakHAGS": {
+    "name": "Ativar agendamento de GPU acelerado por hardware",
+    "description": "Deixa a placa de v\u00eddeo gerenciar a pr\u00f3pria mem\u00f3ria, reduzindo lat\u00eancia. Requer GPU e driver compat\u00edveis. Reinicie ap\u00f3s aplicar.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "Name": "HwSchMode",
+        "Type": "DWord",
+        "Value": "2",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakGameDVR": {
+    "name": "Desativar Game DVR (grava\u00e7\u00e3o em segundo plano)",
+    "description": "Desliga a grava\u00e7\u00e3o autom\u00e1tica de jogos do Xbox Game Bar, que consome CPU e GPU.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+        "Name": "AppCaptureEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
+        "Name": "AllowGameDVR",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakPowerThrottling": {
+    "name": "Desativar Power Throttling",
+    "description": "Impede o Windows de limitar a CPU de programas em segundo plano. N\u00e3o recomendado para notebooks na bateria.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling",
+        "Name": "PowerThrottlingOff",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakFSO": {
+    "name": "Desativar otimiza\u00e7\u00f5es de tela cheia",
+    "description": "Usa a tela cheia exclusiva nos jogos, o que pode reduzir o input lag em alguns t\u00edtulos.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_FSEBehaviorMode",
+        "Type": "DWord",
+        "Value": "2",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_HonorUserFSEBehaviorMode",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_FSEBehavior",
+        "Type": "DWord",
+        "Value": "2",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_DXGIHonorFSEWindowsCompatible",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakMenuDelay": {
+    "name": "Menus e janelas mais r\u00e1pidos",
+    "description": "Reduz o atraso de abertura dos menus e o tempo de espera para fechar apps travados.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "MenuShowDelay",
+        "Type": "String",
+        "Value": "50",
+        "OriginalValue": "400"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "HungAppTimeout",
+        "Type": "String",
+        "Value": "2000",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "WaitToKillAppTimeout",
+        "Type": "String",
+        "Value": "2000",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakGamePriority": {
+    "name": "Prioridade multim\u00eddia para jogos",
+    "description": "Reserva menos CPU para tarefas de fundo e d\u00e1 prioridade alta de CPU e GPU para jogos.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+        "Name": "SystemResponsiveness",
+        "Type": "DWord",
+        "Value": "10",
+        "OriginalValue": "20"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+        "Name": "NetworkThrottlingIndex",
+        "Type": "DWord",
+        "Value": "4294967295",
+        "OriginalValue": "10"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "GPU Priority",
+        "Type": "DWord",
+        "Value": "8",
+        "OriginalValue": "8"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "Priority",
+        "Type": "DWord",
+        "Value": "6",
+        "OriginalValue": "2"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "Scheduling Category",
+        "Type": "String",
+        "Value": "High",
+        "OriginalValue": "Medium"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "SFIO Priority",
+        "Type": "String",
+        "Value": "High",
+        "OriginalValue": "Normal"
+      }
+    ]
+  },
+  "TweakStartupDelay": {
+    "name": "Remover atraso dos apps de inicializa\u00e7\u00e3o",
+    "description": "Faz os programas de inicializa\u00e7\u00e3o abrirem logo ap\u00f3s o login, sem a espera padr\u00e3o do Windows.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize",
+        "Name": "StartupDelayInMSec",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakLogiBlock": {
+    "name": "Bloquear assistente de download da Logitech",
+    "description": "Bloqueia o Logi Download Assistant que o Windows Update reinstala junto com drivers Logitech.",
+    "category": "avancado",
+    "invokeScript": [
+      "Stop-Process -Name \"logi_download_assistant\" -Force -ErrorAction SilentlyContinue\n\n$ProgramFiles64 = if ($Env:ProgramW6432) { $Env:ProgramW6432 } else { $Env:ProgramFiles }\n$LogiPath = \"$ProgramFiles64\\LogiDownloadAssistant\"\n\nif (Test-Path $LogiPath) {\n  Remove-Item $LogiPath\\* -Recurse -Force\n} else {\n  New-Item -Path $LogiPath -ItemType Directory\n}\n\nicacls $LogiPath /deny \"*S-1-1-0:(W)\"\nif ($LASTEXITCODE -ne 0) { throw \"icacls failed to deny write access on $LogiPath (exit code $LASTEXITCODE)\" }"
+    ],
+    "undoScript": [
+      "$ProgramFiles64 = if ($Env:ProgramW6432) { $Env:ProgramW6432 } else { $Env:ProgramFiles }\n$LogiPath = \"$ProgramFiles64\\LogiDownloadAssistant\"\n\nif (Test-Path $LogiPath) {\n  icacls $LogiPath /remove:d \"*S-1-1-0\"\n  if ($LASTEXITCODE -ne 0) { throw \"icacls failed to remove the write-deny rule on $LogiPath (exit code $LASTEXITCODE)\" }\n}"
+    ]
+  },
+  "TweakRazerBlock": {
+    "name": "Bloquear instala\u00e7\u00e3o autom\u00e1tica da Razer",
+    "description": "Bloqueia a instala\u00e7\u00e3o autom\u00e1tica de software da Razer. O hardware funciona normalmente sem ele.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DriverSearching",
+        "Name": "SearchOrderConfig",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Device Installer",
+        "Name": "DisableCoInstallers",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "invokeScript": [
+      "$RazerPath = \"$Env:SystemRoot\\Installer\\Razer\"\n\nif (Test-Path $RazerPath) {\n  Remove-Item $RazerPath\\* -Recurse -Force\n} else {\n  New-Item -Path $RazerPath -ItemType Directory\n}\n\nicacls $RazerPath /deny \"*S-1-1-0:(W)\""
+    ],
+    "undoScript": [
+      "icacls \"$Env:SystemRoot\\Installer\\Razer\" /remove:d *S-1-1-0"
+    ]
+  },
+  "TweakBlockAdobeNet": {
+    "name": "Bloquear servidores da Adobe",
+    "description": "Bloqueia, via arquivo hosts, conex\u00f5es com servidores de ativa\u00e7\u00e3o e telemetria da Adobe. Cr\u00e9dito: Ruddernation-Designs.",
+    "category": "avancado",
+    "invokeScript": [
+      "$hostsUrl = Invoke-RestMethod -Uri https://github.com/Ruddernation-Designs/Adobe-URL-Block-List/raw/refs/heads/master/hosts\nAdd-Content -Path \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" -Value $hostsUrl\n\nipconfig /flushdns\nWrite-Host 'Added Adobe url block list from host file'"
+    ],
+    "undoScript": [
+      "Set-Content \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" (\n    (Get-Content \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\") -join \"`n\" -replace '(?s)#New Ver.*', ''\n)\n\nipconfig /flushdns\nWrite-Host 'Removed Adobe url block list from host file'"
+    ]
+  },
+  "TweakDisableBitLocker": {
+    "name": "Desativar BitLocker",
+    "description": "Desativa a criptografia BitLocker da unidade do sistema. Guarde sua chave de recupera\u00e7\u00e3o antes.",
+    "category": "avancado",
+    "invokeScript": [
+      "$bitLockerVolume = Get-BitLockerVolume -MountPoint $Env:SystemDrive -ErrorAction Stop\n\nif ($bitLockerVolume.VolumeStatus -eq 'FullyDecrypted') {\n    Write-Host \"BitLocker is already disabled on $($Env:SystemDrive).\"\n} else {\n    Disable-BitLocker -MountPoint $Env:SystemDrive -ErrorAction Stop\n}"
+    ],
+    "undoScript": [
+      "Enable-BitLocker -MountPoint $Env:SystemDrive"
+    ]
+  },
+  "TweakDisableIPv6": {
+    "name": "Desativar IPv6",
+    "description": "Desativa o IPv6 em todas as placas de rede.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+        "Name": "DisabledComponents",
+        "Value": "255",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "invokeScript": [
+      "Disable-NetAdapterBinding -Name * -ComponentID ms_tcpip6"
+    ],
+    "undoScript": [
+      "Enable-NetAdapterBinding -Name * -ComponentID ms_tcpip6"
+    ]
+  },
+  "TweakStorage": {
+    "name": "Desativar Sensor de Armazenamento",
+    "description": "Impede que o Windows apague arquivos tempor\u00e1rios e da lixeira automaticamente.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy",
+        "Name": "01",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakTeredo": {
+    "name": "Desativar Teredo",
+    "description": "Desativa o t\u00fanel Teredo (IPv6), que pode aumentar a lat\u00eancia. Alguns jogos podem precisar dele.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+        "Name": "DisabledComponents",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "invokeScript": [
+      "netsh interface teredo set state disabled"
+    ],
+    "undoScript": [
+      "netsh interface teredo set state default"
+    ]
+  },
+  "TweakDisableBGapps": {
+    "name": "Desativar apps em segundo plano",
+    "description": "Impede que apps da Microsoft Store rodem em segundo plano.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications",
+        "Name": "GlobalUserDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakReservedStorage": {
+    "name": "Desativar armazenamento reservado",
+    "description": "Libera de 7 a 10 GB reservados para atualiza\u00e7\u00f5es. Recomendado s\u00f3 para discos pequenos; reative antes de grandes atualiza\u00e7\u00f5es.",
+    "category": "avancado",
+    "invokeScript": [
+      "DISM /Online /Set-ReservedStorageState /State:Disabled"
+    ],
+    "undoScript": [
+      "DISM /Online /Set-ReservedStorageState /State:Enabled"
+    ]
+  },
+  "TweakDisableWarningForUnsignedRdp": {
+    "name": "Desativar aviso de arquivos RDP n\u00e3o assinados",
+    "description": "Remove os avisos exibidos ao abrir arquivos de \u00c1rea de Trabalho Remota (.rdp) n\u00e3o assinados.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client",
+        "Name": "RedirectionWarningDialogVersion",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Terminal Server Client",
+        "Name": "RdpLaunchConsentAccepted",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakSvcHostSplitting": {
+    "name": "Desativar divis\u00e3o do svchost.exe",
+    "description": "Agrupa os servi\u00e7os em menos processos svchost.exe, reduzindo o uso de mem\u00f3ria. Indicado para PCs com 12 GB de RAM ou menos. Pode interferir nos servi\u00e7os do Xbox. Reinicie ap\u00f3s aplicar.",
+    "category": "avancado",
+    "invokeScript": [
+      "# A threshold above the physical memory disables svchost service splitting\n$Memory = (Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum / 1KB\nSet-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\" -Name SvcHostSplitThresholdInKB -Value $Memory -Type DWord"
+    ],
+    "undoScript": [
+      "# Windows client default (0x380000): splitting back on\nSet-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\" -Name SvcHostSplitThresholdInKB -Value 3670016 -Type DWord -Force"
+    ]
+  },
+  "TweakWindowsAI": {
+    "name": "Desativar e remover IA do Windows",
+    "description": "Remove e desativa Copilot, Recall e demais recursos e pacotes de IA do Windows.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "SettingsPageVisibility",
+        "Value": "hide:aicomponents",
+        "Type": "String",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\WindowsNotepad",
+        "Name": "DisableAIFeatures",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ],
+    "invokeScript": [
+      "$Appx = (Get-AppxPackage MicrosoftWindows.Client.CoreAI).PackageFullName\n$Sid = (Get-LocalUser $Env:UserName).Sid.Value\n\nNew-Item \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\EndOfLife\\$Sid\\$Appx\" -Force\n\nGet-AppxPackage -AllUsers \"*Copilot*\" | Remove-AppxPackage -AllUsers\nwinget uninstall -e --name \"Copilot\" --silent --force --accept-source-agreements 2>$null\nGet-AppxPackage -AllUsers Microsoft.MicrosoftOfficeHub | Remove-AppxPackage -AllUsers\n\nif ($Appx) {\n    Remove-AppxPackage $Appx\n}\n\n# WSAIFabricSvc only exists on some Windows 11 builds; without the guard a\n# missing service aborts the rest of this script block and Recall stays enabled\nif (Get-Service -Name WSAIFabricSvc -ErrorAction SilentlyContinue) {\n    Set-Service -Name WSAIFabricSvc -StartupType Disabled\n}\n# Store/MSIX PowerShell 7 can hang or fail COM activation in DISM.\n$RecallCommand = {\n    Disable-WindowsOptionalFeature -FeatureName Recall -Online -NoRestart -ErrorAction Stop | Out-Null\n}\n$RecallOutput = powershell.exe -NoProfile -NonInteractive -Command $RecallCommand 2>&1\nif ($LASTEXITCODE -ne 0) {\n    throw \"Failed to disable Recall (exit code $LASTEXITCODE): $(($RecallOutput | Out-String).Trim())\"\n}\n$RecallOutput | ForEach-Object { Write-Host $_ }\n\nWrite-Host \"Windows AI Disabled\""
+    ]
+  },
+  "TweakHiber": {
+    "name": "Desativar hiberna\u00e7\u00e3o",
+    "description": "Desliga a hiberna\u00e7\u00e3o e libera v\u00e1rios GB do arquivo hiberfil.sys. Recomendado para desktops; em notebooks avalie antes.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\System\\CurrentControlSet\\Control\\Session Manager\\Power",
+        "Name": "HibernateEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+        "Name": "ShowHibernateOption",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "powercfg.exe /hibernate off"
+    ],
+    "undoScript": [
+      "powercfg.exe /hibernate on"
+    ]
+  },
+  "TweakDisableSearchIndexing": {
+    "name": "Desativar indexa\u00e7\u00e3o da pesquisa",
+    "description": "Para o servi\u00e7o Windows Search e reduz o uso de disco, \u00fatil em HDs mec\u00e2nicos. A pesquisa de arquivos fica bem mais lenta.",
+    "category": "avancado",
+    "service": [
+      {
+        "Name": "WSearch",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      }
+    ],
+    "invokeScript": [
+      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Disabled' -and $search.Status -ne 'Stopped') {\n        Stop-Service -Name WSearch -Force -ErrorAction Stop\n      }"
+    ],
+    "undoScript": [
+      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Automatic' -and $search.Status -ne 'Running') {\n        Start-Service -Name WSearch -ErrorAction Stop\n      }"
+    ]
+  },
+  "TweakDisableNotifications": {
+    "name": "Desativar notifica\u00e7\u00f5es e calend\u00e1rio",
+    "description": "Desativa todas as notifica\u00e7\u00f5es da bandeja do sistema, incluindo o calend\u00e1rio.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "Name": "DisableNotificationCenter",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+        "Name": "ToastEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakDisplay": {
+    "name": "Efeitos visuais para melhor desempenho",
+    "description": "Desliga anima\u00e7\u00f5es e efeitos visuais para deixar o sistema mais leve, mantendo fontes suavizadas.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "DragFullWindows",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "MenuShowDelay",
+        "Value": "200",
+        "Type": "String",
+        "OriginalValue": "400"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop\\WindowMetrics",
+        "Name": "MinAnimate",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Keyboard",
+        "Name": "KeyboardDelay",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ListviewAlphaSelect",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ListviewShadow",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarAnimations",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects",
+        "Name": "VisualFXSetting",
+        "Value": "3",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\DWM",
+        "Name": "EnableAeroPeek",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarMn",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "Set-ItemProperty -Path \"HKCU:\\Control Panel\\Desktop\" -Name \"UserPreferencesMask\" -Type Binary -Value ([byte[]](144,18,3,128,16,0,0,0))"
+    ],
+    "undoScript": [
+      "Remove-ItemProperty -Path \"HKCU:\\Control Panel\\Desktop\" -Name \"UserPreferencesMask\""
+    ]
+  },
+  "TweakEdgeDebloat": {
+    "name": "Limpar o Microsoft Edge",
+    "description": "Desativa telemetria, pop-ups, compras e outras distra\u00e7\u00f5es do Edge.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+        "Name": "CreateDesktopShortcutDefault",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "PersonalizationReportingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallBlocklist",
+        "Name": "1",
+        "Value": "ofefcgjbeghpigppfmkologfjadafddi",
+        "Type": "String",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "ShowRecommendationsEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "HideFirstRunExperience",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "UserFeedbackAllowed",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "ConfigureDoNotTrack",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "AlternateErrorPagesEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "EdgeCollectionsEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "EdgeShoppingAssistantEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "MicrosoftEdgeInsiderPromotionEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "ShowMicrosoftRewards",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "WebWidgetAllowed",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "DiagnosticData",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "EdgeAssetDeliveryServiceEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "WalletDonationEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "DefaultBrowserSettingsCampaignEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakBraveDebloat": {
+    "name": "Limpar o navegador Brave",
+    "description": "Desativa Brave Rewards, Leo IA, carteira cripto e VPN do Brave.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveRewardsDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveWalletDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveVPNDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveAIChatEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveStatsPingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveNewsDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveTalkDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "TorDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveP3AEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "UrlKeyedAnonymizedDataCollectionEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "SafeBrowsingExtendedReportingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "MetricsReportingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRevertStartMenu": {
+    "name": "Menu Iniciar no layout anterior",
+    "description": "Restaura o layout antigo do Menu Iniciar (anterior ao novo layout do 25H2). N\u00e3o funciona em vers\u00f5es mais novas do Windows.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\ControlSet001\\Control\\FeatureManagement\\Overrides\\8\\3036241548",
+        "Name": "EnabledState",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRightClickMenu": {
+    "name": "Menu de contexto cl\u00e1ssico",
+    "description": "Restaura o menu do bot\u00e3o direito completo (estilo Windows 10) no Explorador de Arquivos.",
+    "category": "avancado",
+    "invokeScript": [
+      "Set-WSClassicContextMenu"
+    ],
+    "undoScript": [
+      "Set-WSClassicContextMenu -Undo"
+    ]
+  },
+  "TweakIPv46": {
+    "name": "Preferir IPv4 ao IPv6",
+    "description": "D\u00e1 prefer\u00eancia ao IPv4, o que pode reduzir lat\u00eancia em redes onde o IPv6 n\u00e3o est\u00e1 configurado.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+        "Name": "DisabledComponents",
+        "Value": "32",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakUTC": {
+    "name": "Rel\u00f3gio em UTC (dual boot)",
+    "description": "Faz o Windows tratar o rel\u00f3gio da BIOS como UTC. Essencial para quem usa Windows e Linux no mesmo PC.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation",
+        "Name": "RealTimeIsUniversal",
+        "Value": "1",
+        "Type": "QWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakRemoveHomeAndGallery": {
+    "name": "Remover In\u00edcio e Galeria do Explorador",
+    "description": "Remove as se\u00e7\u00f5es In\u00edcio e Galeria do Explorador de Arquivos e abre em Este Computador.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+        "Name": "System.IsPinnedToNameSpaceTree",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+        "Name": "System.IsPinnedToNameSpaceTree",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "LaunchTo",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRemoveEdge": {
+    "name": "Remover o Microsoft Edge",
+    "description": "Desinstala o Edge usando o desinstalador oficial. Alguns recursos do Windows que dependem do Edge podem deixar de funcionar.",
+    "category": "avancado",
+    "invokeScript": [
+      "$EdgeAppDir = \"$Env:ProgramFiles (x86)\\Microsoft\\Edge\\Application\"\n$Path = $null\nif (Test-Path -LiteralPath $EdgeAppDir -ErrorAction Stop) {\n    $InstallerPattern = Join-Path $EdgeAppDir \"*\\Installer\\setup.exe\"\n    if (Test-Path -Path $InstallerPattern -ErrorAction Stop) {\n        $Path = Resolve-Path -Path $InstallerPattern -ErrorAction Stop | Select-Object -Last 1\n    }\n}\n\nif ($Path) {\n    New-Item -Path \"$Env:SystemRoot\\SystemApps\\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\\MicrosoftEdge.exe\" -Force\n    Start-Process -FilePath $Path -ArgumentList \"--uninstall --system-level --force-uninstall --delete-profile\" -Wait\n    Write-Host \"Microsoft Edge was removed\"\n} else {\n    Write-Host \"Microsoft Edge is not installed\"\n}"
+    ],
+    "undoScript": [
+      "Write-Host \"Installing Microsoft Edge...\"\nwinget install Microsoft.Edge --source winget"
+    ]
+  },
+  "TweakRemoveOneDrive": {
+    "name": "Remover o OneDrive",
+    "description": "Desinstala o OneDrive protegendo seus arquivos locais durante o processo.",
+    "category": "avancado",
+    "invokeScript": [
+      "$OneDriveSetupPath = $null\n$OneDriveStagingDir = $null\nif (-not [string]::IsNullOrWhiteSpace($Env:SystemRoot)) {\n    $OneDriveSetupPath = @(\n        (Join-Path $Env:SystemRoot \"System32\\OneDriveSetup.exe\"),\n        (Join-Path $Env:SystemRoot \"SysWOW64\\OneDriveSetup.exe\")\n    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1\n}\n\ntry {\n    if (-not $OneDriveSetupPath -and -not [string]::IsNullOrWhiteSpace($Env:SystemRoot) -and -not [string]::IsNullOrWhiteSpace($Env:LocalAppData)) {\n        $PerUserOneDriveRoot = Join-Path $Env:LocalAppData \"Microsoft\\OneDrive\"\n        if (Test-Path -LiteralPath $PerUserOneDriveRoot -PathType Container) {\n            $PerUserCandidates = @(Get-ChildItem -LiteralPath $PerUserOneDriveRoot -Directory -ErrorAction SilentlyContinue |\n                Where-Object { $v = $null; [version]::TryParse($_.Name, [ref]$v) } |\n                Sort-Object { [version]$_.Name } -Descending |\n                ForEach-Object { Join-Path $_.FullName \"OneDriveSetup.exe\" } |\n                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })\n\n            if ($PerUserCandidates.Count -gt 0) {\n                $OneDriveStagingDir = Join-Path $Env:SystemRoot (\"Temp\\WINSPEED_OneDriveSetup_\" + [guid]::NewGuid().ToString('N'))\n                [System.IO.Directory]::CreateDirectory($OneDriveStagingDir) | Out-Null\n                $StagingAcl = [System.Security.AccessControl.DirectorySecurity]::new()\n                $StagingAcl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access)\n                Set-Acl -LiteralPath $OneDriveStagingDir -AclObject $StagingAcl -ErrorAction Stop\n\n                $StagedSetupPath = Join-Path $OneDriveStagingDir \"OneDriveSetup.exe\"\n                foreach ($Candidate in $PerUserCandidates) {\n                    try {\n                        Copy-Item -LiteralPath $Candidate -Destination $StagedSetupPath -Force -ErrorAction Stop\n                        $sig = Get-AuthenticodeSignature -LiteralPath $StagedSetupPath -ErrorAction SilentlyContinue\n                        if ($sig -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match '(^|,\\s*)CN=Microsoft Corporation(,|$)') {\n                            $OneDriveSetupPath = $StagedSetupPath\n                            break\n                        }\n                    } catch {\n                        Write-Warning \"Skipping OneDrive uninstaller candidate '$Candidate': $($_.Exception.Message)\"\n                    }\n                    if (Test-Path -LiteralPath $StagedSetupPath -PathType Leaf) {\n                        try {\n                            [System.IO.File]::SetAttributes($StagedSetupPath, [System.IO.FileAttributes]::Normal)\n                            [System.IO.File]::Delete($StagedSetupPath)\n                        } catch { }\n                    }\n                }\n            }\n        }\n    }\n\n    if ($OneDriveSetupPath) {\n        $OneDrivePath = $Env:OneDrive\n        $OneDriveFolderExists = -not [string]::IsNullOrWhiteSpace($OneDrivePath) -and (Test-Path -LiteralPath $OneDrivePath -PathType Container -ErrorAction Stop)\n\n        if ($OneDriveFolderExists) {\n            $OneDriveAcl = Get-Acl -LiteralPath $OneDrivePath -ErrorAction Stop\n        } else {\n            Write-Host \"OneDrive folder is already absent; skipping folder permissions and cleanup.\"\n        }\n\n        try {\n            if ($OneDriveFolderExists) {\n                # Protect user files while the uninstaller runs.\n                icacls $OneDrivePath /deny \"*S-1-5-32-544:(D,DC)\"\n                if ($LASTEXITCODE -ne 0) { throw \"Unable to protect the OneDrive folder (icacls exit code $LASTEXITCODE).\" }\n            }\n\n            Write-Host \"Uninstalling OneDrive...\"\n            Start-Process -FilePath $OneDriveSetupPath -ArgumentList '/uninstall' -Wait -ErrorAction Stop\n\n            # Some of OneDrive files use explorer, and OneDrive uses FileCoAuth\n            Write-Host \"Removing leftover OneDrive Files...\"\n\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'FileCoAuth' -ErrorAction Stop | Stop-Process -ErrorAction Stop\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'Explorer' -ErrorAction Stop | Stop-Process -ErrorAction Stop\n\n            $OneDriveLeftovers = @(\"$Env:LocalAppData\\Microsoft\\OneDrive\", \"$Env:ProgramData\\Microsoft OneDrive\")\n            foreach ($LeftoverPath in $OneDriveLeftovers) {\n                if (Test-Path -LiteralPath $LeftoverPath -ErrorAction Stop) {\n                    Remove-Item -LiteralPath $LeftoverPath -Recurse -Force -ErrorAction Stop\n                }\n            }\n        } finally {\n            if ($OneDriveFolderExists) {\n                # Restore access even when uninstall or leftover cleanup fails.\n                Set-Acl -LiteralPath $OneDrivePath -AclObject $OneDriveAcl -ErrorAction Stop\n            }\n        }\n\n        if ($OneDriveFolderExists -and -not (Get-ChildItem -LiteralPath $OneDrivePath -Force -ErrorAction Stop)) {\n            # Refuse to delete if files appeared after the emptiness check.\n            [System.IO.Directory]::Delete($OneDrivePath, $false)\n            [Environment]::SetEnvironmentVariable('OneDrive', $null, 'User')\n        }\n    } else {\n        Write-Host \"OneDriveSetup.exe not found; skipping uninstaller and leftover cleanup.\"\n    }\n} finally {\n    if ($OneDriveStagingDir -and (Test-Path -LiteralPath $OneDriveStagingDir -PathType Container)) {\n        try {\n            foreach ($StagedEntry in [System.IO.Directory]::EnumerateFiles($OneDriveStagingDir, '*', [System.IO.SearchOption]::AllDirectories)) {\n                [System.IO.File]::SetAttributes($StagedEntry, [System.IO.FileAttributes]::Normal)\n            }\n            [System.IO.Directory]::Delete($OneDriveStagingDir, $true)\n        } catch {\n            Write-Warning \"Unable to remove temporary OneDrive staging directory '$OneDriveStagingDir': $($_.Exception.Message)\"\n        }\n    }\n}\n\n# OneSyncSvc is a per-user template; Get-Service only exposes user instances.\n# Skip the operation if this Windows installation has no template.\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Disabled\n}"
+    ],
+    "undoScript": [
+      "Write-Host \"Installing OneDrive\"\nwinget install Microsoft.Onedrive --source winget\n\n# Enable OneSyncSvc when the per-user service template exists\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Automatic\n}"
+    ]
+  }
+}
+'@ | ConvertFrom-Json
+
+$inputXML = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Name="MainWindow"
+        Title="WINSPEED"
+        Width="1280" Height="820" MinWidth="1040" MinHeight="660"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BgBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        FontSize="13"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        WindowStyle="None" ResizeMode="CanResize">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="56" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <!-- ===== Paleta (substitu&#xED;da em tempo real pela troca de tema) ===== -->
+        <SolidColorBrush x:Key="BgBrush" Color="#0E1016"/>
+        <SolidColorBrush x:Key="SidebarBrush" Color="#13161F"/>
+        <SolidColorBrush x:Key="CardBrush" Color="#191D28"/>
+        <SolidColorBrush x:Key="CardHoverBrush" Color="#212634"/>
+        <SolidColorBrush x:Key="InputBrush" Color="#11141C"/>
+        <SolidColorBrush x:Key="BorderBrush" Color="#272D3B"/>
+        <SolidColorBrush x:Key="TextBrush" Color="#ECEEF4"/>
+        <SolidColorBrush x:Key="SubTextBrush" Color="#9099AD"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#3B82F6"/>
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#5B97F8"/>
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#1A3B82F6"/>
+        <SolidColorBrush x:Key="AccentTextBrush" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="SuccessBrush" Color="#22C55E"/>
+        <SolidColorBrush x:Key="WarningBrush" Color="#F59E0B"/>
+        <SolidColorBrush x:Key="DangerBrush" Color="#EF4444"/>
+        <SolidColorBrush x:Key="SelectedBrush" Color="#202638"/>
+        <LinearGradientBrush x:Key="LogoBrush" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#3B82F6" Offset="0"/>
+            <GradientStop Color="#8B5CF6" Offset="1"/>
+        </LinearGradientBrush>
+        <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+        <!-- ===== Texto ===== -->
+        <Style x:Key="SubText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,18,0,10"/>
+        </Style>
+        <Style x:Key="Icon" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- ===== Cart&#xE3;o ===== -->
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="18"/>
+        </Style>
+
+        <!-- ===== ToolTip ===== -->
+        <Style TargetType="ToolTip">
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="MaxWidth" Value="380"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToolTip">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,7">
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== Bot&#xF5;es ===== -->
+        <Style x:Key="BaseButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="16,9"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource BaseButton}"/>
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource BaseButton}">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource BaseButton}">
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+        </Style>
+        <Style x:Key="GhostButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CloseButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E81123"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="LinkButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="Cp"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Cp" Property="Opacity" Value="0.75"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== Navega&#xE7;&#xE3;o lateral ===== -->
+        <Style x:Key="NavButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="GroupName" Value="Nav"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Height="40">
+                            <Grid>
+                                <Border x:Name="Indicator" Width="3" Height="18" CornerRadius="2" HorizontalAlignment="Left"
+                                        Background="{DynamicResource AccentBrush}" Visibility="Collapsed"/>
+                                <StackPanel Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource IconFont}" FontSize="16"
+                                               Width="20" VerticalAlignment="Center"/>
+                                    <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBrush}"/>
+                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="Ico" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="NavHeader" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="14,16,0,6"/>
+            <Setter Property="Opacity" Value="0.8"/>
+        </Style>
+
+        <!-- ===== Chips (filtros) ===== -->
+        <Style x:Key="Chip" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,0,8,8"/>
+            <Setter Property="Padding" Value="14,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="16" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== CheckBox ===== -->
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="Box" Width="20" Height="20" CornerRadius="5" BorderThickness="1.5"
+                                    BorderBrush="{DynamicResource SubTextBrush}" Background="Transparent" VerticalAlignment="Top" Margin="0,1,0,0">
+                                <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                           Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== Interruptor (toggle switch) ===== -->
+        <Style x:Key="ToggleSwitch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track" Width="44" Height="22" CornerRadius="11" BorderThickness="1.5"
+                                BorderBrush="{DynamicResource SubTextBrush}" Background="Transparent">
+                            <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="{DynamicResource SubTextBrush}"
+                                     HorizontalAlignment="Left" Margin="4,0,0,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Thumb" Property="Fill" Value="White"/>
+                                <Setter TargetName="Thumb" Property="Width" Value="14"/>
+                                <Setter TargetName="Thumb" Property="Height" Value="14"/>
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,3,0"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== Caixa de texto ===== -->
+        <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource InputBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== ComboBox ===== -->
+        <Style x:Key="ComboToggle" TargetType="ToggleButton">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{DynamicResource InputBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                            <TextBlock Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="{DynamicResource SubTextBrush}"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton Style="{StaticResource ComboToggle}" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" IsHitTestVisible="False"
+                                              Margin="12,0,32,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                                <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"
+                                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="320" Margin="0,4,0,0" Padding="4">
+                                    <ScrollViewer><ItemsPresenter/></ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="10,7">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== Barra de rolagem fina ===== -->
+        <Style x:Key="ThumbStyle" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="T" Background="{DynamicResource BorderBrush}" CornerRadius="4"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="T" Property="Background" Value="{DynamicResource SubTextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="MinWidth" Value="8"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.Thumb><Thumb Style="{StaticResource ThumbStyle}" Margin="1,2"/></Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="Height" Value="8"/>
+                    <Setter Property="MinHeight" Value="8"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Track x:Name="PART_Track" IsDirectionReversed="False">
+                                    <Track.Thumb><Thumb Style="{StaticResource ThumbStyle}" Margin="2,1"/></Track.Thumb>
+                                </Track>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- ===== Barra de progresso ===== -->
+        <Style TargetType="ProgressBar">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Height" Value="6"/>
+        </Style>
+    </Window.Resources>
+
+    <Border x:Name="RootBorder" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="244"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- ================= Barra lateral ================= -->
+            <Border Grid.Column="0" Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="22,18,16,8">
+                        <Border Width="38" Height="38" CornerRadius="11" Background="{StaticResource LogoBrush}">
+                            <TextBlock Text="&#xE945;" Style="{StaticResource Icon}" FontSize="20" Foreground="White"/>
+                        </Border>
+                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="WINSPEED" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}"/>
+                            <TextBlock Text="Otimizador do Windows" FontSize="11" Foreground="{DynamicResource SubTextBrush}"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel DockPanel.Dock="Bottom" Margin="14,6,14,14">
+                        <Border Background="{DynamicResource CardBrush}" CornerRadius="10" Padding="12,10" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock x:Name="ThemeLabel" Text="Tema escuro" FontWeight="SemiBold" FontSize="12"/>
+                                    <TextBlock x:Name="VersionLabel" Text="vers&#xE3;o" Style="{StaticResource SubText}" FontSize="11"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ThemeSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" IsChecked="True" VerticalAlignment="Center"
+                                          ToolTip="Alternar entre tema escuro e claro"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="NavPanel" Margin="12,0,12,0">
+                            <TextBlock Text="VIS&#xC3;O GERAL" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavHome" Content="In&#xED;cio" Tag="&#xE80F;" Style="{StaticResource NavButton}" IsChecked="True"/>
+                            <TextBlock Text="OTIMIZAR" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavApps" Content="Instalar apps" Tag="&#xE896;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavTweaks" Content="Ajustes" Tag="&#xE945;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavCustomize" Content="Personalizar" Tag="&#xE771;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavBloat" Content="Remover bloatware" Tag="&#xE74D;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavCleanup" Content="Limpeza" Tag="&#xEA99;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavStartup" Content="Inicializa&#xE7;&#xE3;o" Tag="&#xE7E8;" Style="{StaticResource NavButton}"/>
+                            <TextBlock Text="SISTEMA" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavUpdates" Content="Atualiza&#xE7;&#xF5;es" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavNetwork" Content="Rede e energia" Tag="&#xE968;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavSettings" Content="Configura&#xE7;&#xF5;es" Tag="&#xE713;" Style="{StaticResource NavButton}"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- ================= &#xC1;rea principal ================= -->
+            <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="76"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Cabe&#xE7;alho -->
+                <Grid Grid.Row="0" Margin="32,0,8,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,8,0,0">
+                        <TextBlock x:Name="PageTitle" Text="In&#xED;cio" FontSize="24" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display, Segoe UI"/>
+                        <TextBlock x:Name="PageSubtitle" Text="" Style="{StaticResource SubText}" FontSize="12.5" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Grid x:Name="SearchHost" Grid.Column="1" Width="300" VerticalAlignment="Center" Margin="0,8,16,0"
+                          WindowChrome.IsHitTestVisibleInChrome="True" Visibility="Collapsed">
+                        <TextBox x:Name="SearchBox" Padding="34,8,10,8"/>
+                        <TextBlock Text="&#xE721;" Style="{StaticResource Icon}" HorizontalAlignment="Left" Margin="12,0,0,0"
+                                   Foreground="{DynamicResource SubTextBrush}" IsHitTestVisible="False"/>
+                        <TextBlock x:Name="SearchPlaceholder" Text="Pesquisar..." Foreground="{DynamicResource SubTextBrush}"
+                                   VerticalAlignment="Center" Margin="36,0,0,0" IsHitTestVisible="False"/>
+                    </Grid>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Margin="0,8,0,0">
+                        <Button x:Name="BtnMinimize" Style="{StaticResource GhostButton}" ToolTip="Minimizar">
+                            <TextBlock Text="&#xE921;" Style="{StaticResource Icon}" FontSize="10"/>
+                        </Button>
+                        <Button x:Name="BtnMaximize" Style="{StaticResource GhostButton}" ToolTip="Maximizar">
+                            <TextBlock x:Name="MaximizeIcon" Text="&#xE922;" Style="{StaticResource Icon}" FontSize="10"/>
+                        </Button>
+                        <Button x:Name="BtnClose" Style="{StaticResource CloseButton}" ToolTip="Fechar">
+                            <TextBlock Text="&#xE8BB;" Style="{StaticResource Icon}" FontSize="10"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- P&#xE1;ginas (criadas pelo c&#xF3;digo) -->
+                <Grid x:Name="PageHost" Grid.Row="1" Margin="32,4,20,0"/>
+
+                <!-- Registro de atividades -->
+                <Border x:Name="LogPanel" Grid.Row="2" Height="190" Visibility="Collapsed" Margin="32,8,32,0"
+                        Background="{DynamicResource InputBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                    <TextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="NoWrap"
+                             FontFamily="Cascadia Mono, Consolas" FontSize="11.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                             VerticalContentAlignment="Top"/>
+                </Border>
+
+                <!-- Barra de status -->
+                <Border Grid.Row="3" Height="50" Margin="32,10,32,12" Background="{DynamicResource CardBrush}" CornerRadius="10"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                    <Grid Margin="16,0,8,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
+                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,6" FontWeight="Normal">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
+                                <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
+'@
+
+# ============================================================================
+#  Ponto de entrada
+# ============================================================================
+
+if ($Run) {
+    if (-not $Config) {
+        Write-Host "Use -Run junto com -Config <arquivo.json>." -ForegroundColor Red
+        return
+    }
+    Invoke-WSAutoRun -Path $Config
+    return
+}
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+Write-WSLog "WINSPEED $($sync.version) iniciado. PowerShell $($PSVersionTable.PSVersion)."
+Write-WSLog "Log salvo em $($sync.logFile)"
+
+Initialize-WSRunspacePool
+$window = Initialize-WSWindow
+
+$window.Add_ContentRendered({
+        if ($Config) {
+            try { Import-WSSelection -Path $Config } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel importar $Config : $($_.Exception.Message)" -Level ERROR }
+        }
+    })
+
+Show-WSPage -Name 'Home'
+$sync.Timer.Start()
+[void]$window.ShowDialog()
+
+# Encerramento
+$sync.Timer.Stop()
+foreach ($job in @($sync.Jobs)) { try { $job.PowerShell.Stop(); $job.PowerShell.Dispose() } catch { } }
+try { $sync.RunspacePool.Close(); $sync.RunspacePool.Dispose() } catch { }
+Write-Host "WINSPEED encerrado. At$([char]0x00E9) logo!" -ForegroundColor Cyan

@@ -1,0 +1,1423 @@
+{
+  "TweakRestorePoint": {
+    "name": "Criar ponto de restauração",
+    "description": "Cria um ponto de restauração do sistema antes de aplicar as alterações, para você poder voltar atrás se algo der errado.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore",
+        "Name": "SystemRestorePointCreationFrequency",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1440"
+      }
+    ],
+    "invokeScript": [
+      "if (-not (Get-ComputerRestorePoint)) {\n    Enable-ComputerRestore -Drive $Env:SystemDrive\n}\n\nCheckpoint-Computer -Description \"Ponto de restauracao criado pelo WINSPEED\" -RestorePointType MODIFY_SETTINGS\nWrite-Host \"System Restore Point Created Successfully\" -ForegroundColor Green"
+    ]
+  },
+  "TweakDeleteTempFiles": {
+    "name": "Apagar arquivos temporários",
+    "description": "Esvazia as pastas TEMP do usuário e do Windows.",
+    "category": "essencial",
+    "invokeScript": [
+      "# A temp folder always holds files something has open, including this run's own, and\n# the job layer counts a logged error as a failed step. Preserve PowerShell 7's\n# Windows PowerShell compatibility proxy modules (remoteIpMoProxy_*) so subsequent\n# tweaks calling Get-AppxPackage continue to work in the same session.\n$TempDirs = @($Env:Temp)\nif (-not [string]::IsNullOrWhiteSpace($Env:SystemRoot)) {\n    $TempDirs += Join-Path $Env:SystemRoot 'Temp'\n}\nforeach ($TempDir in $TempDirs) {\n    if (-not [string]::IsNullOrWhiteSpace($TempDir) -and (Test-Path -LiteralPath $TempDir -PathType Container -ErrorAction SilentlyContinue)) {\n        Get-ChildItem -LiteralPath $TempDir -Force -ErrorAction SilentlyContinue |\n            Where-Object Name -notlike 'remoteIpMoProxy_*' |\n            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\n    }\n}"
+    ]
+  },
+  "TweakPreventDeviceMetadataFromNetwork": {
+    "name": "Bloquear apps de dispositivos",
+    "description": "Impede a instalação automática de apps e propagandas ao conectar dispositivos, como monitores e periféricos.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+        "Name": "PreventDeviceMetadataFromNetwork",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDeliveryOptimization": {
+    "name": "Desativar Otimização de Entrega",
+    "description": "Impede que o Windows use sua internet para enviar atualizações a outros PCs da rede ou da internet.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+        "Name": "DODownloadMode",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakWPBT": {
+    "name": "Desativar WPBT",
+    "description": "Impede que o fabricante do PC execute ou instale programas automaticamente na inicialização (tabela WPBT da BIOS).",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+        "Name": "DisableWpbtExecution",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakConsumerFeatures": {
+    "name": "Desativar apps patrocinados",
+    "description": "Impede a instalação automática de apps promovidos (jogos, redes sociais) e reduz sugestões da Store.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+        "Name": "DisableWindowsConsumerFeatures",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDisableExplorerAutoDiscovery": {
+    "name": "Desativar detecção automática de pastas",
+    "description": "Impede o Explorador de adivinhar o tipo de cada pasta, deixando a navegação mais rápida. Desativa o agrupamento automático.",
+    "category": "essencial",
+    "invokeScript": [
+      "# Previously detected folders\n$bags = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\"\n\n# Folder types lookup table\n$bagMRU = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU\"\n\n# Save current folder views so undo can put them back\n$backup = \"$Env:LocalAppData\\WINSPEED\\FolderViews\"\n$hasBackup = Test-Path -LiteralPath \"$backup\\Saved\"\nif (!$hasBackup -and ((Test-Path -LiteralPath \"$backup\\Bags.reg\") -or (Test-Path -LiteralPath \"$backup\\BagMRU.reg\"))) {\n  Write-Warning \"The folder view backup in $backup is incomplete, leaving folder views untouched\"\n  return\n}\nif (!$hasBackup) {\n  New-Item -Path $backup -ItemType Directory -Force -ErrorAction Stop | Out-Null\n  $saved = $true\n  if (Test-Path $bags) {\n    reg export \"HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\" \"$backup\\Bags.reg\" /y | Out-Null\n    $saved = $LASTEXITCODE -eq 0\n  }\n  if ($saved -and (Test-Path $bagMRU)) {\n    reg export \"HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU\" \"$backup\\BagMRU.reg\" /y | Out-Null\n    $saved = $LASTEXITCODE -eq 0\n  }\n  if (!$saved) {\n    Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue\n    Write-Warning \"Could not back up folder views, leaving them untouched\"\n    return\n  }\n  # Also record an originally empty view database, and keep the first snapshot for retries\n  Set-Content -LiteralPath \"$backup\\Saved\" -Value 'Original folder views saved' -ErrorAction Stop\n  Write-Host \"Saved folder views to $backup\"\n}\n\n# Flush Explorer view database. Explorer creates these keys only after a folder\n# view has been saved, so skip them when missing or already removed\nif (Test-Path $bags) {\n  Remove-Item -Path $bags -Recurse -Force\n  Write-Host \"Removed $bags\"\n}\n\nif (Test-Path $bagMRU) {\n  Remove-Item -Path $bagMRU -Recurse -Force\n  Write-Host \"Removed $bagMRU\"\n}\n\n# Every folder\n$allFolders = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell\"\n\nif (!(Test-Path $allFolders)) {\n  New-Item -Path $allFolders -Force\n  Write-Host \"Created $allFolders\"\n}\n\n# Generic view\nNew-ItemProperty -Path $allFolders -Name \"FolderType\" -Value \"NotSpecified\" -PropertyType String -Force\nWrite-Host \"Set FolderType to NotSpecified\"\n\nWrite-Host Please sign out and back in, or restart your computer to apply the changes!"
+    ],
+    "undoScript": [
+      "# Previously detected folders\n$bags = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\"\n\n# Folder types lookup table\n$bagMRU = \"HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU\"\n\n# Read the saved folder views once and check them before removing anything.\n# The checked copy is what gets imported, so the file can't be swapped in between\n$backup = \"$Env:LocalAppData\\WINSPEED\\FolderViews\"\nif (!(Test-Path -LiteralPath \"$backup\\Saved\") -and ((Test-Path -LiteralPath \"$backup\\Bags.reg\") -or (Test-Path -LiteralPath \"$backup\\BagMRU.reg\"))) {\n  Write-Warning \"The folder view backup in $backup is incomplete, leaving folder views untouched\"\n  return\n}\n$allowedKey = '^\\[HKEY_CURRENT_USER\\\\Software\\\\Classes\\\\Local Settings\\\\Software\\\\Microsoft\\\\Windows\\\\Shell\\\\(?:Bags|BagMRU)(?:\\\\[^\\]]*)?\\]\\s*$'\n$saved = @()\nforeach ($f in \"$backup\\Bags.reg\", \"$backup\\BagMRU.reg\") {\n  if (Test-Path -LiteralPath $f) {\n    $text = Get-Content -LiteralPath $f -Raw -ErrorAction Stop\n    if ($text -split \"`r?`n\" | Where-Object { $_.TrimStart().StartsWith(\"[\") -and $_.TrimStart() -notmatch $allowedKey }) {\n      Write-Warning \"Backup in $backup has unexpected keys, leaving folder views untouched\"\n      return\n    }\n    $saved += $text\n  }\n}\n\n# Flush Explorer view database. Explorer creates these keys only after a folder\n# view has been saved, so skip them when missing or already removed\nif (Test-Path $bags) {\n  Remove-Item -Path $bags -Recurse -Force\n  Write-Host \"Removed $bags\"\n}\n\nif (Test-Path $bagMRU) {\n  Remove-Item -Path $bagMRU -Recurse -Force\n  Write-Host \"Removed $bagMRU\"\n}\n\n# Put back the folder views saved when the tweak was applied\nif ($saved.Count -gt 0) {\n  $restored = $true\n  foreach ($text in $saved) {\n    # Only the admin that creates a file in Windows\\Temp can change it\n    $tmp = \"$Env:SystemRoot\\Temp\\WINSPEED-$([guid]::NewGuid()).reg\"\n    Set-Content -LiteralPath $tmp -Value $text -Encoding Unicode -ErrorAction Stop\n    reg import $tmp 2>&1 | Out-Null\n    $restored = $restored -and $LASTEXITCODE -eq 0\n    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue\n  }\n  if ($restored) {\n    Write-Host \"Restored folder views from $backup\"\n  } else {\n    Write-Warning \"Could not fully restore folder views, the backup is still in $backup\"\n  }\n} else {\n  Write-Host \"No saved folder views found, Explorer will use default views\"\n}\n\nWrite-Host Please sign out and back in, or restart your computer to apply the changes!"
+    ]
+  },
+  "TweakActivity": {
+    "name": "Desativar histórico de atividades",
+    "description": "Impede que o Windows publique ou envie suas atividades para a Microsoft, mantendo o histórico da área de transferência.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "EnableActivityFeed",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "PublishUserActivities",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "UploadUserActivities",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakLocation": {
+    "name": "Desativar rastreamento de localização",
+    "description": "Desliga o serviço e as permissões de localização do Windows.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location",
+        "Name": "Value",
+        "Value": "Deny",
+        "Type": "String",
+        "OriginalValue": "Allow"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Sensor\\Overrides\\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}",
+        "Name": "SensorPermissionState",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\Maps",
+        "Name": "AutoUpdateEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "service": [
+      {
+        "Name": "lfsvc",
+        "StartupType": "Disabled",
+        "OriginalType": "Manual"
+      }
+    ]
+  },
+  "TweakDisableStoreSearch": {
+    "name": "Desativar resultados da Microsoft Store na pesquisa",
+    "description": "Bloqueia os catálogos de pesquisa da Store no menu Iniciar. Pode afetar outras funções da Store. Desfazer restaura as permissões salvas pelo WINSPEED.",
+    "category": "essencial",
+    "invokeScript": [
+      "Set-WSStoreSearch"
+    ],
+    "undoScript": [
+      "Set-WSStoreSearch -Undo"
+    ]
+  },
+  "TweakTelemetry": {
+    "name": "Desativar telemetria",
+    "description": "Desativa a coleta e o envio de dados de diagnóstico para a Microsoft.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "Name": "Enabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+        "Name": "TailoredExperiencesWithDiagnosticDataEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy",
+        "Name": "HasAccepted",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Input\\TIPC",
+        "Name": "Enabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitInkCollection",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitTextCollection",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization\\TrainedDataStore",
+        "Name": "HarvestContacts",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Personalization\\Settings",
+        "Name": "AcceptedPrivacyPolicy",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection",
+        "Name": "AllowTelemetry",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "Start_TrackProgs",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "PublishUserActivities",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+        "Name": "NumberOfSIUFInPeriod",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+        "Name": "PeriodInNanoSeconds",
+        "Value": "<RemoveEntry>",
+        "Type": "QWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ],
+    "service": [
+      {
+        "Name": "diagtrack",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "WerSvc",
+        "StartupType": "Disabled",
+        "OriginalType": "Manual"
+      }
+    ],
+    "invokeScript": [
+      "# Disable Defender Auto Sample Submission\ntry {\n    Set-MpPreference -SubmitSamplesConsent 2 -ErrorAction Stop\n} catch {\n    # Skip Defender error 0x800106ba when its service is unavailable; other errors must fail.\n    if ($_.Exception.Message -notmatch '\\b0x800106ba\\b' -and $_.Exception.HResult -ne 0x800106BA) {\n        throw\n    }\n    Write-Warning 'Defender sample submission preference could not be changed; Defender may be unavailable or disabled.'\n    Write-WSLog -Level 'WARN' -Component 'Script' -Message 'Defender sample submission preference could not be changed; Defender may be unavailable or disabled.'\n}\n\n# Disable PowerShell 7 telemetry\n[Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '1', 'Machine')"
+    ],
+    "undoScript": [
+      "# Enable Defender Auto Sample Submission\ntry {\n    Set-MpPreference -SubmitSamplesConsent 1 -ErrorAction Stop\n} catch {\n    # Skip Defender error 0x800106ba when its service is unavailable; other errors must fail.\n    if ($_.Exception.Message -notmatch '\\b0x800106ba\\b' -and $_.Exception.HResult -ne 0x800106BA) {\n        throw\n    }\n    Write-Warning 'Defender sample submission preference could not be restored; Defender may be unavailable or disabled.'\n    Write-WSLog -Level 'WARN' -Component 'Script' -Message 'Defender sample submission preference could not be restored; Defender may be unavailable or disabled.'\n}\n\n# Enable PowerShell 7 telemetry\n[Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '', 'Machine')"
+    ]
+  },
+  "TweakDiskCleanup": {
+    "name": "Executar Limpeza de Disco",
+    "description": "Executa a Limpeza de Disco no C: e remove arquivos de atualizações antigas. Pode demorar.",
+    "category": "essencial",
+    "invokeScript": [
+      "cleanmgr.exe /d C: /VERYLOWDISK\nDism.exe /online /Cleanup-Image /StartComponentCleanup /ResetBase"
+    ]
+  },
+  "TweakEndTaskOnTaskbar": {
+    "name": "Finalizar tarefa com botão direito",
+    "description": "Adiciona a opção 'Finalizar tarefa' ao clicar com o botão direito em um app na barra de tarefas.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
+        "Name": "TaskbarEndTask",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakWidget": {
+    "name": "Remover Widgets",
+    "description": "Remove o painel de Widgets (notícias e clima) da barra de tarefas.",
+    "category": "essencial",
+    "invokeScript": [
+      "# Sometimes if you dont stop the Widgets process the removal may fail\n\nGet-Process *Widget* | Stop-Process\nGet-AppxPackage Microsoft.WidgetsPlatformRuntime -AllUsers | Remove-AppxPackage -AllUsers\nGet-AppxPackage MicrosoftWindows.Client.WebExperience -AllUsers | Remove-AppxPackage -AllUsers\n\nInvoke-WSExplorerUpdate -action \"restart\"\nWrite-Host \"Removed widgets\""
+    ]
+  },
+  "TweakServices": {
+    "name": "Serviços em modo Manual",
+    "description": "Coloca dezenas de serviços que não precisam iniciar com o Windows em modo Manual. Eles continuam funcionando quando forem necessários.",
+    "category": "essencial",
+    "service": [
+      {
+        "Name": "CscService",
+        "StartupType": "Disabled",
+        "OriginalType": "Manual"
+      },
+      {
+        "Name": "DiagTrack",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "MapsBroker",
+        "StartupType": "Manual",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "StorSvc",
+        "StartupType": "Manual",
+        "OriginalType": "Automatic"
+      },
+      {
+        "Name": "SharedAccess",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      }
+    ]
+  },
+  "TweakCopilot": {
+    "name": "Desativar Copilot (sem remover)",
+    "description": "Desliga o Copilot e esconde o botão, sem desinstalar nada. Para remover toda a IA, use o ajuste avançado.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "Name": "TurnOffWindowsCopilot",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "Name": "TurnOffWindowsCopilot",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShowCopilotButton",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakAdvertisingID": {
+    "name": "Desativar ID de publicidade",
+    "description": "Impede que apps usem um identificador para mostrar anúncios personalizados.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "Name": "Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo",
+        "Name": "DisabledByGroupPolicy",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRecall": {
+    "name": "Desativar Recall (capturas de tela da IA)",
+    "description": "Impede que o Windows tire capturas periódicas da tela para o recurso Recall.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "Name": "DisableAIDataAnalysis",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "Name": "DisableAIDataAnalysis",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakErrorReporting": {
+    "name": "Desativar Relatório de Erros do Windows",
+    "description": "Não envia relatórios de travamentos de programas para a Microsoft.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting",
+        "Name": "Disabled",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakLockScreenAds": {
+    "name": "Desativar anúncios na tela de bloqueio",
+    "description": "Remove curiosidades, dicas e propagandas da tela de bloqueio.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "RotatingLockScreenOverlayEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-338387Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakInking": {
+    "name": "Desativar coleta de escrita e digitação",
+    "description": "Impede o envio do que você digita e escreve à mão para melhorar o reconhecimento da Microsoft.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitInkCollection",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+        "Name": "RestrictImplicitTextCollection",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\InputPersonalization\\TrainedDataStore",
+        "Name": "HarvestContacts",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Personalization\\Settings",
+        "Name": "AcceptedPrivacyPolicy",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakTips": {
+    "name": "Desativar dicas, sugestões e anúncios do Windows",
+    "description": "Remove sugestões nas Configurações, dicas do sistema e a tela 'Vamos concluir a configuração do seu dispositivo'.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-338388Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-338389Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-353694Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SubscribedContent-353696Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SystemPaneSuggestionsEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "Name": "SoftLandingEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement",
+        "Name": "ScoobeSystemSettingEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakTailored": {
+    "name": "Desativar experiências personalizadas",
+    "description": "Impede a Microsoft de usar seus dados de diagnóstico para dicas e anúncios personalizados.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+        "Name": "TailoredExperiencesWithDiagnosticDataEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakFeedback": {
+    "name": "Desativar pedidos de feedback",
+    "description": "O Windows deixa de pedir sua opinião em notificações.",
+    "category": "privacidade",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+        "Name": "NumberOfSIUFInPeriod",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+        "Name": "DoNotShowFeedbackNotifications",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakHAGS": {
+    "name": "Ativar agendamento de GPU acelerado por hardware",
+    "description": "Deixa a placa de vídeo gerenciar a própria memória, reduzindo latência. Requer GPU e driver compatíveis. Reinicie após aplicar.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "Name": "HwSchMode",
+        "Type": "DWord",
+        "Value": "2",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakGameDVR": {
+    "name": "Desativar Game DVR (gravação em segundo plano)",
+    "description": "Desliga a gravação automática de jogos do Xbox Game Bar, que consome CPU e GPU.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_Enabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+        "Name": "AppCaptureEnabled",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
+        "Name": "AllowGameDVR",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakPowerThrottling": {
+    "name": "Desativar Power Throttling",
+    "description": "Impede o Windows de limitar a CPU de programas em segundo plano. Não recomendado para notebooks na bateria.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling",
+        "Name": "PowerThrottlingOff",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakFSO": {
+    "name": "Desativar otimizações de tela cheia",
+    "description": "Usa a tela cheia exclusiva nos jogos, o que pode reduzir o input lag em alguns títulos.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_FSEBehaviorMode",
+        "Type": "DWord",
+        "Value": "2",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_HonorUserFSEBehaviorMode",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_FSEBehavior",
+        "Type": "DWord",
+        "Value": "2",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\System\\GameConfigStore",
+        "Name": "GameDVR_DXGIHonorFSEWindowsCompatible",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakMenuDelay": {
+    "name": "Menus e janelas mais rápidos",
+    "description": "Reduz o atraso de abertura dos menus e o tempo de espera para fechar apps travados.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "MenuShowDelay",
+        "Type": "String",
+        "Value": "50",
+        "OriginalValue": "400"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "HungAppTimeout",
+        "Type": "String",
+        "Value": "2000",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "WaitToKillAppTimeout",
+        "Type": "String",
+        "Value": "2000",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakGamePriority": {
+    "name": "Prioridade multimídia para jogos",
+    "description": "Reserva menos CPU para tarefas de fundo e dá prioridade alta de CPU e GPU para jogos.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+        "Name": "SystemResponsiveness",
+        "Type": "DWord",
+        "Value": "10",
+        "OriginalValue": "20"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+        "Name": "NetworkThrottlingIndex",
+        "Type": "DWord",
+        "Value": "4294967295",
+        "OriginalValue": "10"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "GPU Priority",
+        "Type": "DWord",
+        "Value": "8",
+        "OriginalValue": "8"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "Priority",
+        "Type": "DWord",
+        "Value": "6",
+        "OriginalValue": "2"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "Scheduling Category",
+        "Type": "String",
+        "Value": "High",
+        "OriginalValue": "Medium"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "Name": "SFIO Priority",
+        "Type": "String",
+        "Value": "High",
+        "OriginalValue": "Normal"
+      }
+    ]
+  },
+  "TweakStartupDelay": {
+    "name": "Remover atraso dos apps de inicialização",
+    "description": "Faz os programas de inicialização abrirem logo após o login, sem a espera padrão do Windows.",
+    "category": "jogos",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize",
+        "Name": "StartupDelayInMSec",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakLogiBlock": {
+    "name": "Bloquear assistente de download da Logitech",
+    "description": "Bloqueia o Logi Download Assistant que o Windows Update reinstala junto com drivers Logitech.",
+    "category": "avancado",
+    "invokeScript": [
+      "Stop-Process -Name \"logi_download_assistant\" -Force -ErrorAction SilentlyContinue\n\n$ProgramFiles64 = if ($Env:ProgramW6432) { $Env:ProgramW6432 } else { $Env:ProgramFiles }\n$LogiPath = \"$ProgramFiles64\\LogiDownloadAssistant\"\n\nif (Test-Path $LogiPath) {\n  Remove-Item $LogiPath\\* -Recurse -Force\n} else {\n  New-Item -Path $LogiPath -ItemType Directory\n}\n\nicacls $LogiPath /deny \"*S-1-1-0:(W)\"\nif ($LASTEXITCODE -ne 0) { throw \"icacls failed to deny write access on $LogiPath (exit code $LASTEXITCODE)\" }"
+    ],
+    "undoScript": [
+      "$ProgramFiles64 = if ($Env:ProgramW6432) { $Env:ProgramW6432 } else { $Env:ProgramFiles }\n$LogiPath = \"$ProgramFiles64\\LogiDownloadAssistant\"\n\nif (Test-Path $LogiPath) {\n  icacls $LogiPath /remove:d \"*S-1-1-0\"\n  if ($LASTEXITCODE -ne 0) { throw \"icacls failed to remove the write-deny rule on $LogiPath (exit code $LASTEXITCODE)\" }\n}"
+    ]
+  },
+  "TweakRazerBlock": {
+    "name": "Bloquear instalação automática da Razer",
+    "description": "Bloqueia a instalação automática de software da Razer. O hardware funciona normalmente sem ele.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DriverSearching",
+        "Name": "SearchOrderConfig",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Device Installer",
+        "Name": "DisableCoInstallers",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "invokeScript": [
+      "$RazerPath = \"$Env:SystemRoot\\Installer\\Razer\"\n\nif (Test-Path $RazerPath) {\n  Remove-Item $RazerPath\\* -Recurse -Force\n} else {\n  New-Item -Path $RazerPath -ItemType Directory\n}\n\nicacls $RazerPath /deny \"*S-1-1-0:(W)\""
+    ],
+    "undoScript": [
+      "icacls \"$Env:SystemRoot\\Installer\\Razer\" /remove:d *S-1-1-0"
+    ]
+  },
+  "TweakBlockAdobeNet": {
+    "name": "Bloquear servidores da Adobe",
+    "description": "Bloqueia, via arquivo hosts, conexões com servidores de ativação e telemetria da Adobe. Crédito: Ruddernation-Designs.",
+    "category": "avancado",
+    "invokeScript": [
+      "$hostsUrl = Invoke-RestMethod -Uri https://github.com/Ruddernation-Designs/Adobe-URL-Block-List/raw/refs/heads/master/hosts\nAdd-Content -Path \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" -Value $hostsUrl\n\nipconfig /flushdns\nWrite-Host 'Added Adobe url block list from host file'"
+    ],
+    "undoScript": [
+      "Set-Content \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" (\n    (Get-Content \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\") -join \"`n\" -replace '(?s)#New Ver.*', ''\n)\n\nipconfig /flushdns\nWrite-Host 'Removed Adobe url block list from host file'"
+    ]
+  },
+  "TweakDisableBitLocker": {
+    "name": "Desativar BitLocker",
+    "description": "Desativa a criptografia BitLocker da unidade do sistema. Guarde sua chave de recuperação antes.",
+    "category": "avancado",
+    "invokeScript": [
+      "$bitLockerVolume = Get-BitLockerVolume -MountPoint $Env:SystemDrive -ErrorAction Stop\n\nif ($bitLockerVolume.VolumeStatus -eq 'FullyDecrypted') {\n    Write-Host \"BitLocker is already disabled on $($Env:SystemDrive).\"\n} else {\n    Disable-BitLocker -MountPoint $Env:SystemDrive -ErrorAction Stop\n}"
+    ],
+    "undoScript": [
+      "Enable-BitLocker -MountPoint $Env:SystemDrive"
+    ]
+  },
+  "TweakDisableIPv6": {
+    "name": "Desativar IPv6",
+    "description": "Desativa o IPv6 em todas as placas de rede.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+        "Name": "DisabledComponents",
+        "Value": "255",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "invokeScript": [
+      "Disable-NetAdapterBinding -Name * -ComponentID ms_tcpip6"
+    ],
+    "undoScript": [
+      "Enable-NetAdapterBinding -Name * -ComponentID ms_tcpip6"
+    ]
+  },
+  "TweakStorage": {
+    "name": "Desativar Sensor de Armazenamento",
+    "description": "Impede que o Windows apague arquivos temporários e da lixeira automaticamente.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy",
+        "Name": "01",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakTeredo": {
+    "name": "Desativar Teredo",
+    "description": "Desativa o túnel Teredo (IPv6), que pode aumentar a latência. Alguns jogos podem precisar dele.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+        "Name": "DisabledComponents",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "invokeScript": [
+      "netsh interface teredo set state disabled"
+    ],
+    "undoScript": [
+      "netsh interface teredo set state default"
+    ]
+  },
+  "TweakDisableBGapps": {
+    "name": "Desativar apps em segundo plano",
+    "description": "Impede que apps da Microsoft Store rodem em segundo plano.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications",
+        "Name": "GlobalUserDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakReservedStorage": {
+    "name": "Desativar armazenamento reservado",
+    "description": "Libera de 7 a 10 GB reservados para atualizações. Recomendado só para discos pequenos; reative antes de grandes atualizações.",
+    "category": "avancado",
+    "invokeScript": [
+      "DISM /Online /Set-ReservedStorageState /State:Disabled"
+    ],
+    "undoScript": [
+      "DISM /Online /Set-ReservedStorageState /State:Enabled"
+    ]
+  },
+  "TweakDisableWarningForUnsignedRdp": {
+    "name": "Desativar aviso de arquivos RDP não assinados",
+    "description": "Remove os avisos exibidos ao abrir arquivos de Área de Trabalho Remota (.rdp) não assinados.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client",
+        "Name": "RedirectionWarningDialogVersion",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Terminal Server Client",
+        "Name": "RdpLaunchConsentAccepted",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakSvcHostSplitting": {
+    "name": "Desativar divisão do svchost.exe",
+    "description": "Agrupa os serviços em menos processos svchost.exe, reduzindo o uso de memória. Indicado para PCs com 12 GB de RAM ou menos. Pode interferir nos serviços do Xbox. Reinicie após aplicar.",
+    "category": "avancado",
+    "invokeScript": [
+      "# A threshold above the physical memory disables svchost service splitting\n$Memory = (Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum / 1KB\nSet-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\" -Name SvcHostSplitThresholdInKB -Value $Memory -Type DWord"
+    ],
+    "undoScript": [
+      "# Windows client default (0x380000): splitting back on\nSet-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\" -Name SvcHostSplitThresholdInKB -Value 3670016 -Type DWord -Force"
+    ]
+  },
+  "TweakWindowsAI": {
+    "name": "Desativar e remover IA do Windows",
+    "description": "Remove e desativa Copilot, Recall e demais recursos e pacotes de IA do Windows.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "SettingsPageVisibility",
+        "Value": "hide:aicomponents",
+        "Type": "String",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\WindowsNotepad",
+        "Name": "DisableAIFeatures",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ],
+    "invokeScript": [
+      "$Appx = (Get-AppxPackage MicrosoftWindows.Client.CoreAI).PackageFullName\n$Sid = (Get-LocalUser $Env:UserName).Sid.Value\n\nNew-Item \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\EndOfLife\\$Sid\\$Appx\" -Force\n\nGet-AppxPackage -AllUsers \"*Copilot*\" | Remove-AppxPackage -AllUsers\nwinget uninstall -e --name \"Copilot\" --silent --force --accept-source-agreements 2>$null\nGet-AppxPackage -AllUsers Microsoft.MicrosoftOfficeHub | Remove-AppxPackage -AllUsers\n\nif ($Appx) {\n    Remove-AppxPackage $Appx\n}\n\n# WSAIFabricSvc only exists on some Windows 11 builds; without the guard a\n# missing service aborts the rest of this script block and Recall stays enabled\nif (Get-Service -Name WSAIFabricSvc -ErrorAction SilentlyContinue) {\n    Set-Service -Name WSAIFabricSvc -StartupType Disabled\n}\n# Store/MSIX PowerShell 7 can hang or fail COM activation in DISM.\n$RecallCommand = {\n    Disable-WindowsOptionalFeature -FeatureName Recall -Online -NoRestart -ErrorAction Stop | Out-Null\n}\n$RecallOutput = powershell.exe -NoProfile -NonInteractive -Command $RecallCommand 2>&1\nif ($LASTEXITCODE -ne 0) {\n    throw \"Failed to disable Recall (exit code $LASTEXITCODE): $(($RecallOutput | Out-String).Trim())\"\n}\n$RecallOutput | ForEach-Object { Write-Host $_ }\n\nWrite-Host \"Windows AI Disabled\""
+    ]
+  },
+  "TweakHiber": {
+    "name": "Desativar hibernação",
+    "description": "Desliga a hibernação e libera vários GB do arquivo hiberfil.sys. Recomendado para desktops; em notebooks avalie antes.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\System\\CurrentControlSet\\Control\\Session Manager\\Power",
+        "Name": "HibernateEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+        "Name": "ShowHibernateOption",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "powercfg.exe /hibernate off"
+    ],
+    "undoScript": [
+      "powercfg.exe /hibernate on"
+    ]
+  },
+  "TweakDisableSearchIndexing": {
+    "name": "Desativar indexação da pesquisa",
+    "description": "Para o serviço Windows Search e reduz o uso de disco, útil em HDs mecânicos. A pesquisa de arquivos fica bem mais lenta.",
+    "category": "avancado",
+    "service": [
+      {
+        "Name": "WSearch",
+        "StartupType": "Disabled",
+        "OriginalType": "Automatic"
+      }
+    ],
+    "invokeScript": [
+      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Disabled' -and $search.Status -ne 'Stopped') {\n        Stop-Service -Name WSearch -Force -ErrorAction Stop\n      }"
+    ],
+    "undoScript": [
+      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Automatic' -and $search.Status -ne 'Running') {\n        Start-Service -Name WSearch -ErrorAction Stop\n      }"
+    ]
+  },
+  "TweakDisableNotifications": {
+    "name": "Desativar notificações e calendário",
+    "description": "Desativa todas as notificações da bandeja do sistema, incluindo o calendário.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "Name": "DisableNotificationCenter",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+        "Name": "ToastEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakDisplay": {
+    "name": "Efeitos visuais para melhor desempenho",
+    "description": "Desliga animações e efeitos visuais para deixar o sistema mais leve, mantendo fontes suavizadas.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "DragFullWindows",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "MenuShowDelay",
+        "Value": "200",
+        "Type": "String",
+        "OriginalValue": "400"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop\\WindowMetrics",
+        "Name": "MinAnimate",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Keyboard",
+        "Name": "KeyboardDelay",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ListviewAlphaSelect",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ListviewShadow",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarAnimations",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects",
+        "Name": "VisualFXSetting",
+        "Value": "3",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\DWM",
+        "Name": "EnableAeroPeek",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarMn",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "Set-ItemProperty -Path \"HKCU:\\Control Panel\\Desktop\" -Name \"UserPreferencesMask\" -Type Binary -Value ([byte[]](144,18,3,128,16,0,0,0))"
+    ],
+    "undoScript": [
+      "Remove-ItemProperty -Path \"HKCU:\\Control Panel\\Desktop\" -Name \"UserPreferencesMask\""
+    ]
+  },
+  "TweakEdgeDebloat": {
+    "name": "Limpar o Microsoft Edge",
+    "description": "Desativa telemetria, pop-ups, compras e outras distrações do Edge.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+        "Name": "CreateDesktopShortcutDefault",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "PersonalizationReportingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallBlocklist",
+        "Name": "1",
+        "Value": "ofefcgjbeghpigppfmkologfjadafddi",
+        "Type": "String",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "ShowRecommendationsEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "HideFirstRunExperience",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "UserFeedbackAllowed",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "ConfigureDoNotTrack",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "AlternateErrorPagesEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "EdgeCollectionsEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "EdgeShoppingAssistantEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "MicrosoftEdgeInsiderPromotionEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "ShowMicrosoftRewards",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "WebWidgetAllowed",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "DiagnosticData",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "EdgeAssetDeliveryServiceEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "WalletDonationEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "DefaultBrowserSettingsCampaignEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakBraveDebloat": {
+    "name": "Limpar o navegador Brave",
+    "description": "Desativa Brave Rewards, Leo IA, carteira cripto e VPN do Brave.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveRewardsDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveWalletDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveVPNDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveAIChatEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveStatsPingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveNewsDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveTalkDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "TorDisabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "BraveP3AEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "UrlKeyedAnonymizedDataCollectionEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "SafeBrowsingExtendedReportingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+        "Name": "MetricsReportingEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRevertStartMenu": {
+    "name": "Menu Iniciar no layout anterior",
+    "description": "Restaura o layout antigo do Menu Iniciar (anterior ao novo layout do 25H2). Não funciona em versões mais novas do Windows.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\ControlSet001\\Control\\FeatureManagement\\Overrides\\8\\3036241548",
+        "Name": "EnabledState",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRightClickMenu": {
+    "name": "Menu de contexto clássico",
+    "description": "Restaura o menu do botão direito completo (estilo Windows 10) no Explorador de Arquivos.",
+    "category": "avancado",
+    "invokeScript": [
+      "Set-WSClassicContextMenu"
+    ],
+    "undoScript": [
+      "Set-WSClassicContextMenu -Undo"
+    ]
+  },
+  "TweakIPv46": {
+    "name": "Preferir IPv4 ao IPv6",
+    "description": "Dá preferência ao IPv4, o que pode reduzir latência em redes onde o IPv6 não está configurado.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+        "Name": "DisabledComponents",
+        "Value": "32",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakUTC": {
+    "name": "Relógio em UTC (dual boot)",
+    "description": "Faz o Windows tratar o relógio da BIOS como UTC. Essencial para quem usa Windows e Linux no mesmo PC.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation",
+        "Name": "RealTimeIsUniversal",
+        "Value": "1",
+        "Type": "QWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakRemoveHomeAndGallery": {
+    "name": "Remover Início e Galeria do Explorador",
+    "description": "Remove as seções Início e Galeria do Explorador de Arquivos e abre em Este Computador.",
+    "category": "avancado",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+        "Name": "System.IsPinnedToNameSpaceTree",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+        "Name": "System.IsPinnedToNameSpaceTree",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "LaunchTo",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakRemoveEdge": {
+    "name": "Remover o Microsoft Edge",
+    "description": "Desinstala o Edge usando o desinstalador oficial. Alguns recursos do Windows que dependem do Edge podem deixar de funcionar.",
+    "category": "avancado",
+    "invokeScript": [
+      "$EdgeAppDir = \"$Env:ProgramFiles (x86)\\Microsoft\\Edge\\Application\"\n$Path = $null\nif (Test-Path -LiteralPath $EdgeAppDir -ErrorAction Stop) {\n    $InstallerPattern = Join-Path $EdgeAppDir \"*\\Installer\\setup.exe\"\n    if (Test-Path -Path $InstallerPattern -ErrorAction Stop) {\n        $Path = Resolve-Path -Path $InstallerPattern -ErrorAction Stop | Select-Object -Last 1\n    }\n}\n\nif ($Path) {\n    New-Item -Path \"$Env:SystemRoot\\SystemApps\\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\\MicrosoftEdge.exe\" -Force\n    Start-Process -FilePath $Path -ArgumentList \"--uninstall --system-level --force-uninstall --delete-profile\" -Wait\n    Write-Host \"Microsoft Edge was removed\"\n} else {\n    Write-Host \"Microsoft Edge is not installed\"\n}"
+    ],
+    "undoScript": [
+      "Write-Host \"Installing Microsoft Edge...\"\nwinget install Microsoft.Edge --source winget"
+    ]
+  },
+  "TweakRemoveOneDrive": {
+    "name": "Remover o OneDrive",
+    "description": "Desinstala o OneDrive protegendo seus arquivos locais durante o processo.",
+    "category": "avancado",
+    "invokeScript": [
+      "$OneDriveSetupPath = $null\n$OneDriveStagingDir = $null\nif (-not [string]::IsNullOrWhiteSpace($Env:SystemRoot)) {\n    $OneDriveSetupPath = @(\n        (Join-Path $Env:SystemRoot \"System32\\OneDriveSetup.exe\"),\n        (Join-Path $Env:SystemRoot \"SysWOW64\\OneDriveSetup.exe\")\n    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1\n}\n\ntry {\n    if (-not $OneDriveSetupPath -and -not [string]::IsNullOrWhiteSpace($Env:SystemRoot) -and -not [string]::IsNullOrWhiteSpace($Env:LocalAppData)) {\n        $PerUserOneDriveRoot = Join-Path $Env:LocalAppData \"Microsoft\\OneDrive\"\n        if (Test-Path -LiteralPath $PerUserOneDriveRoot -PathType Container) {\n            $PerUserCandidates = @(Get-ChildItem -LiteralPath $PerUserOneDriveRoot -Directory -ErrorAction SilentlyContinue |\n                Where-Object { $v = $null; [version]::TryParse($_.Name, [ref]$v) } |\n                Sort-Object { [version]$_.Name } -Descending |\n                ForEach-Object { Join-Path $_.FullName \"OneDriveSetup.exe\" } |\n                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })\n\n            if ($PerUserCandidates.Count -gt 0) {\n                $OneDriveStagingDir = Join-Path $Env:SystemRoot (\"Temp\\WINSPEED_OneDriveSetup_\" + [guid]::NewGuid().ToString('N'))\n                [System.IO.Directory]::CreateDirectory($OneDriveStagingDir) | Out-Null\n                $StagingAcl = [System.Security.AccessControl.DirectorySecurity]::new()\n                $StagingAcl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access)\n                Set-Acl -LiteralPath $OneDriveStagingDir -AclObject $StagingAcl -ErrorAction Stop\n\n                $StagedSetupPath = Join-Path $OneDriveStagingDir \"OneDriveSetup.exe\"\n                foreach ($Candidate in $PerUserCandidates) {\n                    try {\n                        Copy-Item -LiteralPath $Candidate -Destination $StagedSetupPath -Force -ErrorAction Stop\n                        $sig = Get-AuthenticodeSignature -LiteralPath $StagedSetupPath -ErrorAction SilentlyContinue\n                        if ($sig -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match '(^|,\\s*)CN=Microsoft Corporation(,|$)') {\n                            $OneDriveSetupPath = $StagedSetupPath\n                            break\n                        }\n                    } catch {\n                        Write-Warning \"Skipping OneDrive uninstaller candidate '$Candidate': $($_.Exception.Message)\"\n                    }\n                    if (Test-Path -LiteralPath $StagedSetupPath -PathType Leaf) {\n                        try {\n                            [System.IO.File]::SetAttributes($StagedSetupPath, [System.IO.FileAttributes]::Normal)\n                            [System.IO.File]::Delete($StagedSetupPath)\n                        } catch { }\n                    }\n                }\n            }\n        }\n    }\n\n    if ($OneDriveSetupPath) {\n        $OneDrivePath = $Env:OneDrive\n        $OneDriveFolderExists = -not [string]::IsNullOrWhiteSpace($OneDrivePath) -and (Test-Path -LiteralPath $OneDrivePath -PathType Container -ErrorAction Stop)\n\n        if ($OneDriveFolderExists) {\n            $OneDriveAcl = Get-Acl -LiteralPath $OneDrivePath -ErrorAction Stop\n        } else {\n            Write-Host \"OneDrive folder is already absent; skipping folder permissions and cleanup.\"\n        }\n\n        try {\n            if ($OneDriveFolderExists) {\n                # Protect user files while the uninstaller runs.\n                icacls $OneDrivePath /deny \"*S-1-5-32-544:(D,DC)\"\n                if ($LASTEXITCODE -ne 0) { throw \"Unable to protect the OneDrive folder (icacls exit code $LASTEXITCODE).\" }\n            }\n\n            Write-Host \"Uninstalling OneDrive...\"\n            Start-Process -FilePath $OneDriveSetupPath -ArgumentList '/uninstall' -Wait -ErrorAction Stop\n\n            # Some of OneDrive files use explorer, and OneDrive uses FileCoAuth\n            Write-Host \"Removing leftover OneDrive Files...\"\n\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'FileCoAuth' -ErrorAction Stop | Stop-Process -ErrorAction Stop\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'Explorer' -ErrorAction Stop | Stop-Process -ErrorAction Stop\n\n            $OneDriveLeftovers = @(\"$Env:LocalAppData\\Microsoft\\OneDrive\", \"$Env:ProgramData\\Microsoft OneDrive\")\n            foreach ($LeftoverPath in $OneDriveLeftovers) {\n                if (Test-Path -LiteralPath $LeftoverPath -ErrorAction Stop) {\n                    Remove-Item -LiteralPath $LeftoverPath -Recurse -Force -ErrorAction Stop\n                }\n            }\n        } finally {\n            if ($OneDriveFolderExists) {\n                # Restore access even when uninstall or leftover cleanup fails.\n                Set-Acl -LiteralPath $OneDrivePath -AclObject $OneDriveAcl -ErrorAction Stop\n            }\n        }\n\n        if ($OneDriveFolderExists -and -not (Get-ChildItem -LiteralPath $OneDrivePath -Force -ErrorAction Stop)) {\n            # Refuse to delete if files appeared after the emptiness check.\n            [System.IO.Directory]::Delete($OneDrivePath, $false)\n            [Environment]::SetEnvironmentVariable('OneDrive', $null, 'User')\n        }\n    } else {\n        Write-Host \"OneDriveSetup.exe not found; skipping uninstaller and leftover cleanup.\"\n    }\n} finally {\n    if ($OneDriveStagingDir -and (Test-Path -LiteralPath $OneDriveStagingDir -PathType Container)) {\n        try {\n            foreach ($StagedEntry in [System.IO.Directory]::EnumerateFiles($OneDriveStagingDir, '*', [System.IO.SearchOption]::AllDirectories)) {\n                [System.IO.File]::SetAttributes($StagedEntry, [System.IO.FileAttributes]::Normal)\n            }\n            [System.IO.Directory]::Delete($OneDriveStagingDir, $true)\n        } catch {\n            Write-Warning \"Unable to remove temporary OneDrive staging directory '$OneDriveStagingDir': $($_.Exception.Message)\"\n        }\n    }\n}\n\n# OneSyncSvc is a per-user template; Get-Service only exposes user instances.\n# Skip the operation if this Windows installation has no template.\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Disabled\n}"
+    ],
+    "undoScript": [
+      "Write-Host \"Installing OneDrive\"\nwinget install Microsoft.Onedrive --source winget\n\n# Enable OneSyncSvc when the per-user service template exists\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Automatic\n}"
+    ]
+  }
+}

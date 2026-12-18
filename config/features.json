@@ -1,0 +1,79 @@
+{
+  "FeatureDotNet": {
+    "name": ".NET Framework 2, 3 e 4",
+    "description": "Necessário para muitos programas e jogos antigos.",
+    "feature": [
+      "NetFx4-AdvSrvs",
+      "NetFx3"
+    ]
+  },
+  "FeatureHyperV": {
+    "name": "Hyper-V",
+    "description": "Virtualização da Microsoft para criar e gerenciar máquinas virtuais.",
+    "feature": [
+      "Microsoft-Hyper-V-All"
+    ]
+  },
+  "FeatureLegacyMedia": {
+    "name": "Componentes de mídia legados",
+    "description": "Windows Media Player, DirectPlay e componentes de jogos antigos.",
+    "feature": [
+      "WindowsMediaPlayer",
+      "MediaPlayback",
+      "DirectPlay",
+      "LegacyComponents"
+    ]
+  },
+  "FeatureWSL": {
+    "name": "Subsistema do Windows para Linux (WSL)",
+    "description": "Roda programas Linux direto no Windows, sem máquina virtual separada.",
+    "feature": [
+      "VirtualMachinePlatform",
+      "Microsoft-Windows-Subsystem-Linux"
+    ]
+  },
+  "FeatureNFS": {
+    "name": "Cliente NFS",
+    "description": "Acesso a pastas compartilhadas via Network File System.",
+    "feature": [
+      "ServicesForNFS-ClientOnly",
+      "ClientForNFS-Infrastructure",
+      "NFS-Administration"
+    ],
+    "invokeScript": [
+      "nfsadmin client stop",
+      "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\ClientForNFS\\CurrentVersion\\Default' -Name 'AnonymousUID' -Type DWord -Value 0",
+      "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\ClientForNFS\\CurrentVersion\\Default' -Name 'AnonymousGID' -Type DWord -Value 0",
+      "nfsadmin client start",
+      "nfsadmin client localhost config fileaccess=755 SecFlavors=+sys -krb5 -krb5i"
+    ]
+  },
+  "FeatureRegBackup": {
+    "name": "Backup diário do Registro",
+    "description": "Reativa o backup automático do Registro todos os dias às 00:30.",
+    "invokeScript": [
+      "New-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager' -Name 'EnablePeriodicBackup' -Type DWord -Value 1 -Force\nNew-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager' -Name 'BackupCount' -Type DWord -Value 2 -Force\n$action = New-ScheduledTaskAction -Execute 'schtasks' -Argument '/run /i /tn \"\\Microsoft\\Windows\\Registry\\RegIdleBackup\"'\n$trigger = New-ScheduledTaskTrigger -Daily -At 00:30\nRegister-ScheduledTask -Action $action -Trigger $trigger -TaskName 'AutoRegBackup' -Description 'Create System Registry Backups' -User 'System'"
+    ]
+  },
+  "FeatureEnableLegacyRecovery": {
+    "name": "Ativar recuperação F8 clássica",
+    "description": "Ativa o menu de opções avançadas de inicialização com a tecla F8.",
+    "invokeScript": [
+      "bcdedit /set bootmenupolicy legacy"
+    ]
+  },
+  "FeatureDisableLegacyRecovery": {
+    "name": "Desativar recuperação F8 clássica",
+    "description": "Volta ao menu de inicialização padrão do Windows.",
+    "invokeScript": [
+      "bcdedit /set bootmenupolicy standard"
+    ]
+  },
+  "FeatureSandbox": {
+    "name": "Área Restrita do Windows (Sandbox)",
+    "description": "Uma máquina virtual leve e descartável para testar programas com segurança. Requer Windows Pro ou superior.",
+    "feature": [
+      "Containers-DisposableClientVM"
+    ]
+  }
+}

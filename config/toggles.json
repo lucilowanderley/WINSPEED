@@ -1,0 +1,590 @@
+{
+  "ToggleMouseAcceleration": {
+    "name": "Aceleração do mouse",
+    "description": "Faz o cursor se mover conforme a velocidade do movimento físico do mouse. Muitos jogadores preferem desligar.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseSpeed",
+        "Value": "1",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseThreshold1",
+        "Value": "6",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseThreshold2",
+        "Value": "10",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleWindowSnapping": {
+    "name": "Ajuste de janelas (Snap)",
+    "description": "Encaixa janelas nas bordas da tela ao arrastá-las.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop",
+        "Name": "WindowArrangementActive",
+        "Value": "1",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleScrollbars": {
+    "name": "Barras de rolagem sempre visíveis",
+    "description": "Ligado: barras de rolagem sempre aparecem. Desligado: o Windows as oculta quando não estão em uso.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Accessibility",
+        "Name": "DynamicScrollbars",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleTaskView": {
+    "name": "Botão Visão de Tarefas",
+    "description": "Mostra ou oculta o botão Visão de Tarefas na barra de tarefas.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShowTaskViewButton",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleLongPaths": {
+    "name": "Caminhos longos",
+    "description": "Permite caminhos de arquivo com mais de 260 caracteres.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "LongPathsEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleLoginBlur": {
+    "name": "Desfoque na tela de login",
+    "description": "Aplica o efeito acrílico desfocado no fundo da tela de login.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "Name": "DisableAcrylicBackgroundOnLogon",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleTransparency": {
+    "name": "Efeitos de transparência",
+    "description": "Aplica transparência na barra de tarefas, menu Iniciar e janelas. Desligar economiza um pouco de GPU.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "Name": "EnableTransparency",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleExplorerThisPC": {
+    "name": "Explorador abre em Este Computador",
+    "description": "Abre o Explorador de Arquivos em Este Computador em vez da página Início.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "LaunchTo",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleVerboseLogon": {
+    "name": "Mensagens detalhadas ao iniciar",
+    "description": "Mostra mensagens detalhadas durante a inicialização e o desligamento.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+        "Name": "VerboseStatus",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleGameMode": {
+    "name": "Modo de Jogo",
+    "description": "Faz o Windows priorizar recursos para jogos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\GameBar",
+        "Name": "AllowAutoGameMode",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\GameBar",
+        "Name": "AutoGameModeEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleHiddenFiles": {
+    "name": "Mostrar arquivos ocultos",
+    "description": "Exibe arquivos e pastas ocultos no Explorador.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "Hidden",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ToggleShowExt": {
+    "name": "Mostrar extensões de arquivos",
+    "description": "Exibe as extensões (.exe, .png, .pdf) no Explorador de Arquivos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "HideFileExt",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ComboMPO": {
+    "name": "Multiplane Overlay (MPO)",
+    "description": "Combina camadas de imagem na tela. Desativar pode resolver tremulação e travamentos em algumas placas de vídeo. Aplicado na hora.",
+    "type": "combo",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Dwm",
+        "Name": "OverlayTestMode",
+        "Type": "DWord",
+        "DefaultValue": "0",
+        "Values": {
+          "Ativado": "<RemoveEntry>",
+          "Desativado (compatibilidade)": "5",
+          "Totalmente desativado": "5"
+        }
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "Name": "DisableOverlays",
+        "Type": "DWord",
+        "DefaultValue": "0",
+        "Values": {
+          "Ativado": "<RemoveEntry>",
+          "Desativado (compatibilidade)": "<RemoveEntry>",
+          "Totalmente desativado": "1"
+        }
+      }
+    ],
+    "items": [
+      "Ativado",
+      "Desativado (compatibilidade)",
+      "Totalmente desativado"
+    ],
+    "itemDescriptions": {
+      "Ativado": "Comportamento padrão do Windows.",
+      "Desativado (compatibilidade)": "Desativa o MPO pelo método menos agressivo (OverlayTestMode=5).",
+      "Totalmente desativado": "Desativa o MPO pelo método mais agressivo (OverlayTestMode=5 e DisableOverlays=1)."
+    }
+  },
+  "ToggleNewOutlook": {
+    "name": "Novo Outlook",
+    "description": "Usa a nova versão do aplicativo Outlook.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Office\\16.0\\Outlook\\Preferences",
+        "Name": "UseNewOutlook",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Office\\16.0\\Outlook\\Options\\General",
+        "Name": "HideNewOutlookToggle",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Office\\16.0\\Outlook\\Options\\General",
+        "Name": "DoNewOutlookAutoMigration",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Office\\16.0\\Outlook\\Preferences",
+        "Name": "NewOutlookMigrationUserSetting",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleNumLock": {
+    "name": "Num Lock ao ligar o PC",
+    "description": "Liga o Num Lock automaticamente ao iniciar o Windows.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKU:\\.Default\\Control Panel\\Keyboard",
+        "Name": "InitialKeyboardIndicators",
+        "Value": "2",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKCU:\\Control Panel\\Keyboard",
+        "Name": "InitialKeyboardIndicators",
+        "Value": "2",
+        "Type": "String",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleBingSearch": {
+    "name": "Pesquisa Bing no menu Iniciar",
+    "description": "Mostra resultados da web (Bing) na pesquisa do Windows.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "Name": "BingSearchEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleBatteryPercentage": {
+    "name": "Porcentagem da bateria",
+    "description": "Mostra a porcentagem numérica ao lado do ícone da bateria.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "IsBatteryPercentageEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleDisableLockscreen": {
+    "name": "Pular a tela de bloqueio",
+    "description": "Vai direto para a tela de login ao ligar ou acordar o PC.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization",
+        "Name": "NoLockScreen",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "ToggleHideSettingsHome": {
+    "name": "Página Início das Configurações",
+    "description": "Mostra a página Início no app Configurações.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "SettingsPageVisibility",
+        "Value": "show:home",
+        "Type": "String",
+        "OriginalValue": "hide:home",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleStartMenuRecommendations": {
+    "name": "Recomendações no menu Iniciar",
+    "description": "Mostra a seção Recomendados no menu Iniciar. Desligar também desativa o Windows Spotlight na tela de bloqueio.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Start",
+        "Name": "HideRecommendedSection",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Education",
+        "Name": "IsEducationEnvironment",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer",
+        "Name": "HideRecommendedSection",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "true"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ToggleStandbyFix": {
+    "name": "Rede durante o modo de espera moderno",
+    "description": "Mantém a rede conectada durante o modo de espera S0 em notebooks modernos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Policies\\Microsoft\\Power\\PowerSettings\\f15576e8-98b7-4186-b944-eafa664402d9",
+        "Name": "ACSettingIndex",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleClockSeconds": {
+    "name": "Segundos no relógio",
+    "description": "Mostra os segundos no relógio da barra de tarefas.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShowSecondsInSystemClock",
+        "Type": "DWord",
+        "Value": "1",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
+  "ToggleS3Sleep": {
+    "name": "Suspensão S3",
+    "description": "Alterna entre o Modern Standby e a suspensão S3 clássica, que corta a energia da CPU.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power",
+        "Name": "PlatformAoAcOverride",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleStickyKeys": {
+    "name": "Teclas de Aderência",
+    "description": "Ativa as Teclas de Aderência ao apertar Shift cinco vezes.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Accessibility\\StickyKeys",
+        "Name": "Flags",
+        "Value": "506",
+        "Type": "DWord",
+        "OriginalValue": "58",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleDetailedBSoD": {
+    "name": "Tela azul detalhada",
+    "description": "Mostra mais informações técnicas quando ocorre uma tela azul (BSoD).",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CrashControl",
+        "Name": "DisplayParameters",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CrashControl",
+        "Name": "DisableEmoticon",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "false"
+      }
+    ]
+  },
+  "ToggleDarkMode": {
+    "name": "Tema escuro do Windows",
+    "description": "Usa o modo escuro no sistema e nos aplicativos.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "Name": "AppsUseLightTheme",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      },
+      {
+        "Path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "Name": "SystemUsesLightTheme",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate"
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate"
+    ]
+  },
+  "ToggleThisPCDesktop": {
+    "name": "Ícone Este Computador na área de trabalho",
+    "description": "Mostra o ícone Este Computador na área de trabalho.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+        "Name": "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+        "Type": "DWord",
+        "Value": "0",
+        "OriginalValue": "1",
+        "DefaultState": "false"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate"
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate"
+    ]
+  },
+  "ToggleTaskbarSearch": {
+    "name": "Ícone de pesquisa na barra de tarefas",
+    "description": "Mostra ou oculta o botão de pesquisa na barra de tarefas.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "Name": "SearchboxTaskbarMode",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ]
+  },
+  "ToggleTaskbarAlignment": {
+    "name": "Ícones centralizados na barra de tarefas",
+    "description": "Ligado: ícones no centro. Desligado: ícones à esquerda, como no Windows 10.",
+    "type": "toggle",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarAl",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0",
+        "DefaultState": "true"
+      }
+    ],
+    "invokeScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Invoke-WSExplorerUpdate -action \"restart\""
+    ]
+  }
+}

@@ -1,0 +1,2414 @@
+{
+  "dotnet10": {
+    "name": ".NET Desktop Runtime 10",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 10 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.10",
+    "choco": "dotnet-10.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/10.0",
+    "foss": true
+  },
+  "dotnet6": {
+    "name": ".NET Desktop Runtime 6",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 6 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.6",
+    "choco": "dotnet-6.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/6.0",
+    "foss": true
+  },
+  "dotnet8": {
+    "name": ".NET Desktop Runtime 8",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 8 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.8",
+    "choco": "dotnet-8.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/8.0",
+    "foss": true
+  },
+  "dotnet9": {
+    "name": ".NET Desktop Runtime 9",
+    "category": "Ferramentas Microsoft",
+    "description": "Runtime do .NET 9 para aplicativos de desktop.",
+    "winget": "Microsoft.DotNet.DesktopRuntime.9",
+    "choco": "dotnet-9.0-runtime",
+    "link": "https://dotnet.microsoft.com/download/dotnet/9.0",
+    "foss": true
+  },
+  "1password": {
+    "name": "1Password",
+    "category": "Utilitários",
+    "description": "Gerenciador de senhas seguro.",
+    "winget": "AgileBits.1Password",
+    "choco": "1password",
+    "link": "https://1password.com/",
+    "foss": false
+  },
+  "7zip": {
+    "name": "7-Zip",
+    "category": "Utilitários",
+    "description": "Compactador de arquivos gratuito e de código aberto (7z, zip, rar).",
+    "winget": "7zip.7zip",
+    "choco": "7zip",
+    "link": "https://www.7-zip.org/",
+    "foss": true
+  },
+  "abdownloadmanager": {
+    "name": "AB Download Manager",
+    "category": "Utilitários",
+    "description": "Gerenciador de downloads de código aberto com aceleração e agendamento.",
+    "winget": "amir1376.ABDownloadManager",
+    "choco": "ab-download-manager",
+    "link": "https://abdownloadmanager.com/",
+    "foss": true
+  },
+  "adobe": {
+    "name": "Adobe Acrobat Reader",
+    "category": "Documentos e escritório",
+    "description": "Leitor de PDF gratuito da Adobe.",
+    "winget": "Adobe.Acrobat.Reader.64-bit",
+    "choco": "adobereader",
+    "link": "https://www.adobe.com/acrobat/pdf-reader.html",
+    "foss": false
+  },
+  "adobecc": {
+    "name": "Adobe Creative Cloud",
+    "category": "Multimídia",
+    "description": "Instalador dos apps da Adobe (Photoshop, Premiere etc.).",
+    "winget": "Adobe.CreativeCloud",
+    "choco": "adobe-creative-cloud",
+    "link": "https://www.adobe.com/br/creativecloud.html",
+    "foss": false
+  },
+  "advancedip": {
+    "name": "Advanced IP Scanner",
+    "category": "Ferramentas Pro",
+    "description": "Escaneia a rede local e lista os dispositivos conectados.",
+    "winget": "Famatech.AdvancedIPScanner",
+    "choco": "advanced-ip-scanner",
+    "link": "https://www.advanced-ip-scanner.com/",
+    "foss": false
+  },
+  "aimp": {
+    "name": "AIMP (Music Player)",
+    "category": "Multimídia",
+    "description": "Player de músicas leve e completo.",
+    "winget": "AIMP.AIMP",
+    "choco": "aimp",
+    "link": "https://www.aimp.ru/",
+    "foss": false
+  },
+  "java21": {
+    "name": "Amazon Corretto 21 (LTS)",
+    "category": "Desenvolvimento",
+    "description": "Java 21 LTS (OpenJDK Amazon Corretto).",
+    "winget": "Amazon.Corretto.21.JDK",
+    "choco": "corretto21jdk",
+    "link": "https://aws.amazon.com/corretto",
+    "foss": true
+  },
+  "java25": {
+    "name": "Amazon Corretto 25 (LTS)",
+    "category": "Desenvolvimento",
+    "description": "Java 25 LTS (OpenJDK Amazon Corretto).",
+    "winget": "Amazon.Corretto.25.JDK",
+    "choco": "corretto25jdk",
+    "link": "https://aws.amazon.com/corretto",
+    "foss": true
+  },
+  "java8": {
+    "name": "Amazon Corretto 8 (LTS)",
+    "category": "Desenvolvimento",
+    "description": "Java 8 (OpenJDK Amazon Corretto).",
+    "winget": "Amazon.Corretto.8.JDK",
+    "choco": "corretto8jdk",
+    "link": "https://aws.amazon.com/corretto",
+    "foss": true
+  },
+  "angryipscanner": {
+    "name": "Angry IP Scanner",
+    "category": "Ferramentas Pro",
+    "description": "Escaneador de IPs e portas rápido e de código aberto.",
+    "winget": "angryziber.AngryIPScanner",
+    "choco": "angryip",
+    "link": "https://angryip.org/",
+    "foss": true
+  },
+  "anydesk": {
+    "name": "AnyDesk",
+    "category": "Utilitários",
+    "description": "Acesso remoto rápido a outros computadores.",
+    "winget": "AnyDesk.AnyDesk",
+    "choco": "anydesk",
+    "link": "https://anydesk.com/",
+    "foss": false
+  },
+  "arc": {
+    "name": "Arc",
+    "category": "Navegadores",
+    "description": "Navegador moderno com organização por espaços.",
+    "winget": "TheBrowserCompany.Arc",
+    "choco": "na",
+    "link": "https://arc.net/",
+    "foss": false
+  },
+  "audacity": {
+    "name": "Audacity",
+    "category": "Multimídia",
+    "description": "Editor e gravador de áudio gratuito.",
+    "winget": "Audacity.Audacity",
+    "choco": "audacity",
+    "link": "https://www.audacityteam.org/",
+    "foss": true
+  },
+  "autohotkey": {
+    "name": "AutoHotkey",
+    "category": "Utilitários",
+    "description": "Linguagem de automação para atalhos e macros.",
+    "winget": "AutoHotkey.AutoHotkey",
+    "choco": "autohotkey",
+    "link": "https://www.autohotkey.com/",
+    "foss": true
+  },
+  "autoruns": {
+    "name": "Autoruns",
+    "category": "Ferramentas Microsoft",
+    "description": "Mostra tudo que inicia com o Windows (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.Autoruns",
+    "choco": "autoruns",
+    "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns",
+    "foss": false
+  },
+  "battlenet": {
+    "name": "Battle.net",
+    "category": "Jogos",
+    "description": "Launcher dos jogos da Blizzard.",
+    "winget": "Blizzard.BattleNet",
+    "choco": "na",
+    "link": "https://battle.net",
+    "foss": false
+  },
+  "betterbird": {
+    "name": "Betterbird",
+    "category": "Comunicação",
+    "description": "Versão melhorada do Thunderbird.",
+    "winget": "Betterbird.Betterbird",
+    "choco": "betterbird",
+    "link": "https://www.betterbird.eu/",
+    "foss": true
+  },
+  "bitwarden": {
+    "name": "Bitwarden",
+    "category": "Utilitários",
+    "description": "Gerenciador de senhas de código aberto.",
+    "winget": "Bitwarden.Bitwarden",
+    "choco": "bitwarden",
+    "link": "https://bitwarden.com/",
+    "foss": true
+  },
+  "blender": {
+    "name": "Blender (3D Graphics)",
+    "category": "Multimídia",
+    "description": "Modelagem, animação e renderização 3D.",
+    "winget": "BlenderFoundation.Blender",
+    "choco": "blender",
+    "link": "https://www.blender.org/",
+    "foss": true
+  },
+  "blurautoclicker": {
+    "name": "BlurAutoClicker",
+    "category": "Utilitários",
+    "description": "Auto clicker simples e preciso.",
+    "winget": "Blur009.BlurAutoClicker",
+    "choco": "na",
+    "link": "https://autoclicker.blur009.com/",
+    "foss": true
+  },
+  "brave": {
+    "name": "Brave",
+    "category": "Navegadores",
+    "description": "Navegador focado em privacidade com bloqueio de anúncios.",
+    "winget": "Brave.Brave",
+    "choco": "brave",
+    "link": "https://www.brave.com",
+    "foss": true
+  },
+  "bruno": {
+    "name": "Bruno",
+    "category": "Desenvolvimento",
+    "description": "Cliente de APIs de código aberto, alternativa ao Postman.",
+    "winget": "Bruno.Bruno",
+    "choco": "bruno",
+    "link": "https://www.usebruno.com/",
+    "foss": true
+  },
+  "bulkcrapuninstaller": {
+    "name": "Bulk Crap Uninstaller",
+    "category": "Utilitários",
+    "description": "Desinstala vários programas de uma vez, removendo sobras.",
+    "winget": "Klocman.BulkCrapUninstaller",
+    "choco": "bulk-crap-uninstaller",
+    "link": "https://www.bcuninstaller.com/",
+    "foss": true
+  },
+  "calibre": {
+    "name": "Calibre",
+    "category": "Multimídia",
+    "description": "Gerencia e converte e-books.",
+    "winget": "calibre.calibre",
+    "choco": "calibre",
+    "link": "https://calibre-ebook.com/",
+    "foss": true
+  },
+  "canva": {
+    "name": "Canva",
+    "category": "Multimídia",
+    "description": "Design gráfico fácil para redes sociais e apresentações.",
+    "winget": "Canva.Canva",
+    "choco": "na",
+    "link": "https://www.canva.com/pt_br/",
+    "foss": false
+  },
+  "capcut": {
+    "name": "CapCut",
+    "category": "Multimídia",
+    "description": "Editor de vídeo fácil com efeitos e legendas automáticas.",
+    "winget": "ByteDance.CapCut",
+    "choco": "na",
+    "link": "https://www.capcut.com/",
+    "foss": false
+  },
+  "cemu": {
+    "name": "Cemu",
+    "category": "Jogos",
+    "description": "Emulador de Wii U.",
+    "winget": "Cemu.Cemu",
+    "choco": "cemu",
+    "link": "https://cemu.info/",
+    "foss": true
+  },
+  "chatgpt": {
+    "name": "ChatGPT Desktop",
+    "category": "Desenvolvimento",
+    "description": "Aplicativo do ChatGPT para Windows.",
+    "winget": "msstore:9NT1R1C2HH7J",
+    "choco": "na",
+    "link": "https://openai.com/chatgpt/download/",
+    "foss": false
+  },
+  "chatterino": {
+    "name": "Chatterino",
+    "category": "Comunicação",
+    "description": "Cliente de chat para a Twitch.",
+    "winget": "ChatterinoTeam.Chatterino",
+    "choco": "chatterino",
+    "link": "https://www.chatterino.com/",
+    "foss": true
+  },
+  "chrome": {
+    "name": "Chrome",
+    "category": "Navegadores",
+    "description": "Navegador do Google.",
+    "winget": "Google.Chrome",
+    "choco": "googlechrome",
+    "link": "https://www.google.com/chrome/",
+    "foss": false
+  },
+  "chromium": {
+    "name": "Chromium",
+    "category": "Navegadores",
+    "description": "Versão de código aberto do Chrome.",
+    "winget": "Hibbiki.Chromium",
+    "choco": "chromium",
+    "link": "https://www.chromium.org/",
+    "foss": true
+  },
+  "cinebenchr23": {
+    "name": "Cinebench R23",
+    "category": "Ferramentas Pro",
+    "description": "Teste de desempenho de CPU.",
+    "winget": "Maxon.CinebenchR23",
+    "choco": "na",
+    "link": "https://www.maxon.net/en/cinebench",
+    "foss": false
+  },
+  "claude-code": {
+    "name": "Claude Code",
+    "category": "Desenvolvimento",
+    "description": "Assistente de programação com IA no terminal (Anthropic).",
+    "winget": "Anthropic.ClaudeCode",
+    "choco": "claude-code",
+    "link": "https://code.claude.com/",
+    "foss": false
+  },
+  "claude": {
+    "name": "Claude Desktop",
+    "category": "Desenvolvimento",
+    "description": "Aplicativo do Claude (Anthropic) para Windows.",
+    "winget": "Anthropic.Claude",
+    "choco": "claude",
+    "link": "https://claude.ai/download",
+    "foss": false
+  },
+  "CloudflareWARP": {
+    "name": "Cloudflare WARP",
+    "category": "Utilitários",
+    "description": "VPN gratuita e DNS 1.1.1.1 da Cloudflare.",
+    "winget": "Cloudflare.Warp",
+    "choco": "warp",
+    "link": "https://one.one.one.one",
+    "foss": false
+  },
+  "cmake": {
+    "name": "CMake",
+    "category": "Desenvolvimento",
+    "description": "Sistema de build multiplataforma para C/C++.",
+    "winget": "Kitware.CMake",
+    "choco": "cmake",
+    "link": "https://cmake.org/",
+    "foss": true
+  },
+  "codex": {
+    "name": "Codex",
+    "category": "Desenvolvimento",
+    "description": "Agente de programação da OpenAI.",
+    "winget": "OpenAI.Codex",
+    "choco": "codex",
+    "link": "https://developers.openai.com/codex/cli",
+    "foss": true
+  },
+  "cpuz": {
+    "name": "CPU-Z",
+    "category": "Ferramentas Pro",
+    "description": "Informações detalhadas do processador, placa-mãe e memória.",
+    "winget": "CPUID.CPU-Z",
+    "choco": "cpu-z",
+    "link": "https://www.cpuid.com/softwares/cpu-z.html",
+    "foss": false
+  },
+  "crystaldiskinfo": {
+    "name": "Crystal Disk Info",
+    "category": "Utilitários",
+    "description": "Monitora a saúde e a temperatura de HDs e SSDs.",
+    "winget": "CrystalDewWorld.CrystalDiskInfo",
+    "choco": "crystaldiskinfo",
+    "link": "https://crystalmark.info/en/software/crystaldiskinfo/",
+    "foss": true
+  },
+  "crystaldiskmark": {
+    "name": "Crystal Disk Mark",
+    "category": "Utilitários",
+    "description": "Testa a velocidade de leitura e gravação de discos.",
+    "winget": "CrystalDewWorld.CrystalDiskMark",
+    "choco": "crystaldiskmark",
+    "link": "https://crystalmark.info/en/software/crystaldiskmark/",
+    "foss": true
+  },
+  "Overwolf": {
+    "name": "CurseForge",
+    "category": "Jogos",
+    "description": "Gerenciador de mods (CurseForge).",
+    "winget": "Overwolf.CurseForge",
+    "choco": "na",
+    "link": "https://www.overwolf.com/app/overwolf-curseforge",
+    "foss": false
+  },
+  "cursor": {
+    "name": "Cursor",
+    "category": "Desenvolvimento",
+    "description": "Editor de código com IA baseado no VS Code.",
+    "winget": "Anysphere.Cursor",
+    "choco": "cursoride",
+    "link": "https://cursor.com/",
+    "foss": false
+  },
+  "deezer": {
+    "name": "Deezer",
+    "category": "Multimídia",
+    "description": "Streaming de músicas.",
+    "winget": "Deezer.Deezer",
+    "choco": "na",
+    "link": "https://www.deezer.com/br/",
+    "foss": false
+  },
+  "deskflow": {
+    "name": "Deskflow",
+    "category": "Utilitários",
+    "description": "Compartilha mouse e teclado entre computadores.",
+    "winget": "Deskflow.Deskflow",
+    "choco": "deskflow",
+    "link": "https://github.com/deskflow/deskflow",
+    "foss": true
+  },
+  "directx": {
+    "name": "DirectX (Runtime legado)",
+    "category": "Ferramentas Microsoft",
+    "description": "Bibliotecas DirectX 9/10/11 exigidas por jogos antigos.",
+    "winget": "Microsoft.DirectX",
+    "choco": "directx",
+    "link": "https://www.microsoft.com/pt-br/download/details.aspx?id=35",
+    "foss": false
+  },
+  "discord": {
+    "name": "Discord",
+    "category": "Comunicação",
+    "description": "Chat de voz, vídeo e texto para comunidades e jogos.",
+    "winget": "Discord.Discord",
+    "choco": "discord",
+    "link": "https://discord.com/",
+    "foss": false
+  },
+  "dismtools": {
+    "name": "DISMTools",
+    "category": "Ferramentas Microsoft",
+    "description": "Interface gráfica para o DISM e imagens do Windows.",
+    "winget": "CodingWondersSoftware.DISMTools.Stable",
+    "choco": "dismtools",
+    "link": "https://github.com/CodingWonders/DISMTools",
+    "foss": true
+  },
+  "ddu": {
+    "name": "Display Driver Uninstaller",
+    "category": "Ferramentas Pro",
+    "description": "Remove completamente drivers de vídeo antigos.",
+    "winget": "Wagnardsoft.DisplayDriverUninstaller",
+    "choco": "ddu",
+    "link": "https://www.wagnardsoft.com/display-driver-uninstaller-DDU-",
+    "foss": true
+  },
+  "dockerdesktop": {
+    "name": "Docker Desktop",
+    "category": "Desenvolvimento",
+    "description": "Containers Docker no Windows.",
+    "winget": "Docker.DockerDesktop",
+    "choco": "docker-desktop",
+    "link": "https://www.docker.com/products/docker-desktop/",
+    "foss": false
+  },
+  "dorion": {
+    "name": "Dorion",
+    "category": "Comunicação",
+    "description": "Cliente leve e alternativo do Discord.",
+    "winget": "SpikeHD.Dorion",
+    "choco": "dorion",
+    "link": "https://spikehd.dev/projects/dorion/",
+    "foss": true
+  },
+  "dropbox": {
+    "name": "Dropbox",
+    "category": "Utilitários",
+    "description": "Armazenamento e sincronização de arquivos na nuvem.",
+    "winget": "Dropbox.Dropbox",
+    "choco": "dropbox",
+    "link": "https://www.dropbox.com/desktop",
+    "foss": false
+  },
+  "duckduckgo": {
+    "name": "DuckDuckGo",
+    "category": "Navegadores",
+    "description": "Navegador do DuckDuckGo focado em privacidade.",
+    "winget": "DuckDuckGo.DesktopBrowser",
+    "choco": "na",
+    "link": "https://duckduckgo.com/windows",
+    "foss": false
+  },
+  "eaapp": {
+    "name": "EA App",
+    "category": "Jogos",
+    "description": "Launcher dos jogos da Electronic Arts.",
+    "winget": "ElectronicArts.EADesktop",
+    "choco": "ea-app",
+    "link": "https://www.ea.com/ea-app",
+    "foss": false
+  },
+  "eartrumpet": {
+    "name": "EarTrumpet (Audio)",
+    "category": "Multimídia",
+    "description": "Controle de volume por aplicativo na bandeja.",
+    "winget": "File-New-Project.EarTrumpet",
+    "choco": "eartrumpet",
+    "link": "https://eartrumpet.app/",
+    "foss": true
+  },
+  "edge": {
+    "name": "Edge",
+    "category": "Navegadores",
+    "description": "Navegador da Microsoft.",
+    "winget": "Microsoft.Edge",
+    "choco": "microsoft-edge",
+    "link": "https://www.microsoft.com/edge",
+    "foss": false
+  },
+  "matrix": {
+    "name": "Element",
+    "category": "Comunicação",
+    "description": "Cliente do protocolo Matrix (Element).",
+    "winget": "Element.Element",
+    "choco": "element-desktop",
+    "link": "https://element.io/",
+    "foss": true
+  },
+  "es-de": {
+    "name": "EmulationStation Desktop Edition",
+    "category": "Jogos",
+    "description": "Interface unificada para emuladores e jogos retrô.",
+    "winget": "ES-DE.EmulationStation-DE",
+    "choco": "na",
+    "link": "https://es-de.org/",
+    "foss": true
+  },
+  "enteauth": {
+    "name": "Ente Auth",
+    "category": "Utilitários",
+    "description": "Autenticador 2FA de código aberto com backup criptografado.",
+    "winget": "ente-io.auth-desktop",
+    "choco": "ente-auth",
+    "link": "https://ente.io/auth/",
+    "foss": true
+  },
+  "epicgames": {
+    "name": "Epic Games Launcher",
+    "category": "Jogos",
+    "description": "Launcher da Epic Games Store.",
+    "winget": "EpicGames.EpicGamesLauncher",
+    "choco": "epicgameslauncher",
+    "link": "https://www.epicgames.com/store/en-US/",
+    "foss": false
+  },
+  "everything": {
+    "name": "Everything",
+    "category": "Utilitários",
+    "description": "Busca de arquivos instantânea.",
+    "winget": "voidtools.Everything",
+    "choco": "everything",
+    "link": "https://www.voidtools.com/",
+    "foss": false
+  },
+  "explorerpatcher": {
+    "name": "ExplorerPatcher",
+    "category": "Utilitários",
+    "description": "Restaura a barra de tarefas e o menu Iniciar do Windows 10 no Windows 11.",
+    "winget": "valinet.ExplorerPatcher",
+    "choco": "explorerpatcher",
+    "link": "https://github.com/valinet/ExplorerPatcher",
+    "foss": true
+  },
+  "flux": {
+    "name": "F.lux",
+    "category": "Utilitários",
+    "description": "Ajusta a cor da tela conforme o horário para descansar a vista.",
+    "winget": "flux.flux",
+    "choco": "f.lux",
+    "link": "https://justgetflux.com/",
+    "foss": false
+  },
+  "fnm": {
+    "name": "Fast Node Manager",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador rápido de versões do Node.js.",
+    "winget": "Schniz.fnm",
+    "choco": "fnm",
+    "link": "https://github.com/Schniz/fnm",
+    "foss": true
+  },
+  "fileconverter": {
+    "name": "File Converter",
+    "category": "Multimídia",
+    "description": "Converte arquivos pelo menu do botão direito.",
+    "winget": "AdrienAllard.FileConverter",
+    "choco": "file-converter",
+    "link": "https://file-converter.io/",
+    "foss": true
+  },
+  "files": {
+    "name": "Files",
+    "category": "Utilitários",
+    "description": "Explorador de arquivos moderno com abas.",
+    "winget": "FilesCommunity.Files",
+    "choco": "files",
+    "link": "https://files.community",
+    "foss": true
+  },
+  "firefox": {
+    "name": "Firefox",
+    "category": "Navegadores",
+    "description": "Navegador da Mozilla.",
+    "winget": "Mozilla.Firefox",
+    "choco": "firefox",
+    "link": "https://www.mozilla.org/en-US/firefox/new/",
+    "foss": true
+  },
+  "firefoxptbr": {
+    "name": "Firefox (Português do Brasil)",
+    "category": "Navegadores",
+    "description": "Firefox já em português do Brasil.",
+    "winget": "Mozilla.Firefox.pt-BR",
+    "choco": "firefox",
+    "link": "https://www.mozilla.org/pt-BR/firefox/",
+    "foss": true
+  },
+  "firefoxesr": {
+    "name": "Firefox ESR",
+    "category": "Navegadores",
+    "description": "Firefox com suporte estendido, ideal para empresas.",
+    "winget": "Mozilla.Firefox.ESR",
+    "choco": "FirefoxESR",
+    "link": "https://www.mozilla.org/en-US/firefox/enterprise/",
+    "foss": true
+  },
+  "floorp": {
+    "name": "Floorp",
+    "category": "Navegadores",
+    "description": "Navegador baseado no Firefox, muito personalizável.",
+    "winget": "Ablaze.Floorp",
+    "choco": "floorp",
+    "link": "https://floorp.app/",
+    "foss": true
+  },
+  "foobar": {
+    "name": "foobar2000 (Music Player)",
+    "category": "Multimídia",
+    "description": "Player de músicas leve e altamente personalizável.",
+    "winget": "PeterPawlowski.foobar2000",
+    "choco": "foobar2000",
+    "link": "https://www.foobar2000.org/",
+    "foss": false
+  },
+  "foxpdfreader": {
+    "name": "Foxit PDF Reader",
+    "category": "Documentos e escritório",
+    "description": "Leitor de PDF leve.",
+    "winget": "Foxit.FoxitReader",
+    "choco": "foxitreader",
+    "link": "https://www.foxit.com/pdf-reader/",
+    "foss": false
+  },
+  "fdm": {
+    "name": "Free Download Manager",
+    "category": "Utilitários",
+    "description": "Gerenciador de downloads gratuito com aceleração.",
+    "winget": "SoftDeluxe.FreeDownloadManager",
+    "choco": "freedownloadmanager",
+    "link": "https://www.freedownloadmanager.org/",
+    "foss": false
+  },
+  "geforcenow": {
+    "name": "GeForce NOW",
+    "category": "Jogos",
+    "description": "Jogos na nuvem da NVIDIA.",
+    "winget": "Nvidia.GeForceNow",
+    "choco": "nvidia-geforce-now",
+    "link": "https://www.nvidia.com/en-us/geforce-now/",
+    "foss": false
+  },
+  "gimp": {
+    "name": "GIMP (Image Editor)",
+    "category": "Multimídia",
+    "description": "Editor de imagens gratuito e de código aberto.",
+    "winget": "GIMP.GIMP.3",
+    "choco": "gimp",
+    "link": "https://www.gimp.org/",
+    "foss": true
+  },
+  "git": {
+    "name": "Git",
+    "category": "Desenvolvimento",
+    "description": "Controle de versão distribuído.",
+    "winget": "Git.Git",
+    "choco": "git",
+    "link": "https://git-scm.com/",
+    "foss": true
+  },
+  "gitextensions": {
+    "name": "Git Extensions",
+    "category": "Desenvolvimento",
+    "description": "Interface gráfica para o Git.",
+    "winget": "GitExtensionsTeam.GitExtensions",
+    "choco": "gitextensions",
+    "link": "https://gitextensions.github.io/",
+    "foss": true
+  },
+  "githubcli": {
+    "name": "GitHub CLI",
+    "category": "Desenvolvimento",
+    "description": "GitHub na linha de comando.",
+    "winget": "GitHub.cli",
+    "choco": "gh",
+    "link": "https://cli.github.com/",
+    "foss": true
+  },
+  "githubdesktop": {
+    "name": "GitHub Desktop",
+    "category": "Desenvolvimento",
+    "description": "Aplicativo do GitHub para gerenciar repositórios.",
+    "winget": "GitHub.GitHubDesktop",
+    "choco": "git;github-desktop",
+    "link": "https://desktop.github.com/",
+    "foss": true
+  },
+  "glazewm": {
+    "name": "GlazeWM",
+    "category": "Utilitários",
+    "description": "Gerenciador de janelas lado a lado (tiling).",
+    "winget": "glzr-io.glazewm",
+    "choco": "glazewm",
+    "link": "https://github.com/glzr-io/glazewm",
+    "foss": true
+  },
+  "golang": {
+    "name": "Go",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programação Go.",
+    "winget": "GoLang.Go",
+    "choco": "golang",
+    "link": "https://go.dev/",
+    "foss": true
+  },
+  "gog": {
+    "name": "GOG Galaxy",
+    "category": "Jogos",
+    "description": "Launcher da GOG que unifica suas bibliotecas de jogos.",
+    "winget": "GOG.Galaxy",
+    "choco": "goggalaxy",
+    "link": "https://www.gog.com/galaxy",
+    "foss": false
+  },
+  "googledrive": {
+    "name": "Google Drive",
+    "category": "Utilitários",
+    "description": "Sincronização de arquivos com o Google Drive.",
+    "winget": "Google.GoogleDrive",
+    "choco": "googledrive",
+    "link": "https://www.google.com/drive/",
+    "foss": false
+  },
+  "gpuz": {
+    "name": "GPU-Z",
+    "category": "Ferramentas Pro",
+    "description": "Informações detalhadas da placa de vídeo.",
+    "winget": "TechPowerUp.GPU-Z",
+    "choco": "gpu-z",
+    "link": "https://www.techpowerup.com/gpuz/",
+    "foss": false
+  },
+  "greenshot": {
+    "name": "Greenshot",
+    "category": "Multimídia",
+    "description": "Capturas de tela rápidas com anotações.",
+    "winget": "Greenshot.Greenshot",
+    "choco": "greenshot",
+    "link": "https://getgreenshot.org/",
+    "foss": true
+  },
+  "gsudo": {
+    "name": "gsudo",
+    "category": "Ferramentas Pro",
+    "description": "Comando sudo para o Windows.",
+    "winget": "gerardog.gsudo",
+    "choco": "gsudo",
+    "link": "https://github.com/gerardog/gsudo",
+    "foss": true
+  },
+  "handbrake": {
+    "name": "HandBrake",
+    "category": "Multimídia",
+    "description": "Converte e compacta vídeos.",
+    "winget": "HandBrake.HandBrake",
+    "choco": "handbrake",
+    "link": "https://handbrake.fr/",
+    "foss": true
+  },
+  "helium": {
+    "name": "Helium",
+    "category": "Navegadores",
+    "description": "Navegador leve baseado no Chromium focado em privacidade.",
+    "winget": "ImputNet.Helium",
+    "choco": "helium",
+    "link": "https://helium.computer",
+    "foss": true
+  },
+  "heroiclauncher": {
+    "name": "Heroic Games Launcher",
+    "category": "Jogos",
+    "description": "Launcher alternativo para Epic, GOG e Amazon Games.",
+    "winget": "HeroicGamesLauncher.HeroicGamesLauncher",
+    "choco": "heroic-games-launcher",
+    "link": "https://heroicgameslauncher.com/",
+    "foss": true
+  },
+  "hugo": {
+    "name": "Hugo",
+    "category": "Desenvolvimento",
+    "description": "Gerador de sites estáticos.",
+    "winget": "Hugo.Hugo.Extended",
+    "choco": "hugo-extended",
+    "link": "https://gohugo.io",
+    "foss": true
+  },
+  "hwinfo": {
+    "name": "HWiNFO",
+    "category": "Ferramentas Pro",
+    "description": "Monitoramento completo de hardware e sensores.",
+    "winget": "REALiX.HWiNFO",
+    "choco": "hwinfo",
+    "link": "https://www.hwinfo.com/",
+    "foss": false
+  },
+  "hwmonitor": {
+    "name": "HWMonitor",
+    "category": "Ferramentas Pro",
+    "description": "Monitora temperaturas, tensões e ventoinhas.",
+    "winget": "CPUID.HWMonitor",
+    "choco": "hwmonitor",
+    "link": "https://www.cpuid.com/softwares/hwmonitor.html",
+    "foss": false
+  },
+  "xeheditor": {
+    "name": "HxD Hex Editor",
+    "category": "Utilitários",
+    "description": "Editor hexadecimal (HxD).",
+    "winget": "MHNexus.HxD",
+    "choco": "HxD",
+    "link": "https://mh-nexus.de/en/hxd/",
+    "foss": false
+  },
+  "imageglass": {
+    "name": "ImageGlass (Image Viewer)",
+    "category": "Multimídia",
+    "description": "Visualizador de imagens rápido e leve.",
+    "winget": "DuongDieuPhap.ImageGlass",
+    "choco": "imageglass",
+    "link": "https://imageglass.org/",
+    "foss": true
+  },
+  "imhex": {
+    "name": "ImHex",
+    "category": "Ferramentas Pro",
+    "description": "Editor hexadecimal para engenharia reversa.",
+    "winget": "WerWolv.ImHex",
+    "choco": "imhex",
+    "link": "https://imhex.werwolv.net/",
+    "foss": true
+  },
+  "internetdownloadmanager": {
+    "name": "Internet Download Manager",
+    "category": "Utilitários",
+    "description": "Gerenciador de downloads com aceleração (pago).",
+    "winget": "Tonec.InternetDownloadManager",
+    "choco": "internet-download-manager",
+    "link": "https://www.internetdownloadmanager.com/",
+    "foss": false
+  },
+  "irfanview": {
+    "name": "IrfanView",
+    "category": "Multimídia",
+    "description": "Visualizador e editor de imagens rápido.",
+    "winget": "IrfanSkiljan.IrfanView",
+    "choco": "irfanview",
+    "link": "https://irfanview.com/",
+    "foss": false
+  },
+  "itch": {
+    "name": "Itch.io",
+    "category": "Jogos",
+    "description": "Loja e launcher de jogos independentes.",
+    "winget": "ItchIo.Itch",
+    "choco": "itch",
+    "link": "https://itch.io/",
+    "foss": true
+  },
+  "itunes": {
+    "name": "iTunes",
+    "category": "Multimídia",
+    "description": "Player de mídia e gerenciador de dispositivos Apple.",
+    "winget": "Apple.iTunes",
+    "choco": "itunes",
+    "link": "https://www.apple.com/itunes/",
+    "foss": false
+  },
+  "javaruntime": {
+    "name": "Java (Oracle JRE 8)",
+    "category": "Ferramentas Microsoft",
+    "description": "Java clássico exigido por bancos, governo e sistemas antigos.",
+    "winget": "Oracle.JavaRuntimeEnvironment",
+    "choco": "javaruntime",
+    "link": "https://www.java.com/pt-BR/",
+    "foss": false
+  },
+  "jellyfinmediaplayer": {
+    "name": "Jellyfin Media Player",
+    "category": "Servidores e streaming",
+    "description": "Player para servidores Jellyfin.",
+    "winget": "Jellyfin.JellyfinMediaPlayer",
+    "choco": "jellyfin-media-player",
+    "link": "https://jellyfin.org/",
+    "foss": true
+  },
+  "jellyfinserver": {
+    "name": "Jellyfin Server",
+    "category": "Servidores e streaming",
+    "description": "Servidor de mídia próprio e gratuito.",
+    "winget": "Jellyfin.Server",
+    "choco": "jellyfin",
+    "link": "https://jellyfin.org/",
+    "foss": true
+  },
+  "jetbrains": {
+    "name": "Jetbrains Toolbox",
+    "category": "Desenvolvimento",
+    "description": "Gerencia as IDEs da JetBrains.",
+    "winget": "JetBrains.Toolbox",
+    "choco": "jetbrainstoolbox",
+    "link": "https://www.jetbrains.com/toolbox/",
+    "foss": false
+  },
+  "joplin": {
+    "name": "Joplin",
+    "category": "Documentos e escritório",
+    "description": "Anotações em Markdown com sincronização.",
+    "winget": "Joplin.Joplin",
+    "choco": "joplin",
+    "link": "https://joplinapp.org/",
+    "foss": true
+  },
+  "jpegview": {
+    "name": "JPEG View",
+    "category": "Utilitários",
+    "description": "Visualizador de imagens minimalista.",
+    "winget": "sylikc.JPEGView",
+    "choco": "jpegview",
+    "link": "https://github.com/sylikc/jpegview",
+    "foss": true
+  },
+  "klite": {
+    "name": "K-Lite Codec Standard",
+    "category": "Multimídia",
+    "description": "Pacote de codecs de áudio e vídeo.",
+    "winget": "CodecGuide.K-LiteCodecPack.Standard",
+    "choco": "k-litecodecpack-standard",
+    "link": "https://www.codecguide.com/",
+    "foss": false
+  },
+  "kdenlive": {
+    "name": "Kdenlive",
+    "category": "Multimídia",
+    "description": "Editor de vídeo de código aberto.",
+    "winget": "KDE.Kdenlive",
+    "choco": "kdenlive",
+    "link": "https://kdenlive.org/",
+    "foss": true
+  },
+  "keepassxc": {
+    "name": "KeePassXC",
+    "category": "Utilitários",
+    "description": "Gerenciador de senhas offline de código aberto.",
+    "winget": "KeePassXCTeam.KeePassXC",
+    "choco": "keepassxc",
+    "link": "https://keepassxc.org/",
+    "foss": true
+  },
+  "kodi": {
+    "name": "Kodi Media Center",
+    "category": "Servidores e streaming",
+    "description": "Central de mídia para TV e PC.",
+    "winget": "XBMCFoundation.Kodi",
+    "choco": "kodi",
+    "link": "https://kodi.tv/",
+    "foss": true
+  },
+  "krita": {
+    "name": "Krita (Image Editor)",
+    "category": "Multimídia",
+    "description": "Pintura digital e ilustração.",
+    "winget": "KDE.Krita",
+    "choco": "krita",
+    "link": "https://krita.org/en/features/",
+    "foss": true
+  },
+  "lazygit": {
+    "name": "Lazygit",
+    "category": "Desenvolvimento",
+    "description": "Interface de terminal para o Git.",
+    "winget": "JesseDuffield.lazygit",
+    "choco": "lazygit",
+    "link": "https://github.com/jesseduffield/lazygit/",
+    "foss": true
+  },
+  "lol": {
+    "name": "League of Legends (BR)",
+    "category": "Jogos",
+    "description": "League of Legends com o servidor brasileiro.",
+    "winget": "RiotGames.LeagueOfLegends.BR",
+    "choco": "na",
+    "link": "https://www.leagueoflegends.com/pt-br/",
+    "foss": false
+  },
+  "libreoffice": {
+    "name": "LibreOffice",
+    "category": "Documentos e escritório",
+    "description": "Pacote de escritório gratuito compatível com o Office.",
+    "winget": "TheDocumentFoundation.LibreOffice",
+    "choco": "libreoffice-fresh",
+    "link": "https://www.libreoffice.org/",
+    "foss": true
+  },
+  "librewolf": {
+    "name": "LibreWolf",
+    "category": "Navegadores",
+    "description": "Firefox focado em privacidade.",
+    "winget": "LibreWolf.LibreWolf",
+    "choco": "librewolf",
+    "link": "https://librewolf.net/",
+    "foss": true
+  },
+  "lmstudio": {
+    "name": "LM Studio",
+    "category": "Desenvolvimento",
+    "description": "Baixa e conversa com modelos de IA locais.",
+    "winget": "ElementLabs.LMStudio",
+    "choco": "na",
+    "link": "https://lmstudio.ai/",
+    "foss": false
+  },
+  "localsend": {
+    "name": "LocalSend",
+    "category": "Servidores e streaming",
+    "description": "Compartilha arquivos na rede local, como um AirDrop.",
+    "winget": "LocalSend.LocalSend",
+    "choco": "localsend.install",
+    "link": "https://localsend.org/",
+    "foss": true
+  },
+  "lghub": {
+    "name": "Logitech G HUB",
+    "category": "Utilitários",
+    "description": "Configura mouses, teclados e headsets gamer da Logitech.",
+    "winget": "Logitech.GHUB",
+    "choco": "lghub",
+    "link": "https://www.logitechg.com/pt-br/innovation/g-hub.html",
+    "foss": false
+  },
+  "Lua": {
+    "name": "Lua",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programação Lua.",
+    "winget": "rjpcomputing.luaforwindows",
+    "choco": "lua",
+    "link": "https://github.com/rjpcomputing/luaforwindows",
+    "foss": true
+  },
+  "malwarebytes": {
+    "name": "Malwarebytes",
+    "category": "Utilitários",
+    "description": "Remove malwares, adwares e ransomwares.",
+    "winget": "Malwarebytes.Malwarebytes",
+    "choco": "malwarebytes",
+    "link": "https://www.malwarebytes.com/",
+    "foss": false
+  },
+  "mpchc": {
+    "name": "Media Player Classic - Home Cinema",
+    "category": "Multimídia",
+    "description": "Player de vídeo leve e clássico.",
+    "winget": "clsid2.mpc-hc",
+    "choco": "mpc-hc-clsid2",
+    "link": "https://mpc-hc.org/",
+    "foss": true
+  },
+  "office": {
+    "name": "Microsoft 365 (Office)",
+    "category": "Documentos e escritório",
+    "description": "Word, Excel, PowerPoint e Outlook (requer licença).",
+    "winget": "Microsoft.Office",
+    "choco": "na",
+    "link": "https://www.microsoft.com/pt-br/microsoft-365",
+    "foss": false
+  },
+  "minitoolpartitionwizard": {
+    "name": "MiniTool Partition Wizard",
+    "category": "Utilitários",
+    "description": "Gerencia partições de disco.",
+    "winget": "MiniTool.PartitionWizard.Free",
+    "choco": "partitionwizard",
+    "link": "https://www.partitionwizard.com/",
+    "foss": false
+  },
+  "modrinth": {
+    "name": "Modrinth App",
+    "category": "Jogos",
+    "description": "Launcher e gerenciador de mods de Minecraft.",
+    "winget": "Modrinth.ModrinthApp",
+    "choco": "modrinth-app",
+    "link": "https://modrinth.com/app",
+    "foss": true
+  },
+  "moonlight": {
+    "name": "Moonlight/GameStream Client",
+    "category": "Servidores e streaming",
+    "description": "Cliente de streaming de jogos (GameStream/Sunshine).",
+    "winget": "MoonlightGameStreamingProject.Moonlight",
+    "choco": "moonlight-qt",
+    "link": "https://moonlight-stream.org/",
+    "foss": true
+  },
+  "mpc-qt": {
+    "name": "mpc-qt",
+    "category": "Multimídia",
+    "description": "Player de vídeo inspirado no MPC-HC.",
+    "winget": "mpc-qt.mpc-qt",
+    "choco": "mpc-qt",
+    "link": "https://mpc-qt.github.io",
+    "foss": true
+  },
+  "mpv": {
+    "name": "mpv",
+    "category": "Multimídia",
+    "description": "Player de vídeo minimalista e poderoso.",
+    "winget": "shinchiro.mpv",
+    "choco": "na",
+    "link": "https://mpv.io/",
+    "foss": true
+  },
+  "msedgeredirect": {
+    "name": "MSEdgeRedirect",
+    "category": "Utilitários",
+    "description": "Redireciona links forçados do Edge para seu navegador padrão.",
+    "winget": "rcmaehl.MSEdgeRedirect",
+    "choco": "msedgeredirect",
+    "link": "https://github.com/rcmaehl/MSEdgeRedirect",
+    "foss": true
+  },
+  "msiafterburner": {
+    "name": "MSI Afterburner",
+    "category": "Ferramentas Pro",
+    "description": "Overclock e monitoramento da placa de vídeo.",
+    "winget": "Guru3D.Afterburner",
+    "choco": "msiafterburner",
+    "link": "https://www.msi.com/Landing/afterburner",
+    "foss": false
+  },
+  "mullvadbrowser": {
+    "name": "Mullvad Browser",
+    "category": "Navegadores",
+    "description": "Navegador da Mullvad focado em privacidade.",
+    "winget": "MullvadVPN.MullvadBrowser",
+    "choco": "na",
+    "link": "https://mullvad.net/browser",
+    "foss": true
+  },
+  "mullvadvpn": {
+    "name": "Mullvad VPN",
+    "category": "Ferramentas Pro",
+    "description": "VPN focada em privacidade.",
+    "winget": "MullvadVPN.MullvadVPN",
+    "choco": "mullvad-app",
+    "link": "https://mullvad.net/",
+    "foss": true
+  },
+  "nanazip": {
+    "name": "NanaZip",
+    "category": "Utilitários",
+    "description": "Fork moderno do 7-Zip integrado ao Windows 11.",
+    "winget": "M2Team.NanaZip",
+    "choco": "nanazip",
+    "link": "https://nanazip.org",
+    "foss": true
+  },
+  "naps2": {
+    "name": "NAPS2 (Scanner)",
+    "category": "Documentos e escritório",
+    "description": "Digitaliza documentos em PDF.",
+    "winget": "Cyanfish.NAPS2",
+    "choco": "naps2",
+    "link": "https://www.naps2.com/",
+    "foss": true
+  },
+  "neovim": {
+    "name": "Neovim",
+    "category": "Desenvolvimento",
+    "description": "Editor de texto baseado no Vim.",
+    "winget": "Neovim.Neovim",
+    "choco": "neovim",
+    "link": "https://neovim.io/",
+    "foss": true
+  },
+  "netbird": {
+    "name": "NetBird",
+    "category": "Servidores e streaming",
+    "description": "VPN mesh baseada em WireGuard.",
+    "winget": "Netbird.Netbird",
+    "choco": "netbird",
+    "link": "https://netbird.io/",
+    "foss": true
+  },
+  "nextclouddesktop": {
+    "name": "Nextcloud Desktop",
+    "category": "Servidores e streaming",
+    "description": "Sincronização com servidor Nextcloud.",
+    "winget": "Nextcloud.NextcloudDesktop",
+    "choco": "nextcloud-client",
+    "link": "https://nextcloud.com/install/#install-clients",
+    "foss": true
+  },
+  "nilesoftShell": {
+    "name": "Nilesoft Shell",
+    "category": "Utilitários",
+    "description": "Personaliza o menu de contexto do Explorador.",
+    "winget": "Nilesoft.Shell",
+    "choco": "nilesoft-shell",
+    "link": "https://nilesoft.org/",
+    "foss": true
+  },
+  "nmap": {
+    "name": "Nmap",
+    "category": "Ferramentas Pro",
+    "description": "Escaneador de redes e portas.",
+    "winget": "Insecure.Nmap",
+    "choco": "nmap",
+    "link": "https://nmap.org/",
+    "foss": true
+  },
+  "nodejs": {
+    "name": "NodeJS",
+    "category": "Desenvolvimento",
+    "description": "Node.js (versão atual).",
+    "winget": "OpenJS.NodeJS",
+    "choco": "nodejs",
+    "link": "https://nodejs.org/",
+    "foss": true
+  },
+  "nodejslts": {
+    "name": "NodeJS LTS",
+    "category": "Desenvolvimento",
+    "description": "Node.js (versão LTS).",
+    "winget": "OpenJS.NodeJS.LTS",
+    "choco": "nodejs-lts",
+    "link": "https://nodejs.org/",
+    "foss": true
+  },
+  "nomacs": {
+    "name": "nomacs",
+    "category": "Multimídia",
+    "description": "Visualizador de imagens de código aberto.",
+    "winget": "nomacs.nomacs",
+    "choco": "nomacs",
+    "link": "https://nomacs.org/",
+    "foss": true
+  },
+  "notepadplus": {
+    "name": "Notepad++",
+    "category": "Desenvolvimento",
+    "description": "Editor de texto e código leve.",
+    "winget": "Notepad++.Notepad++",
+    "choco": "notepadplusplus",
+    "link": "https://notepad-plus-plus.org/",
+    "foss": true
+  },
+  "notion": {
+    "name": "Notion",
+    "category": "Documentos e escritório",
+    "description": "Notas, documentos e projetos em um só lugar.",
+    "winget": "Notion.Notion",
+    "choco": "notion",
+    "link": "https://www.notion.so/",
+    "foss": false
+  },
+  "ntlite": {
+    "name": "NTLite",
+    "category": "Ferramentas Microsoft",
+    "description": "Personaliza e enxuga imagens de instalação do Windows.",
+    "winget": "Nlitesoft.NTLite",
+    "choco": "ntlite-free",
+    "link": "https://ntlite.com",
+    "foss": false
+  },
+  "nuget": {
+    "name": "NuGet",
+    "category": "Ferramentas Microsoft",
+    "description": "Gerenciador de pacotes do .NET.",
+    "winget": "Microsoft.NuGet",
+    "choco": "nuget.commandline",
+    "link": "https://www.nuget.org/",
+    "foss": true
+  },
+  "nvclean": {
+    "name": "NVCleanstall",
+    "category": "Utilitários",
+    "description": "Instala drivers NVIDIA sem componentes desnecessários.",
+    "winget": "TechPowerUp.NVCleanstall",
+    "choco": "na",
+    "link": "https://www.techpowerup.com/nvcleanstall/",
+    "foss": false
+  },
+  "obs": {
+    "name": "OBS Studio",
+    "category": "Multimídia",
+    "description": "Gravação de tela e transmissões ao vivo.",
+    "winget": "OBSProject.OBSStudio",
+    "choco": "obs-studio",
+    "link": "https://obsproject.com/",
+    "foss": true
+  },
+  "obsidian": {
+    "name": "Obsidian",
+    "category": "Documentos e escritório",
+    "description": "Anotações em Markdown com ligações entre notas.",
+    "winget": "Obsidian.Obsidian",
+    "choco": "obsidian",
+    "link": "https://obsidian.md/",
+    "foss": false
+  },
+  "OFGB": {
+    "name": "OFGB (Oh Frick Go Back)",
+    "category": "Utilitários",
+    "description": "Remove anúncios do Windows 11 com um clique.",
+    "winget": "xM4ddy.OFGB",
+    "choco": "ofgb",
+    "link": "https://github.com/xM4ddy/OFGB",
+    "foss": true
+  },
+  "posh": {
+    "name": "Oh My Posh (Prompt)",
+    "category": "Desenvolvimento",
+    "description": "Personaliza o prompt do terminal.",
+    "winget": "JanDeDobbeleer.OhMyPosh",
+    "choco": "oh-my-posh",
+    "link": "https://ohmyposh.dev/",
+    "foss": true
+  },
+  "okular": {
+    "name": "Okular",
+    "category": "Documentos e escritório",
+    "description": "Leitor de PDF e documentos do KDE.",
+    "winget": "KDE.Okular",
+    "choco": "okular",
+    "link": "https://okular.kde.org/",
+    "foss": true
+  },
+  "ollama": {
+    "name": "Ollama",
+    "category": "Desenvolvimento",
+    "description": "Roda modelos de IA localmente no seu PC.",
+    "winget": "Ollama.Ollama",
+    "choco": "ollama",
+    "link": "https://ollama.com/",
+    "foss": true
+  },
+  "onedrive": {
+    "name": "OneDrive",
+    "category": "Ferramentas Microsoft",
+    "description": "Armazenamento na nuvem da Microsoft.",
+    "winget": "Microsoft.OneDrive",
+    "choco": "onedrive",
+    "link": "https://onedrive.live.com/",
+    "foss": false
+  },
+  "onlyoffice": {
+    "name": "ONLYOFFICE Desktop",
+    "category": "Documentos e escritório",
+    "description": "Pacote de escritório compatível com o Office.",
+    "winget": "ONLYOFFICE.DesktopEditors",
+    "choco": "onlyoffice",
+    "link": "https://www.onlyoffice.com/desktop.aspx",
+    "foss": true
+  },
+  "OPAutoClicker": {
+    "name": "OPAutoClicker",
+    "category": "Utilitários",
+    "description": "Auto clicker simples.",
+    "winget": "OPAutoClicker.OPAutoClicker",
+    "choco": "autoclicker",
+    "link": "https://www.opautoclicker.com",
+    "foss": false
+  },
+  "opencode": {
+    "name": "OpenCode",
+    "category": "Desenvolvimento",
+    "description": "Agente de programação com IA de código aberto no terminal.",
+    "winget": "Anomaly.OpenCode",
+    "choco": "opencode",
+    "link": "https://opencode.ai/",
+    "foss": true
+  },
+  "openrgb": {
+    "name": "OpenRGB",
+    "category": "Utilitários",
+    "description": "Controla a iluminação RGB de vários fabricantes.",
+    "winget": "OpenRGB.OpenRGB",
+    "choco": "openrgb",
+    "link": "https://openrgb.org/",
+    "foss": true
+  },
+  "OpenVPN": {
+    "name": "OpenVPN Connect",
+    "category": "Ferramentas Pro",
+    "description": "Cliente oficial do OpenVPN.",
+    "winget": "OpenVPNTechnologies.OpenVPNConnect",
+    "choco": "openvpn-connect",
+    "link": "https://openvpn.net/",
+    "foss": false
+  },
+  "opera": {
+    "name": "Opera",
+    "category": "Navegadores",
+    "description": "Navegador com VPN gratuita e bloqueador de anúncios.",
+    "winget": "Opera.Opera",
+    "choco": "opera",
+    "link": "https://www.opera.com/pt-br",
+    "foss": false
+  },
+  "operagx": {
+    "name": "Opera GX",
+    "category": "Navegadores",
+    "description": "Navegador feito para gamers, com limites de CPU e RAM.",
+    "winget": "Opera.OperaGX",
+    "choco": "opera-gx",
+    "link": "https://www.opera.com/pt-br/gx",
+    "foss": false
+  },
+  "OVirtualBox": {
+    "name": "Oracle VirtualBox",
+    "category": "Utilitários",
+    "description": "Máquinas virtuais gratuitas.",
+    "winget": "Oracle.VirtualBox",
+    "choco": "virtualbox",
+    "link": "https://www.virtualbox.org/",
+    "foss": true
+  },
+  "Paintdotnet": {
+    "name": "Paint.NET",
+    "category": "Multimídia",
+    "description": "Editor de imagens simples e poderoso.",
+    "winget": "dotPDN.PaintDotNet",
+    "choco": "paint.net",
+    "link": "https://www.getpaint.net/",
+    "foss": false
+  },
+  "parsec": {
+    "name": "Parsec",
+    "category": "Utilitários",
+    "description": "Acesso remoto e jogos com baixa latência.",
+    "winget": "Parsec.Parsec",
+    "choco": "parsec",
+    "link": "https://parsec.app/",
+    "foss": false
+  },
+  "pdf-xchange": {
+    "name": "PDF-XChange Editor",
+    "category": "Documentos e escritório",
+    "description": "Editor e leitor de PDF.",
+    "winget": "TrackerSoftware.PDF-XChangeEditor",
+    "choco": "pdfxchangeeditor",
+    "link": "https://www.pdf-xchange.com/",
+    "foss": false
+  },
+  "pdf24creator": {
+    "name": "PDF24 Creator",
+    "category": "Documentos e escritório",
+    "description": "Cria, junta e edita PDFs gratuitamente.",
+    "winget": "geeksoftwareGmbH.PDF24Creator",
+    "choco": "pdf24",
+    "link": "https://tools.pdf24.org/en/creator",
+    "foss": false
+  },
+  "pdfgear": {
+    "name": "PDFgear",
+    "category": "Documentos e escritório",
+    "description": "Editor de PDF gratuito com IA.",
+    "winget": "PDFgear.PDFgear",
+    "choco": "pdfgear",
+    "link": "https://www.pdfgear.com/",
+    "foss": false
+  },
+  "pdfsam": {
+    "name": "PDFsam Basic",
+    "category": "Documentos e escritório",
+    "description": "Divide e junta arquivos PDF.",
+    "winget": "PDFsam.PDFsam",
+    "choco": "pdfsam",
+    "link": "https://pdfsam.org/",
+    "foss": true
+  },
+  "peazip": {
+    "name": "PeaZip",
+    "category": "Utilitários",
+    "description": "Compactador de arquivos de código aberto.",
+    "winget": "Giorgiotani.Peazip",
+    "choco": "peazip",
+    "link": "https://peazip.github.io/",
+    "foss": true
+  },
+  "playnite": {
+    "name": "Playnite",
+    "category": "Jogos",
+    "description": "Reúne todas as suas bibliotecas de jogos.",
+    "winget": "Playnite.Playnite",
+    "choco": "playnite",
+    "link": "https://playnite.link/",
+    "foss": true
+  },
+  "plexdesktop": {
+    "name": "Plex Desktop",
+    "category": "Servidores e streaming",
+    "description": "Player do Plex para Windows.",
+    "winget": "Plex.Plex",
+    "choco": "plex",
+    "link": "https://www.plex.tv",
+    "foss": false
+  },
+  "plex": {
+    "name": "Plex Media Server",
+    "category": "Servidores e streaming",
+    "description": "Servidor de mídia Plex.",
+    "winget": "Plex.PlexMediaServer",
+    "choco": "plexmediaserver",
+    "link": "https://www.plex.tv/your-media/",
+    "foss": false
+  },
+  "pnpm": {
+    "name": "pnpm",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador de pacotes rápido para Node.js.",
+    "winget": "pnpm.pnpm",
+    "choco": "na",
+    "link": "https://pnpm.io/",
+    "foss": true
+  },
+  "policyplus": {
+    "name": "Policy Plus",
+    "category": "Utilitários",
+    "description": "Editor de Política de Grupo para todas as edições do Windows.",
+    "winget": "Fleex255.PolicyPlus",
+    "choco": "na",
+    "link": "https://github.com/Fleex255/PolicyPlus",
+    "foss": true
+  },
+  "postman": {
+    "name": "Postman",
+    "category": "Desenvolvimento",
+    "description": "Testes e desenvolvimento de APIs.",
+    "winget": "Postman.Postman",
+    "choco": "postman",
+    "link": "https://www.postman.com/downloads/",
+    "foss": false
+  },
+  "powershell": {
+    "name": "PowerShell",
+    "category": "Ferramentas Microsoft",
+    "description": "PowerShell 7 (versão mais recente).",
+    "winget": "Microsoft.PowerShell",
+    "choco": "powershell-core",
+    "link": "https://github.com/PowerShell/PowerShell",
+    "foss": true
+  },
+  "powertoys": {
+    "name": "PowerToys",
+    "category": "Ferramentas Microsoft",
+    "description": "Utilitários extras da Microsoft para o Windows.",
+    "winget": "Microsoft.PowerToys",
+    "choco": "powertoys",
+    "link": "https://github.com/microsoft/PowerToys",
+    "foss": true
+  },
+  "prismlauncher": {
+    "name": "Prism Launcher",
+    "category": "Jogos",
+    "description": "Launcher de Minecraft com várias instâncias.",
+    "winget": "PrismLauncher.PrismLauncher",
+    "choco": "prismlauncher",
+    "link": "https://prismlauncher.org/",
+    "foss": true
+  },
+  "processexplorer": {
+    "name": "Process Explorer",
+    "category": "Ferramentas Microsoft",
+    "description": "Gerenciador de tarefas avançado (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.ProcessExplorer",
+    "choco": "procexp",
+    "link": "https://learn.microsoft.com/sysinternals/downloads/process-explorer",
+    "foss": false
+  },
+  "processlasso": {
+    "name": "Process Lasso",
+    "category": "Utilitários",
+    "description": "Otimiza prioridades e afinidade de processos.",
+    "winget": "BitSum.ProcessLasso",
+    "choco": "plasso",
+    "link": "https://bitsum.com/",
+    "foss": false
+  },
+  "processmonitor": {
+    "name": "Process Monitor",
+    "category": "Ferramentas Microsoft",
+    "description": "Monitora arquivos, registro e processos em tempo real (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.ProcessMonitor",
+    "choco": "procmon",
+    "link": "https://docs.microsoft.com/en-us/sysinternals/downloads/procmon",
+    "foss": false
+  },
+  "protonauth": {
+    "name": "Proton Authenticator",
+    "category": "Utilitários",
+    "description": "Autenticador 2FA da Proton.",
+    "winget": "Proton.ProtonAuthenticator",
+    "choco": "protonauth",
+    "link": "https://proton.me/authenticator",
+    "foss": true
+  },
+  "protondrive": {
+    "name": "Proton Drive",
+    "category": "Utilitários",
+    "description": "Armazenamento em nuvem criptografado da Proton.",
+    "winget": "Proton.ProtonDrive",
+    "choco": "protondrive",
+    "link": "https://proton.me/drive",
+    "foss": true
+  },
+  "protonmail": {
+    "name": "Proton Mail",
+    "category": "Comunicação",
+    "description": "E-mail criptografado da Proton.",
+    "winget": "Proton.ProtonMail",
+    "choco": "protonmail",
+    "link": "https://proton.me/mail",
+    "foss": true
+  },
+  "protonpass": {
+    "name": "Proton Pass",
+    "category": "Utilitários",
+    "description": "Gerenciador de senhas da Proton.",
+    "winget": "Proton.ProtonPass",
+    "choco": "protonpass",
+    "link": "https://proton.me/pass",
+    "foss": true
+  },
+  "protonvpn": {
+    "name": "Proton VPN",
+    "category": "Ferramentas Pro",
+    "description": "VPN da Proton com plano gratuito.",
+    "winget": "Proton.ProtonVPN",
+    "choco": "protonvpn",
+    "link": "https://protonvpn.com/",
+    "foss": true
+  },
+  "pstools": {
+    "name": "PsTools",
+    "category": "Ferramentas Microsoft",
+    "description": "Ferramentas de linha de comando da Sysinternals.",
+    "winget": "Microsoft.Sysinternals.PsTools",
+    "choco": "pstools",
+    "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/pstools",
+    "foss": false
+  },
+  "putty": {
+    "name": "PuTTY",
+    "category": "Ferramentas Pro",
+    "description": "Cliente SSH e Telnet.",
+    "winget": "PuTTY.PuTTY",
+    "choco": "putty",
+    "link": "https://www.chiark.greenend.org.uk/~sgtatham/putty/",
+    "foss": true
+  },
+  "python3": {
+    "name": "Python3",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programação Python 3.",
+    "winget": "Python.Python.3.14",
+    "choco": "python",
+    "link": "https://www.python.org/",
+    "foss": true
+  },
+  "qbittorrent": {
+    "name": "qBittorrent",
+    "category": "Utilitários",
+    "description": "Cliente BitTorrent de código aberto sem anúncios.",
+    "winget": "qBittorrent.qBittorrent",
+    "choco": "qbittorrent",
+    "link": "https://www.qbittorrent.org/",
+    "foss": true
+  },
+  "qownnotes": {
+    "name": "QOwnNotes",
+    "category": "Documentos e escritório",
+    "description": "Anotações em Markdown com integração Nextcloud.",
+    "winget": "pbek.QOwnNotes",
+    "choco": "qownnotes",
+    "link": "https://www.qownnotes.org/",
+    "foss": true
+  },
+  "qtox": {
+    "name": "QTox",
+    "category": "Comunicação",
+    "description": "Mensageiro criptografado peer-to-peer.",
+    "winget": "Tox.qTox",
+    "choco": "qtox",
+    "link": "https://qtox.github.io/",
+    "foss": true
+  },
+  "rdcman": {
+    "name": "RDCMan",
+    "category": "Ferramentas Microsoft",
+    "description": "Gerencia várias conexões de Área de Trabalho Remota (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.RDCMan",
+    "choco": "rdcman",
+    "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/rdcman",
+    "foss": false
+  },
+  "revo": {
+    "name": "Revo Uninstaller",
+    "category": "Utilitários",
+    "description": "Desinstala programas e limpa sobras.",
+    "winget": "RevoUninstaller.RevoUninstaller",
+    "choco": "revo-uninstaller",
+    "link": "https://www.revouninstaller.com/",
+    "foss": false
+  },
+  "roblox": {
+    "name": "Roblox",
+    "category": "Jogos",
+    "description": "Plataforma de jogos Roblox.",
+    "winget": "Roblox.Roblox",
+    "choco": "na",
+    "link": "https://www.roblox.com/",
+    "foss": false
+  },
+  "Ruby": {
+    "name": "Ruby",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programação Ruby.",
+    "winget": "RubyInstallerTeam.Ruby.4.0",
+    "choco": "ruby",
+    "link": "https://rubyinstaller.org/",
+    "foss": true
+  },
+  "rufus": {
+    "name": "Rufus Imager",
+    "category": "Ferramentas Pro",
+    "description": "Cria pendrives de instalação do Windows e Linux.",
+    "winget": "Rufus.Rufus",
+    "choco": "rufus",
+    "link": "https://rufus.ie/",
+    "foss": true
+  },
+  "rustlang": {
+    "name": "Rust",
+    "category": "Desenvolvimento",
+    "description": "Linguagem de programação Rust.",
+    "winget": "Rustlang.Rust.MSVC",
+    "choco": "rust",
+    "link": "https://www.rust-lang.org/",
+    "foss": true
+  },
+  "sharex": {
+    "name": "ShareX (Screenshots)",
+    "category": "Multimídia",
+    "description": "Capturas e gravações de tela avançadas.",
+    "winget": "ShareX.ShareX",
+    "choco": "sharex",
+    "link": "https://getsharex.com/",
+    "foss": true
+  },
+  "signal": {
+    "name": "Signal",
+    "category": "Comunicação",
+    "description": "Mensageiro criptografado e privado.",
+    "winget": "OpenWhisperSystems.Signal",
+    "choco": "signal",
+    "link": "https://signal.org/",
+    "foss": true
+  },
+  "signalrgb": {
+    "name": "SignalRGB",
+    "category": "Utilitários",
+    "description": "Controla e sincroniza a iluminação RGB.",
+    "winget": "WhirlwindFX.SignalRgb",
+    "choco": "na",
+    "link": "https://www.signalrgb.com/",
+    "foss": false
+  },
+  "simplenote": {
+    "name": "Simplenote",
+    "category": "Documentos e escritório",
+    "description": "Notas simples e sincronizadas.",
+    "winget": "Automattic.Simplenote",
+    "choco": "simplenote",
+    "link": "https://simplenote.com/",
+    "foss": true
+  },
+  "simplewall": {
+    "name": "Simplewall",
+    "category": "Ferramentas Pro",
+    "description": "Firewall simples para controlar o acesso à internet.",
+    "winget": "Henry++.simplewall",
+    "choco": "simplewall",
+    "link": "https://github.com/henrypp/simplewall",
+    "foss": true
+  },
+  "slack": {
+    "name": "Slack",
+    "category": "Comunicação",
+    "description": "Comunicação para equipes.",
+    "winget": "SlackTechnologies.Slack",
+    "choco": "slack",
+    "link": "https://slack.com/",
+    "foss": false
+  },
+  "sdio": {
+    "name": "Snappy Driver Installer Origin",
+    "category": "Utilitários",
+    "description": "Instala e atualiza drivers offline.",
+    "winget": "GlennDelahoy.SnappyDriverInstallerOrigin",
+    "choco": "sdio",
+    "link": "https://www.glenn.delahoy.com/snappy-driver-installer-origin/",
+    "foss": true
+  },
+  "speedtest": {
+    "name": "Speedtest by Ookla",
+    "category": "Utilitários",
+    "description": "Testa a velocidade da sua internet.",
+    "winget": "Ookla.Speedtest.Desktop",
+    "choco": "na",
+    "link": "https://www.speedtest.net/apps/windows",
+    "foss": false
+  },
+  "spotify": {
+    "name": "Spotify",
+    "category": "Multimídia",
+    "description": "Streaming de músicas e podcasts.",
+    "winget": "Spotify.Spotify",
+    "choco": "spotify",
+    "link": "https://www.spotify.com/br-pt/",
+    "foss": false
+  },
+  "starship": {
+    "name": "Starship (Shell Prompt)",
+    "category": "Desenvolvimento",
+    "description": "Prompt de terminal rápido e personalizável.",
+    "winget": "Starship.Starship",
+    "choco": "starship",
+    "link": "https://starship.rs/",
+    "foss": true
+  },
+  "startallback": {
+    "name": "StartAllBack",
+    "category": "Utilitários",
+    "description": "Restaura o menu Iniciar e a barra de tarefas clássicos (pago).",
+    "winget": "StartIsBack.StartAllBack",
+    "choco": "StartAllBack",
+    "link": "https://www.startallback.com/",
+    "foss": false
+  },
+  "steam": {
+    "name": "Steam",
+    "category": "Jogos",
+    "description": "Loja e launcher de jogos da Valve.",
+    "winget": "Valve.Steam",
+    "choco": "steam-client",
+    "link": "https://store.steampowered.com/about/",
+    "foss": false
+  },
+  "stremio": {
+    "name": "Stremio",
+    "category": "Multimídia",
+    "description": "Central de filmes e séries com complementos.",
+    "winget": "Stremio.Stremio",
+    "choco": "na",
+    "link": "https://www.stremio.com/",
+    "foss": false
+  },
+  "sublimetext": {
+    "name": "Sublime Text",
+    "category": "Desenvolvimento",
+    "description": "Editor de código rápido.",
+    "winget": "SublimeHQ.SublimeText.4",
+    "choco": "sublimetext4",
+    "link": "https://www.sublimetext.com/",
+    "foss": false
+  },
+  "sumatra": {
+    "name": "Sumatra PDF",
+    "category": "Documentos e escritório",
+    "description": "Leitor de PDF e e-books ultraleve.",
+    "winget": "SumatraPDF.SumatraPDF",
+    "choco": "sumatrapdf",
+    "link": "https://www.sumatrapdfreader.org/free-pdf-reader.html",
+    "foss": true
+  },
+  "sunshine": {
+    "name": "Sunshine/GameStream Server",
+    "category": "Servidores e streaming",
+    "description": "Servidor de streaming de jogos para o Moonlight.",
+    "winget": "LizardByte.Sunshine",
+    "choco": "sunshine",
+    "link": "https://app.lizardbyte.dev/Sunshine/",
+    "foss": true
+  },
+  "syncthing": {
+    "name": "Syncthing (CLI / Web UI)",
+    "category": "Servidores e streaming",
+    "description": "Sincronização de arquivos entre dispositivos, sem nuvem.",
+    "winget": "Syncthing.Syncthing",
+    "choco": "syncthing",
+    "link": "https://syncthing.net/",
+    "foss": true
+  },
+  "synctrayzor": {
+    "name": "SyncTrayzor",
+    "category": "Servidores e streaming",
+    "description": "Interface de bandeja para o Syncthing.",
+    "winget": "GermanCoding.SyncTrayzor",
+    "choco": "synctrayzor",
+    "link": "https://github.com/GermanCoding/SyncTrayzor",
+    "foss": true
+  },
+  "systeminformer": {
+    "name": "System Informer",
+    "category": "Ferramentas Pro",
+    "description": "Monitor de sistema e processos avançado.",
+    "winget": "WinsiderSS.SystemInformer",
+    "choco": "systeminformer",
+    "link": "https://systeminformer.com/",
+    "foss": true
+  },
+  "tailscale": {
+    "name": "Tailscale",
+    "category": "Ferramentas Pro",
+    "description": "VPN mesh fácil baseada em WireGuard.",
+    "winget": "Tailscale.Tailscale",
+    "choco": "tailscale",
+    "link": "https://tailscale.com/",
+    "foss": false
+  },
+  "tcpview": {
+    "name": "TCPView",
+    "category": "Ferramentas Microsoft",
+    "description": "Mostra todas as conexões de rede ativas (Sysinternals).",
+    "winget": "Microsoft.Sysinternals.TCPView",
+    "choco": "tcpview",
+    "link": "https://docs.microsoft.com/en-us/sysinternals/downloads/tcpview",
+    "foss": false
+  },
+  "teams": {
+    "name": "Teams",
+    "category": "Comunicação",
+    "description": "Chat e reuniões da Microsoft.",
+    "winget": "Microsoft.Teams",
+    "choco": "microsoft-teams",
+    "link": "https://www.microsoft.com/en-us/microsoft-teams/group-chat-software",
+    "foss": false
+  },
+  "teamspeak3": {
+    "name": "TeamSpeak 3",
+    "category": "Comunicação",
+    "description": "Chat de voz para jogos.",
+    "winget": "TeamSpeakSystems.TeamSpeakClient",
+    "choco": "teamspeak",
+    "link": "https://www.teamspeak.com/",
+    "foss": false
+  },
+  "teamspeak6": {
+    "name": "TeamSpeak 6",
+    "category": "Comunicação",
+    "description": "Nova versão do TeamSpeak (beta).",
+    "winget": "TeamSpeakSystems.TeamSpeakClient.Beta.6",
+    "choco": "na",
+    "link": "https://www.teamspeak.com/",
+    "foss": false
+  },
+  "teamviewer": {
+    "name": "TeamViewer",
+    "category": "Utilitários",
+    "description": "Acesso e suporte remoto.",
+    "winget": "TeamViewer.TeamViewer",
+    "choco": "teamviewer",
+    "link": "https://www.teamviewer.com/",
+    "foss": false
+  },
+  "telegram": {
+    "name": "Telegram",
+    "category": "Comunicação",
+    "description": "Mensageiro rápido e na nuvem.",
+    "winget": "Telegram.TelegramDesktop",
+    "choco": "telegram",
+    "link": "https://telegram.org/",
+    "foss": true
+  },
+  "thunderbird": {
+    "name": "Thunderbird",
+    "category": "Comunicação",
+    "description": "Cliente de e-mail da Mozilla.",
+    "winget": "Mozilla.Thunderbird",
+    "choco": "thunderbird",
+    "link": "https://www.thunderbird.net/",
+    "foss": true
+  },
+  "tightvnc": {
+    "name": "TightVNC",
+    "category": "Utilitários",
+    "description": "Acesso remoto via VNC.",
+    "winget": "GlavSoft.TightVNC",
+    "choco": "TightVNC",
+    "link": "https://www.tightvnc.com/",
+    "foss": true
+  },
+  "tor": {
+    "name": "Tor Browser",
+    "category": "Navegadores",
+    "description": "Navegação anônima pela rede Tor.",
+    "winget": "TorProject.TorBrowser",
+    "choco": "tor-browser",
+    "link": "https://www.torproject.org/",
+    "foss": true
+  },
+  "totalcommander": {
+    "name": "Total Commander",
+    "category": "Utilitários",
+    "description": "Gerenciador de arquivos com dois painéis.",
+    "winget": "Ghisler.TotalCommander",
+    "choco": "TotalCommander",
+    "link": "https://www.ghisler.com/",
+    "foss": false
+  },
+  "ttaskbar": {
+    "name": "TranslucentTB",
+    "category": "Utilitários",
+    "description": "Deixa a barra de tarefas transparente.",
+    "winget": "CharlesMilette.TranslucentTB",
+    "choco": "translucenttb",
+    "link": "https://translucenttb.github.io",
+    "foss": true
+  },
+  "treesize": {
+    "name": "TreeSize Free",
+    "category": "Utilitários",
+    "description": "Mostra o que ocupa espaço no disco.",
+    "winget": "JAMSoftware.TreeSize.Free",
+    "choco": "treesizefree",
+    "link": "https://www.jam-software.com/treesize_free/",
+    "foss": false
+  },
+  "ubisoft": {
+    "name": "Ubisoft Connect",
+    "category": "Jogos",
+    "description": "Launcher dos jogos da Ubisoft.",
+    "winget": "Ubisoft.Connect",
+    "choco": "ubisoft-connect",
+    "link": "https://ubisoftconnect.com/",
+    "foss": false
+  },
+  "ungoogled": {
+    "name": "Ungoogled Chromium",
+    "category": "Navegadores",
+    "description": "Chromium sem integração com o Google.",
+    "winget": "eloston.ungoogled-chromium",
+    "choco": "ungoogled-chromium",
+    "link": "https://github.com/Eloston/ungoogled-chromium",
+    "foss": true
+  },
+  "wingetui": {
+    "name": "UniGetUI",
+    "category": "Utilitários",
+    "description": "Interface gráfica para WinGet, Chocolatey e Scoop.",
+    "winget": "Devolutions.UniGetUI",
+    "choco": "wingetui",
+    "link": "https://devolutions.net/unigetui/",
+    "foss": true
+  },
+  "unity": {
+    "name": "Unity Game Engine",
+    "category": "Desenvolvimento",
+    "description": "Motor de jogos Unity (Unity Hub).",
+    "winget": "Unity.UnityHub",
+    "choco": "unity-hub",
+    "link": "https://unity.com/",
+    "foss": false
+  },
+  "uv": {
+    "name": "uv",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador de pacotes e projetos Python extremamente rápido.",
+    "winget": "astral-sh.uv",
+    "choco": "uv",
+    "link": "https://docs.astral.sh/uv/getting-started/installation/",
+    "foss": true
+  },
+  "vagrant": {
+    "name": "Vagrant",
+    "category": "Desenvolvimento",
+    "description": "Automatiza ambientes de desenvolvimento virtuais.",
+    "winget": "Hashicorp.Vagrant",
+    "choco": "vagrant",
+    "link": "https://developer.hashicorp.com/vagrant",
+    "foss": false
+  },
+  "valorant": {
+    "name": "Valorant (BR)",
+    "category": "Jogos",
+    "description": "Valorant com o servidor brasileiro.",
+    "winget": "RiotGames.Valorant.BR",
+    "choco": "na",
+    "link": "https://playvalorant.com/pt-br/",
+    "foss": false
+  },
+  "ventoy": {
+    "name": "Ventoy",
+    "category": "Ferramentas Pro",
+    "description": "Pendrive com várias ISOs inicializáveis.",
+    "winget": "Ventoy.Ventoy",
+    "choco": "ventoy",
+    "link": "https://www.ventoy.net/",
+    "foss": true
+  },
+  "vesktop": {
+    "name": "Vesktop",
+    "category": "Comunicação",
+    "description": "Cliente do Discord com Vencord.",
+    "winget": "Vencord.Vesktop",
+    "choco": "na",
+    "link": "https://vesktop.dev",
+    "foss": true
+  },
+  "viber": {
+    "name": "Viber",
+    "category": "Comunicação",
+    "description": "Mensagens e chamadas gratuitas.",
+    "winget": "Rakuten.Viber",
+    "choco": "viber",
+    "link": "https://www.viber.com/",
+    "foss": false
+  },
+  "vrdesktopstreamer": {
+    "name": "Virtual Desktop Streamer",
+    "category": "Jogos",
+    "description": "Streaming do PC para óculos de realidade virtual.",
+    "winget": "VirtualDesktop.Streamer",
+    "choco": "na",
+    "link": "https://www.vrdesktop.net/",
+    "foss": false
+  },
+  "vc2015_32": {
+    "name": "Visual C++ 2015-2022 32-bit",
+    "category": "Ferramentas Microsoft",
+    "description": "Bibliotecas Visual C++ 2015-2022 (32 bits), exigidas por muitos jogos.",
+    "winget": "Microsoft.VCRedist.2015+.x86",
+    "choco": "vcredist2015",
+    "link": "https://support.microsoft.com/en-us/help/2977003/the-latest-supported-visual-c-downloads",
+    "foss": false
+  },
+  "vc2015_64": {
+    "name": "Visual C++ 2015-2022 64-bit",
+    "category": "Ferramentas Microsoft",
+    "description": "Bibliotecas Visual C++ 2015-2022 (64 bits), exigidas por muitos jogos.",
+    "winget": "Microsoft.VCRedist.2015+.x64",
+    "choco": "vcredist2015",
+    "link": "https://support.microsoft.com/en-us/help/2977003/the-latest-supported-visual-c-downloads",
+    "foss": false
+  },
+  "visualstudio2022": {
+    "name": "Visual Studio 2022",
+    "category": "Desenvolvimento",
+    "description": "IDE da Microsoft (Community 2022).",
+    "winget": "Microsoft.VisualStudio.2022.Community",
+    "choco": "visualstudio2022community",
+    "link": "https://visualstudio.microsoft.com/",
+    "foss": false
+  },
+  "visualstudio2026": {
+    "name": "Visual Studio 2026",
+    "category": "Desenvolvimento",
+    "description": "IDE da Microsoft (Community 2026).",
+    "winget": "Microsoft.VisualStudio.Community",
+    "choco": "visualstudio2026community",
+    "link": "https://visualstudio.microsoft.com/",
+    "foss": false
+  },
+  "vivaldi": {
+    "name": "Vivaldi",
+    "category": "Navegadores",
+    "description": "Navegador altamente personalizável.",
+    "winget": "Vivaldi.Vivaldi",
+    "choco": "vivaldi",
+    "link": "https://vivaldi.com/",
+    "foss": false
+  },
+  "vlc": {
+    "name": "VLC (Video Player)",
+    "category": "Multimídia",
+    "description": "Player que abre praticamente qualquer vídeo.",
+    "winget": "VideoLAN.VLC",
+    "choco": "vlc",
+    "link": "https://www.videolan.org/vlc/",
+    "foss": true
+  },
+  "vscode": {
+    "name": "VS Code",
+    "category": "Desenvolvimento",
+    "description": "Editor de código da Microsoft.",
+    "winget": "Microsoft.VisualStudioCode",
+    "choco": "vscode",
+    "link": "https://code.visualstudio.com/",
+    "foss": true
+  },
+  "vscodium": {
+    "name": "VS Codium",
+    "category": "Desenvolvimento",
+    "description": "VS Code sem telemetria.",
+    "winget": "VSCodium.VSCodium",
+    "choco": "vscodium",
+    "link": "https://vscodium.com/",
+    "foss": true
+  },
+  "waterfox": {
+    "name": "Waterfox",
+    "category": "Navegadores",
+    "description": "Navegador baseado no Firefox focado em privacidade.",
+    "winget": "Waterfox.Waterfox",
+    "choco": "waterfox",
+    "link": "https://www.waterfox.net/",
+    "foss": true
+  },
+  "whatsapp": {
+    "name": "WhatsApp Desktop",
+    "category": "Comunicação",
+    "description": "WhatsApp para Windows.",
+    "winget": "msstore:9NKSQGP7F2NH",
+    "choco": "na",
+    "link": "https://www.whatsapp.com/download",
+    "foss": false
+  },
+  "windirstat": {
+    "name": "WinDirStat",
+    "category": "Utilitários",
+    "description": "Mostra visualmente o uso do disco.",
+    "winget": "WinDirStat.WinDirStat",
+    "choco": "windirstat",
+    "link": "https://windirstat.net/",
+    "foss": true
+  },
+  "terminal": {
+    "name": "Windows Terminal",
+    "category": "Ferramentas Microsoft",
+    "description": "Terminal moderno com abas da Microsoft.",
+    "winget": "Microsoft.WindowsTerminal",
+    "choco": "microsoft-windows-terminal",
+    "link": "https://aka.ms/terminal",
+    "foss": true
+  },
+  "winmerge": {
+    "name": "WinMerge",
+    "category": "Desenvolvimento",
+    "description": "Compara e mescla arquivos e pastas.",
+    "winget": "WinMerge.WinMerge",
+    "choco": "winmerge",
+    "link": "https://winmerge.org/",
+    "foss": true
+  },
+  "winrar": {
+    "name": "WinRAR",
+    "category": "Utilitários",
+    "description": "Compactador de arquivos RAR e ZIP.",
+    "winget": "RARLab.WinRAR",
+    "choco": "winrar",
+    "link": "https://www.win-rar.com/",
+    "foss": false
+  },
+  "winscp": {
+    "name": "WinSCP",
+    "category": "Ferramentas Pro",
+    "description": "Cliente SFTP, FTP e SCP.",
+    "winget": "WinSCP.WinSCP",
+    "choco": "winscp",
+    "link": "https://winscp.net/",
+    "foss": true
+  },
+  "wireguard": {
+    "name": "WireGuard",
+    "category": "Ferramentas Pro",
+    "description": "VPN moderna e rápida.",
+    "winget": "WireGuard.WireGuard",
+    "choco": "wireguard",
+    "link": "https://www.wireguard.com/",
+    "foss": true
+  },
+  "wireshark": {
+    "name": "Wireshark",
+    "category": "Ferramentas Pro",
+    "description": "Analisador de tráfego de rede.",
+    "winget": "WiresharkFoundation.Wireshark",
+    "choco": "wireshark",
+    "link": "https://www.wireshark.org/",
+    "foss": true
+  },
+  "WiseProgramUninstaller": {
+    "name": "Wise Program Uninstaller (WiseCleaner)",
+    "category": "Utilitários",
+    "description": "Desinstalador de programas da WiseCleaner.",
+    "winget": "WiseCleaner.WiseProgramUninstaller",
+    "choco": "na",
+    "link": "https://www.wisecleaner.com/wise-program-uninstaller.html",
+    "foss": false
+  },
+  "wiztree": {
+    "name": "WizTree",
+    "category": "Utilitários",
+    "description": "Analisador de espaço em disco muito rápido.",
+    "winget": "AntibodySoftware.WizTree",
+    "choco": "wiztree",
+    "link": "https://wiztreefree.com/",
+    "foss": false
+  },
+  "xournal": {
+    "name": "Xournal++",
+    "category": "Documentos e escritório",
+    "description": "Anotações à mão e em PDFs.",
+    "winget": "Xournal++.Xournal++",
+    "choco": "xournalplusplus",
+    "link": "https://xournalpp.github.io/",
+    "foss": true
+  },
+  "yarn": {
+    "name": "Yarn",
+    "category": "Desenvolvimento",
+    "description": "Gerenciador de pacotes para Node.js.",
+    "winget": "Yarn.Yarn",
+    "choco": "yarn",
+    "link": "https://yarnpkg.com/",
+    "foss": true
+  },
+  "Zed": {
+    "name": "Zed",
+    "category": "Desenvolvimento",
+    "description": "Editor de código de alto desempenho.",
+    "winget": "ZedIndustries.Zed",
+    "choco": "zed",
+    "link": "https://zed.dev/",
+    "foss": true
+  },
+  "ZenBrowser": {
+    "name": "Zen Browser",
+    "category": "Navegadores",
+    "description": "Navegador baseado no Firefox com visual moderno.",
+    "winget": "Zen-Team.Zen-Browser",
+    "choco": "na",
+    "link": "https://zen-browser.app/",
+    "foss": true
+  },
+  "zoom": {
+    "name": "Zoom",
+    "category": "Comunicação",
+    "description": "Videoconferências.",
+    "winget": "Zoom.Zoom",
+    "choco": "zoom",
+    "link": "https://zoom.us/",
+    "foss": false
+  },
+  "zotero": {
+    "name": "Zotero",
+    "category": "Documentos e escritório",
+    "description": "Organiza referências e citações acadêmicas.",
+    "winget": "DigitalScholar.Zotero",
+    "choco": "zotero",
+    "link": "https://www.zotero.org/",
+    "foss": true
+  }
+}
