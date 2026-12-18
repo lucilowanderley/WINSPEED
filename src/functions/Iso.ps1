@@ -97,6 +97,7 @@ function Get-WSOscdimg {
 
 function Invoke-WSRobocopy {
     param([string]$Source, [string]$Destination, [string[]]$Extra = @())
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $args_ = @("`"$Source`"", "`"$Destination`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
     $p = Start-Process -FilePath robocopy.exe -ArgumentList $args_ -NoNewWindow -Wait -PassThru
     if ($p.ExitCode -ge 8) { throw "Falha ao copiar arquivos (robocopy código $($p.ExitCode))." }
@@ -114,6 +115,7 @@ function Edit-WSOfflineRegistry {
         Ajustes gravados direto no registro da imagem (valem para todos os usuarios novos).
     #>
     param([string]$MountDir, [hashtable]$Options)
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $hives = @{
         WS_SOFT = Join-Path $MountDir 'Windows\System32\config\SOFTWARE'
         WS_SYS  = Join-Path $MountDir 'Windows\System32\config\SYSTEM'
@@ -315,6 +317,7 @@ function New-WSCustomIso {
         Gera a midia personalizada. Retorna a pasta com os arquivos prontos.
     #>
     param([Parameter(Mandatory)][hashtable]$Options)
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $work = $Options.WorkDir
     $iso = Join-Path $work 'iso'
     $mount = Join-Path $work 'montagem'
@@ -453,6 +456,7 @@ function Write-WSIsoUsb {
         Apaga o pendrive e copia o instalador (FAT32/GPT, inicia em UEFI).
     #>
     param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][int]$DiskNumber)
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
     if ($disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem) { throw "Por segurança, só pendrives/discos USB podem ser usados." }
     Set-WSStatus -Text "Pendrive: apagando o disco $DiskNumber" -Percent 5

@@ -934,6 +934,7 @@ function Backup-WSDrivers {
         Exporta todos os drivers de terceiros para uma pasta (pnputil /export-driver).
     #>
     param([Parameter(Mandatory)][string]$Destination)
+    $ErrorActionPreference = 'Continue'
     New-Item -Path $Destination -ItemType Directory -Force | Out-Null
     Write-WSLog "Exportando drivers para $Destination"
     $out = & pnputil.exe /export-driver * "$Destination" 2>&1
@@ -953,6 +954,7 @@ function Restore-WSDrivers {
         Instala todos os drivers (.inf) de uma pasta de backup.
     #>
     param([Parameter(Mandatory)][string]$Path)
+    $ErrorActionPreference = 'Continue'
     if (-not (Get-ChildItem $Path -Filter *.inf -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
         throw "Nenhum arquivo .inf encontrado em $Path"
     }
@@ -968,6 +970,7 @@ function Update-WSDeviceScan {
     .SYNOPSIS
         Procura alteracoes de hardware (como "Verificar se ha alteracoes de hardware").
     #>
+    $ErrorActionPreference = 'Continue'
     & pnputil.exe /scan-devices 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         # Windows mais antigos nao tem /scan-devices
@@ -1079,6 +1082,7 @@ function Get-WSOscdimg {
 
 function Invoke-WSRobocopy {
     param([string]$Source, [string]$Destination, [string[]]$Extra = @())
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $args_ = @("`"$Source`"", "`"$Destination`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
     $p = Start-Process -FilePath robocopy.exe -ArgumentList $args_ -NoNewWindow -Wait -PassThru
     if ($p.ExitCode -ge 8) { throw "Falha ao copiar arquivos (robocopy c$([char]0x00F3)digo $($p.ExitCode))." }
@@ -1096,6 +1100,7 @@ function Edit-WSOfflineRegistry {
         Ajustes gravados direto no registro da imagem (valem para todos os usuarios novos).
     #>
     param([string]$MountDir, [hashtable]$Options)
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $hives = @{
         WS_SOFT = Join-Path $MountDir 'Windows\System32\config\SOFTWARE'
         WS_SYS  = Join-Path $MountDir 'Windows\System32\config\SYSTEM'
@@ -1297,6 +1302,7 @@ function New-WSCustomIso {
         Gera a midia personalizada. Retorna a pasta com os arquivos prontos.
     #>
     param([Parameter(Mandatory)][hashtable]$Options)
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $work = $Options.WorkDir
     $iso = Join-Path $work 'iso'
     $mount = Join-Path $work 'montagem'
@@ -1435,6 +1441,7 @@ function Write-WSIsoUsb {
         Apaga o pendrive e copia o instalador (FAT32/GPT, inicia em UEFI).
     #>
     param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][int]$DiskNumber)
+    $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
     if ($disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem) { throw "Por seguran$([char]0x00E7)a, s$([char]0x00F3) pendrives/discos USB podem ser usados." }
     Set-WSStatus -Text "Pendrive: apagando o disco $DiskNumber" -Percent 5
@@ -2548,14 +2555,23 @@ function New-WSActionTile {
     [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
     $iconBox = New-Object System.Windows.Controls.Border
     $iconBox.Width = 38; $iconBox.Height = 38; $iconBox.CornerRadius = 10; $iconBox.VerticalAlignment = 'Top'
-    $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
-    $ico = New-WSIcon -Code $Icon -Size 17 -Brush AccentBrush
+    $primary = ($Kind -eq 'Primary')
+    if ($primary) {
+        $iconBox.Background = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x33, 255, 255, 255))
+    } else {
+        $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    }
+    $ico = New-WSIcon -Code $Icon -Size 17 -Brush $(if ($primary) { 'AccentTextBrush' } else { 'AccentBrush' })
     $ico.HorizontalAlignment = 'Center'
     $iconBox.Child = $ico
     [void]$grid.Children.Add($iconBox)
     $text = New-WSStack -Margin '12,0,0,0'
-    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap))
-    if ($Description) { [void]$text.Children.Add((New-WSText -Text $Description -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0')) }
+    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap -Brush $(if ($primary) { 'AccentTextBrush' } else { 'TextBrush' })))
+    if ($Description) {
+        $d = New-WSText -Text $Description -Size 11.5 -Brush $(if ($primary) { 'AccentTextBrush' } else { 'SubTextBrush' }) -Wrap -Margin '0,2,0,0'
+        if ($primary) { $d.Opacity = 0.85 }
+        [void]$text.Children.Add($d)
+    }
     [System.Windows.Controls.Grid]::SetColumn($text, 1)
     [void]$grid.Children.Add($text)
     $grid.Width = $Width - 30

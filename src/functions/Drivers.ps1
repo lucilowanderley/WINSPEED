@@ -141,6 +141,7 @@ function Backup-WSDrivers {
         Exporta todos os drivers de terceiros para uma pasta (pnputil /export-driver).
     #>
     param([Parameter(Mandatory)][string]$Destination)
+    $ErrorActionPreference = 'Continue'
     New-Item -Path $Destination -ItemType Directory -Force | Out-Null
     Write-WSLog "Exportando drivers para $Destination"
     $out = & pnputil.exe /export-driver * "$Destination" 2>&1
@@ -160,6 +161,7 @@ function Restore-WSDrivers {
         Instala todos os drivers (.inf) de uma pasta de backup.
     #>
     param([Parameter(Mandatory)][string]$Path)
+    $ErrorActionPreference = 'Continue'
     if (-not (Get-ChildItem $Path -Filter *.inf -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
         throw "Nenhum arquivo .inf encontrado em $Path"
     }
@@ -175,6 +177,7 @@ function Update-WSDeviceScan {
     .SYNOPSIS
         Procura alteracoes de hardware (como "Verificar se há alterações de hardware").
     #>
+    $ErrorActionPreference = 'Continue'
     & pnputil.exe /scan-devices 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         # Windows mais antigos nao tem /scan-devices

@@ -280,14 +280,23 @@ function New-WSActionTile {
     [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
     $iconBox = New-Object System.Windows.Controls.Border
     $iconBox.Width = 38; $iconBox.Height = 38; $iconBox.CornerRadius = 10; $iconBox.VerticalAlignment = 'Top'
-    $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
-    $ico = New-WSIcon -Code $Icon -Size 17 -Brush AccentBrush
+    $primary = ($Kind -eq 'Primary')
+    if ($primary) {
+        $iconBox.Background = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x33, 255, 255, 255))
+    } else {
+        $iconBox.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    }
+    $ico = New-WSIcon -Code $Icon -Size 17 -Brush $(if ($primary) { 'AccentTextBrush' } else { 'AccentBrush' })
     $ico.HorizontalAlignment = 'Center'
     $iconBox.Child = $ico
     [void]$grid.Children.Add($iconBox)
     $text = New-WSStack -Margin '12,0,0,0'
-    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap))
-    if ($Description) { [void]$text.Children.Add((New-WSText -Text $Description -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0')) }
+    [void]$text.Children.Add((New-WSText -Text $Title -Weight SemiBold -Wrap -Brush $(if ($primary) { 'AccentTextBrush' } else { 'TextBrush' })))
+    if ($Description) {
+        $d = New-WSText -Text $Description -Size 11.5 -Brush $(if ($primary) { 'AccentTextBrush' } else { 'SubTextBrush' }) -Wrap -Margin '0,2,0,0'
+        if ($primary) { $d.Opacity = 0.85 }
+        [void]$text.Children.Add($d)
+    }
     [System.Windows.Controls.Grid]::SetColumn($text, 1)
     [void]$grid.Children.Add($text)
     $grid.Width = $Width - 30
