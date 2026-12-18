@@ -5,6 +5,11 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      imprimir_capturas:
+        description: 'Imprimir as capturas em base64 no log'
+        type: boolean
+        default: false
 
 jobs:
   compilar:
@@ -42,3 +47,12 @@ jobs:
         with:
           name: capturas-de-tela
           path: capturas/
+      - name: Imprimir capturas no log (base64)
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.imprimir_capturas
+        shell: pwsh
+        run: |
+          Get-ChildItem capturas -Filter *.png | ForEach-Object {
+            Write-Host "===CAPTURA $($_.Name)==="
+            Write-Host ([Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)))
+            Write-Host "===FIM==="
+          }
