@@ -188,6 +188,35 @@ foreach ($check in @(
     }
 }
 
+# Lixeira: coloca 2 MB nela e confere se a limpeza (no runspace, como na interface) zera de verdade
+try {
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $binDir = Join-Path "$env:SystemDrive\`$Recycle.Bin" $sid
+    New-Item -Path $binDir -ItemType Directory -Force | Out-Null
+    $fake = Join-Path $binDir '$RWSTEST.bin'
+    [System.IO.File]::WriteAllBytes($fake, (New-Object byte[] 2MB))
+    $ps = [PowerShell]::Create(); $ps.RunspacePool = $sync.RunspacePool
+    [void]$ps.AddScript('$before = Get-WSRecycleBinSize; $r = Invoke-WSCleanup -Keys RecycleBin -Detailed; "{0}|{1}|{2}" -f $before, $r.CleanupFreed, $r.Remaining["RecycleBin"]')
+    $out = @($ps.Invoke())[-1]
+    Write-Host "Limpeza da lixeira (antes|liberado|sobrou): $out"
+    $parts = "$out" -split '\|'
+    if ([long]$parts[0] -lt 2MB) { $failures.Add("Lixeira: o arquivo de teste nao foi contado ($out)") }
+    elseif ([long]$parts[2] -ne 0) { $failures.Add("Lixeira nao foi esvaziada ($out)") }
+} catch { $failures.Add("Lixeira: $($_.Exception.Message)") }
+
+# Telas marcadas como desatualizadas se atualizam ao abrir
+$sync.UI.NavCleanup.IsChecked = $true
+Wait-Jobs
+$sync.UI.NavHome.IsChecked = $true
+Wait-UI 200
+Set-WSPagesStale -CurrentHandled $true
+if (-not $sync.StalePages['Cleanup']) { $failures.Add('Limpeza nao foi marcada como desatualizada') }
+$sync.UI.NavCleanup.IsChecked = $true
+Wait-UI 200
+if ($sync.StalePages['Cleanup']) { $failures.Add('Limpeza nao se atualizou ao abrir') }
+Wait-Jobs
+$sync.UI.NavHome.IsChecked = $true
+
 # Busca de drivers no Windows Update (pode nao funcionar no executor do GitHub: so informativo)
 try {
     $ps = [PowerShell]::Create(); $ps.RunspacePool = $sync.RunspacePool

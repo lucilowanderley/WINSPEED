@@ -19,6 +19,39 @@ $WSPages = [ordered]@{
     Settings  = @{ Nav = 'NavSettings'; Title = "Configurações"; Subtitle = "Preferências do WINSPEED, backup das seleções e informações"; Build = 'Build-WSSettingsPage'; Search = $false }
 }
 
+# Como cada tela atualiza o que mostra depois que uma acao muda o PC
+$WSPageRefresh = @{
+    Cleanup   = { Start-WSCleanupAnalysis }
+    Startup   = { Update-WSStartupList }
+    Bloat     = { Update-WSAppxStatus }
+    Customize = { Update-WSToggleStates }
+    Drivers   = { Update-WSDriverProblems; Update-WSInstalledDrivers }
+    Hardware  = { Update-WSHardwarePage }
+    Network   = { Update-WSNetAdapterList }
+}
+
+function Set-WSPagesStale {
+    <#
+    .SYNOPSIS
+        Marca as telas ja abertas como desatualizadas depois de uma acao.
+        A tela atual so e marcada se a acao nao atualizou a tela sozinha.
+    #>
+    param([bool]$CurrentHandled)
+    if (-not $sync.StalePages) { $sync.StalePages = @{} }
+    foreach ($n in @($sync.Pages.Keys)) {
+        if (-not $WSPageRefresh.ContainsKey($n)) { continue }
+        if ($n -eq $sync.CurrentPage -and $CurrentHandled) { continue }
+        $sync.StalePages[$n] = $true
+    }
+}
+
+function Update-WSStalePage {
+    param([string]$Name)
+    if (-not $sync.StalePages -or -not $sync.StalePages[$Name]) { return }
+    $sync.StalePages.Remove($Name)
+    try { & $WSPageRefresh[$Name] } catch { Write-WSLog "Não foi possível atualizar a tela ${Name}: $($_.Exception.Message)" -Level WARN }
+}
+
 function Initialize-WSPage {
     <#
     .SYNOPSIS
@@ -69,6 +102,7 @@ function Show-WSPage {
     if ($sync.UI.SearchBox.Text) { $sync.UI.SearchBox.Text = '' } else { Update-WSFilter }
     $page.Scroll.ScrollToTop()
     if ($Name -eq 'Home' -and $sync.HealthStale) { $sync.HealthStale = $false; Update-WSHealthAsync }
+    Update-WSStalePage -Name $Name
 }
 
 function Update-WSFilter {
@@ -134,6 +168,7 @@ function Update-WSUi {
     Update-WSJobs
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
+    if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----

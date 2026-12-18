@@ -81,17 +81,25 @@ function Update-WSCleanupTotal {
     $sync.UI.CleanupTotal.Text = if ($sync.CleanupSizes) { "Espaço a liberar: " + (Format-WSSize $total) } else { "Clique em Analisar para calcular o espaço" }
 }
 
+function Set-WSCleanupSizes {
+    param([hashtable]$Sizes)
+    if (-not $sync.CleanupSizes) { $sync.CleanupSizes = @{} }
+    foreach ($k in $Sizes.Keys) {
+        $sync.CleanupSizes[$k] = $Sizes[$k]
+        $v = $Sizes[$k]
+        if ($sync.CleanupLabels[$k]) { $sync.CleanupLabels[$k].Text = if ($v -lt 0) { "tamanho variável" } else { Format-WSSize $v } }
+    }
+    Update-WSCleanupTotal
+}
+
 function Start-WSCleanupAnalysis {
-    foreach ($t in $sync.CleanupLabels.Values) { $t.Text = "calculando..." }
+    param([switch]$Quiet)
+    if (-not $sync.CleanupLabels) { return }
+    if (-not $Quiet) { foreach ($t in $sync.CleanupLabels.Values) { $t.Text = "calculando..." } }
     Start-WSJob -Background -Name "Analisando o disco" -ScriptBlock { Measure-WSCleanup } -OnComplete {
         $sizes = @($args[0])[0]
         if (-not $sizes) { return }
-        $sync.CleanupSizes = $sizes
-        foreach ($k in $sync.CleanupLabels.Keys) {
-            $v = $sizes[$k]
-            $sync.CleanupLabels[$k].Text = if ($v -lt 0) { "tamanho variável" } else { Format-WSSize $v }
-        }
-        Update-WSCleanupTotal
+        Set-WSCleanupSizes -Sizes $sizes
         Set-WSStatus -Text "Análise concluída." -Percent -2
     } | Out-Null
 }
@@ -106,10 +114,17 @@ function Build-WSCleanupPage {
                 if ($keys -contains 'WindowsOld') {
                     if (-not (Confirm-WSAction -Message "Apagar a pasta Windows.old impede voltar para a versão anterior do Windows. Continuar?" -Title "Windows.old")) { return }
                 }
-                Start-WSJob -Name "Limpando o disco" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSCleanup -Keys $Keys } -OnComplete {
-                    $freed = @($args[0])[-1]
-                    Show-WSMessage -Message ("Limpeza concluída! {0} liberados." -f (Format-WSSize $freed)) -Title "Limpeza" | Out-Null
-                    Start-WSCleanupAnalysis
+                Start-WSJob -Name "Limpando o disco" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSCleanup -Keys $Keys -Detailed } -OnComplete {
+                    $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['CleanupFreed'] })[-1]
+                    if (-not $r) { Start-WSCleanupAnalysis; return }
+                    # Mostra na hora o que sobrou em cada item e depois confere tudo de novo
+                    Set-WSCleanupSizes -Sizes $r.Remaining
+                    $left = 0L
+                    foreach ($v in $r.Remaining.Values) { if ($v -gt 0) { $left += $v } }
+                    $msg = "Limpeza concluída! {0} liberados." -f (Format-WSSize $r.CleanupFreed)
+                    if ($left -gt 1MB) { $msg += "`n`n{0} não puderam ser apagados porque estão em uso pelo Windows ou por programas abertos. Feche os programas (ou reinicie) e limpe de novo." -f (Format-WSSize $left) }
+                    Show-WSMessage -Message $msg -Title "Limpeza" | Out-Null
+                    Start-WSCleanupAnalysis -Quiet
                 } | Out-Null
             }))
     [void]$actions.Children.Add((New-WSButton -Text "Analisar novamente" -Icon 0xE72C -OnClick { Start-WSCleanupAnalysis }))

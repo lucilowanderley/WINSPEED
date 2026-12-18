@@ -621,6 +621,11 @@ function Build-WSCustomizePage {
         [void]$Page.Body.Children.Add($card)
     }
 
+    Update-WSToggleStates
+}
+
+function Update-WSToggleStates {
+    if (-not $sync.Controls['toggles']) { return }
     Start-WSJob -Background -Name "Lendo preferências" -ScriptBlock { Get-WSAllToggleStates } -OnComplete {
         $states = @($args[0])[0]
         if (-not $states) { return }

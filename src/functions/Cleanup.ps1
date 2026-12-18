@@ -59,6 +59,36 @@ function Get-WSRecycleBinSize {
     return $total
 }
 
+function Clear-WSRecycleBin {
+    <#
+    .SYNOPSIS
+        Esvazia a lixeira de todas as unidades. Usa a API do Windows (SHEmptyRecycleBin)
+        e depois apaga direto o que sobrou em $Recycle.Bin (inclusive de outras contas).
+    #>
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'WSNative.RecycleBin').Type) {
+            Add-Type -Namespace WSNative -Name RecycleBin -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);'
+        }
+        # 1 = sem confirmacao, 2 = sem barra de progresso, 4 = sem som
+        [void][WSNative.RecycleBin]::SHEmptyRecycleBin([IntPtr]::Zero, $null, 7)
+    } catch {
+        Write-WSLog "API da lixeira falhou: $($_.Exception.Message)" -Level WARN
+    }
+    $failed = 0
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        $bin = Join-Path $drive.Root '$Recycle.Bin'
+        if (-not (Test-Path -LiteralPath $bin)) { continue }
+        foreach ($sid in (Get-ChildItem -LiteralPath $bin -Force -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($item in (Get-ChildItem -LiteralPath $sid.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
+                try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop }
+                catch { $failed++ }
+            }
+        }
+    }
+    if ($failed -gt 0) { Write-WSLog "Lixeira: $failed item(ns) não puderam ser apagados (sem permissão ou em uso)." -Level WARN }
+}
+
 function Measure-WSCleanup {
     $result = @{}
     $targets = Get-WSCleanupTargets
@@ -74,9 +104,15 @@ function Measure-WSCleanup {
 }
 
 function Invoke-WSCleanup {
-    param([string[]]$Keys)
+    <#
+    .SYNOPSIS
+        Limpa os itens escolhidos. Devolve o total liberado ou, com -Detailed,
+        um objeto com o total e o tamanho que sobrou em cada item.
+    #>
+    param([string[]]$Keys, [switch]$Detailed)
     $targets = Get-WSCleanupTargets | Where-Object { $Keys -contains $_.Key }
     $freed = 0L
+    $remaining = @{}
     $i = 0
     foreach ($t in $targets) {
         $i++
@@ -84,7 +120,7 @@ function Invoke-WSCleanup {
         Write-WSLog "Limpando: $($t.Name)"
         $before = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
         switch ($t.Special) {
-            'RecycleBin' { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+            'RecycleBin' { Clear-WSRecycleBin }
             'WUCache' {
                 Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
                 foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
@@ -116,9 +152,17 @@ function Invoke-WSCleanup {
         $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
         $diff = [Math]::Max(0, $before - $after)
         $freed += $diff
+        $remaining[$t.Key] = if ($t.Special -eq 'WinSxS') { -1 } else { $after }
+        if ($after -gt 1MB) { Write-WSLog ("{0}: {1} ficaram (arquivos em uso ou sem permissão)" -f $t.Name, (Format-WSSize $after)) -Level WARN }
         Write-WSLog ("{0}: {1} liberados" -f $t.Name, (Format-WSSize $diff)) -Level OK
     }
     Write-WSLog ("Limpeza concluída: {0} liberados no total." -f (Format-WSSize $freed)) -Level OK
+    if ($Detailed) {
+        $r = New-Object PSObject
+        $r | Add-Member -NotePropertyName CleanupFreed -NotePropertyValue $freed
+        $r | Add-Member -NotePropertyName Remaining -NotePropertyValue $remaining
+        return $r
+    }
     return $freed
 }
 

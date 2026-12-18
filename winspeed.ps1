@@ -402,6 +402,36 @@ function Get-WSRecycleBinSize {
     return $total
 }
 
+function Clear-WSRecycleBin {
+    <#
+    .SYNOPSIS
+        Esvazia a lixeira de todas as unidades. Usa a API do Windows (SHEmptyRecycleBin)
+        e depois apaga direto o que sobrou em $Recycle.Bin (inclusive de outras contas).
+    #>
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'WSNative.RecycleBin').Type) {
+            Add-Type -Namespace WSNative -Name RecycleBin -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);'
+        }
+        # 1 = sem confirmacao, 2 = sem barra de progresso, 4 = sem som
+        [void][WSNative.RecycleBin]::SHEmptyRecycleBin([IntPtr]::Zero, $null, 7)
+    } catch {
+        Write-WSLog "API da lixeira falhou: $($_.Exception.Message)" -Level WARN
+    }
+    $failed = 0
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        $bin = Join-Path $drive.Root '$Recycle.Bin'
+        if (-not (Test-Path -LiteralPath $bin)) { continue }
+        foreach ($sid in (Get-ChildItem -LiteralPath $bin -Force -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($item in (Get-ChildItem -LiteralPath $sid.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
+                try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop }
+                catch { $failed++ }
+            }
+        }
+    }
+    if ($failed -gt 0) { Write-WSLog "Lixeira: $failed item(ns) n$([char]0x00E3)o puderam ser apagados (sem permiss$([char]0x00E3)o ou em uso)." -Level WARN }
+}
+
 function Measure-WSCleanup {
     $result = @{}
     $targets = Get-WSCleanupTargets
@@ -417,9 +447,15 @@ function Measure-WSCleanup {
 }
 
 function Invoke-WSCleanup {
-    param([string[]]$Keys)
+    <#
+    .SYNOPSIS
+        Limpa os itens escolhidos. Devolve o total liberado ou, com -Detailed,
+        um objeto com o total e o tamanho que sobrou em cada item.
+    #>
+    param([string[]]$Keys, [switch]$Detailed)
     $targets = Get-WSCleanupTargets | Where-Object { $Keys -contains $_.Key }
     $freed = 0L
+    $remaining = @{}
     $i = 0
     foreach ($t in $targets) {
         $i++
@@ -427,7 +463,7 @@ function Invoke-WSCleanup {
         Write-WSLog "Limpando: $($t.Name)"
         $before = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
         switch ($t.Special) {
-            'RecycleBin' { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+            'RecycleBin' { Clear-WSRecycleBin }
             'WUCache' {
                 Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
                 foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
@@ -459,9 +495,17 @@ function Invoke-WSCleanup {
         $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
         $diff = [Math]::Max(0, $before - $after)
         $freed += $diff
+        $remaining[$t.Key] = if ($t.Special -eq 'WinSxS') { -1 } else { $after }
+        if ($after -gt 1MB) { Write-WSLog ("{0}: {1} ficaram (arquivos em uso ou sem permiss$([char]0x00E3)o)" -f $t.Name, (Format-WSSize $after)) -Level WARN }
         Write-WSLog ("{0}: {1} liberados" -f $t.Name, (Format-WSSize $diff)) -Level OK
     }
     Write-WSLog ("Limpeza conclu$([char]0x00ED)da: {0} liberados no total." -f (Format-WSSize $freed)) -Level OK
+    if ($Detailed) {
+        $r = New-Object PSObject
+        $r | Add-Member -NotePropertyName CleanupFreed -NotePropertyValue $freed
+        $r | Add-Member -NotePropertyName Remaining -NotePropertyValue $remaining
+        return $r
+    }
     return $freed
 }
 
@@ -673,7 +717,11 @@ function Update-WSJobs {
             Start-WSPendingRebootCheck
         }
         # Depois de qualquer acao, o check-up da tela Inicio fica desatualizado
-        if (-not $job.Background) { $sync.HealthStale = $true }
+        if (-not $job.Background) {
+            $sync.HealthStale = $true
+            # As outras telas abertas (Limpeza, Inicializacao, Bloatware...) tambem
+            if (Get-Command Set-WSPagesStale -ErrorAction SilentlyContinue) { Set-WSPagesStale -CurrentHandled ([bool]$job.OnComplete) }
+        }
     }
 }
 
@@ -3993,6 +4041,11 @@ function Build-WSCustomizePage {
         [void]$Page.Body.Children.Add($card)
     }
 
+    Update-WSToggleStates
+}
+
+function Update-WSToggleStates {
+    if (-not $sync.Controls['toggles']) { return }
     Start-WSJob -Background -Name "Lendo prefer$([char]0x00EA)ncias" -ScriptBlock { Get-WSAllToggleStates } -OnComplete {
         $states = @($args[0])[0]
         if (-not $states) { return }
@@ -4097,17 +4150,25 @@ function Update-WSCleanupTotal {
     $sync.UI.CleanupTotal.Text = if ($sync.CleanupSizes) { "Espa$([char]0x00E7)o a liberar: " + (Format-WSSize $total) } else { "Clique em Analisar para calcular o espa$([char]0x00E7)o" }
 }
 
+function Set-WSCleanupSizes {
+    param([hashtable]$Sizes)
+    if (-not $sync.CleanupSizes) { $sync.CleanupSizes = @{} }
+    foreach ($k in $Sizes.Keys) {
+        $sync.CleanupSizes[$k] = $Sizes[$k]
+        $v = $Sizes[$k]
+        if ($sync.CleanupLabels[$k]) { $sync.CleanupLabels[$k].Text = if ($v -lt 0) { "tamanho vari$([char]0x00E1)vel" } else { Format-WSSize $v } }
+    }
+    Update-WSCleanupTotal
+}
+
 function Start-WSCleanupAnalysis {
-    foreach ($t in $sync.CleanupLabels.Values) { $t.Text = "calculando..." }
+    param([switch]$Quiet)
+    if (-not $sync.CleanupLabels) { return }
+    if (-not $Quiet) { foreach ($t in $sync.CleanupLabels.Values) { $t.Text = "calculando..." } }
     Start-WSJob -Background -Name "Analisando o disco" -ScriptBlock { Measure-WSCleanup } -OnComplete {
         $sizes = @($args[0])[0]
         if (-not $sizes) { return }
-        $sync.CleanupSizes = $sizes
-        foreach ($k in $sync.CleanupLabels.Keys) {
-            $v = $sizes[$k]
-            $sync.CleanupLabels[$k].Text = if ($v -lt 0) { "tamanho vari$([char]0x00E1)vel" } else { Format-WSSize $v }
-        }
-        Update-WSCleanupTotal
+        Set-WSCleanupSizes -Sizes $sizes
         Set-WSStatus -Text "An$([char]0x00E1)lise conclu$([char]0x00ED)da." -Percent -2
     } | Out-Null
 }
@@ -4122,10 +4183,17 @@ function Build-WSCleanupPage {
                 if ($keys -contains 'WindowsOld') {
                     if (-not (Confirm-WSAction -Message "Apagar a pasta Windows.old impede voltar para a vers$([char]0x00E3)o anterior do Windows. Continuar?" -Title "Windows.old")) { return }
                 }
-                Start-WSJob -Name "Limpando o disco" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSCleanup -Keys $Keys } -OnComplete {
-                    $freed = @($args[0])[-1]
-                    Show-WSMessage -Message ("Limpeza conclu$([char]0x00ED)da! {0} liberados." -f (Format-WSSize $freed)) -Title "Limpeza" | Out-Null
-                    Start-WSCleanupAnalysis
+                Start-WSJob -Name "Limpando o disco" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSCleanup -Keys $Keys -Detailed } -OnComplete {
+                    $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['CleanupFreed'] })[-1]
+                    if (-not $r) { Start-WSCleanupAnalysis; return }
+                    # Mostra na hora o que sobrou em cada item e depois confere tudo de novo
+                    Set-WSCleanupSizes -Sizes $r.Remaining
+                    $left = 0L
+                    foreach ($v in $r.Remaining.Values) { if ($v -gt 0) { $left += $v } }
+                    $msg = "Limpeza conclu$([char]0x00ED)da! {0} liberados." -f (Format-WSSize $r.CleanupFreed)
+                    if ($left -gt 1MB) { $msg += "`n`n{0} n$([char]0x00E3)o puderam ser apagados porque est$([char]0x00E3)o em uso pelo Windows ou por programas abertos. Feche os programas (ou reinicie) e limpe de novo." -f (Format-WSSize $left) }
+                    Show-WSMessage -Message $msg -Title "Limpeza" | Out-Null
+                    Start-WSCleanupAnalysis -Quiet
                 } | Out-Null
             }))
     [void]$actions.Children.Add((New-WSButton -Text "Analisar novamente" -Icon 0xE72C -OnClick { Start-WSCleanupAnalysis }))
@@ -5426,6 +5494,39 @@ $WSPages = [ordered]@{
     Settings  = @{ Nav = 'NavSettings'; Title = "Configura$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Prefer$([char]0x00EA)ncias do WINSPEED, backup das sele$([char]0x00E7)$([char]0x00F5)es e informa$([char]0x00E7)$([char]0x00F5)es"; Build = 'Build-WSSettingsPage'; Search = $false }
 }
 
+# Como cada tela atualiza o que mostra depois que uma acao muda o PC
+$WSPageRefresh = @{
+    Cleanup   = { Start-WSCleanupAnalysis }
+    Startup   = { Update-WSStartupList }
+    Bloat     = { Update-WSAppxStatus }
+    Customize = { Update-WSToggleStates }
+    Drivers   = { Update-WSDriverProblems; Update-WSInstalledDrivers }
+    Hardware  = { Update-WSHardwarePage }
+    Network   = { Update-WSNetAdapterList }
+}
+
+function Set-WSPagesStale {
+    <#
+    .SYNOPSIS
+        Marca as telas ja abertas como desatualizadas depois de uma acao.
+        A tela atual so e marcada se a acao nao atualizou a tela sozinha.
+    #>
+    param([bool]$CurrentHandled)
+    if (-not $sync.StalePages) { $sync.StalePages = @{} }
+    foreach ($n in @($sync.Pages.Keys)) {
+        if (-not $WSPageRefresh.ContainsKey($n)) { continue }
+        if ($n -eq $sync.CurrentPage -and $CurrentHandled) { continue }
+        $sync.StalePages[$n] = $true
+    }
+}
+
+function Update-WSStalePage {
+    param([string]$Name)
+    if (-not $sync.StalePages -or -not $sync.StalePages[$Name]) { return }
+    $sync.StalePages.Remove($Name)
+    try { & $WSPageRefresh[$Name] } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel atualizar a tela ${Name}: $($_.Exception.Message)" -Level WARN }
+}
+
 function Initialize-WSPage {
     <#
     .SYNOPSIS
@@ -5476,6 +5577,7 @@ function Show-WSPage {
     if ($sync.UI.SearchBox.Text) { $sync.UI.SearchBox.Text = '' } else { Update-WSFilter }
     $page.Scroll.ScrollToTop()
     if ($Name -eq 'Home' -and $sync.HealthStale) { $sync.HealthStale = $false; Update-WSHealthAsync }
+    Update-WSStalePage -Name $Name
 }
 
 function Update-WSFilter {
@@ -5541,6 +5643,7 @@ function Update-WSUi {
     Update-WSJobs
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
+    if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----

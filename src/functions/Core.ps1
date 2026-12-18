@@ -139,7 +139,11 @@ function Update-WSJobs {
             Start-WSPendingRebootCheck
         }
         # Depois de qualquer acao, o check-up da tela Inicio fica desatualizado
-        if (-not $job.Background) { $sync.HealthStale = $true }
+        if (-not $job.Background) {
+            $sync.HealthStale = $true
+            # As outras telas abertas (Limpeza, Inicializacao, Bloatware...) tambem
+            if (Get-Command Set-WSPagesStale -ErrorAction SilentlyContinue) { Set-WSPagesStale -CurrentHandled ([bool]$job.OnComplete) }
+        }
     }
 }
 
