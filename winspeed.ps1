@@ -1000,16 +1000,19 @@ function Get-WSDiskHealth {
     foreach ($d in Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId) {
         $rc = $null
         try { $rc = $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { }
-        $media = [string]$d.MediaType
-        if ($d.BusType -eq 'NVMe') { $media = 'SSD NVMe' } elseif ($media -eq 'Unspecified') { $media = 'Disco' }
+        # Em segundo plano os enums chegam como numeros: converte os dois formatos
+        $bus = switch ([string]$d.BusType) { { $_ -in '17', 'NVMe' } { 'NVMe' } { $_ -in '11', 'SATA' } { 'SATA' } { $_ -in '7', 'USB' } { 'USB' } { $_ -in '8', 'RAID' } { 'RAID' } { $_ -in '10', 'SAS' } { 'SAS' } { $_ -in '3', 'ATA' } { 'ATA' } { $_ -in '12', 'SD' } { 'SD' } { $_ -in '13', 'MMC' } { 'eMMC' } default { [string]$d.BusType } }
+        $media = switch ([string]$d.MediaType) { { $_ -in '3', 'HDD' } { "HD (disco r$([char]0x00ED)gido)" } { $_ -in '4', 'SSD' } { 'SSD' } { $_ -in '5', 'SCM' } { 'SCM' } default { 'Disco' } }
+        if ($bus -eq 'NVMe') { $media = 'SSD NVMe' } elseif ($bus -eq 'USB') { $media = "$media externo (USB)" }
+        $health = switch ([string]$d.HealthStatus) { { $_ -in '0', 'Healthy' } { 'Healthy' } { $_ -in '1', 'Warning' } { 'Warning' } { $_ -in '2', 'Unhealthy' } { 'Unhealthy' } default { 'Unknown' } }
         $wear = if ($rc -and $null -ne $rc.Wear) { [int]$rc.Wear } else { $null }
         $temp = if ($rc -and $rc.Temperature) { [int]$rc.Temperature } else { $null }
         $errors = 0
         if ($rc) { foreach ($n in 'ReadErrorsUncorrected', 'WriteErrorsUncorrected') { if ($rc.$n) { $errors += [int64]$rc.$n } } }
         $failing = [bool]($predict.Values | Where-Object { $_ }) -and $predict.Count -eq 1
         $state = 'ok'; $reasons = @()
-        if ($d.HealthStatus -eq 'Unhealthy' -or $failing) { $state = 'bad'; $reasons += "o disco relatou falha iminente (SMART)" }
-        elseif ($d.HealthStatus -eq 'Warning') { $state = 'warn'; $reasons += "o Windows marcou o disco com alerta" }
+        if ($health -eq 'Unhealthy' -or $failing) { $state = 'bad'; $reasons += "o disco relatou falha iminente (SMART)" }
+        elseif ($health -eq 'Warning') { $state = 'warn'; $reasons += "o Windows marcou o disco com alerta" }
         if ($null -ne $wear -and $wear -ge 90) { $state = 'bad'; $reasons += "vida $([char]0x00FA)til quase no fim" } elseif ($null -ne $wear -and $wear -ge 70 -and $state -eq 'ok') { $state = 'warn'; $reasons += "vida $([char]0x00FA)til abaixo de 30%" }
         if ($errors -gt 0 -and $state -eq 'ok') { $state = 'warn'; $reasons += "$errors erro(s) de leitura/grava$([char]0x00E7)$([char]0x00E3)o n$([char]0x00E3)o corrigidos" }
         if ($temp -and $temp -ge 70) { if ($state -eq 'ok') { $state = 'warn' }; $reasons += "temperatura alta" }
@@ -1017,13 +1020,13 @@ function Get-WSDiskHealth {
             Number    = [int]$d.DeviceId
             Name      = ([string]$d.FriendlyName).Trim()
             Media     = $media
-            Bus       = [string]$d.BusType
+            Bus       = $bus
             SizeGB    = [Math]::Round($d.Size / 1GB)
-            Health    = [string]$d.HealthStatus
+            Health    = $health
             State     = $state
             Reasons   = ($reasons -join '; ')
             Temp      = $temp
-            TempMax   = if ($rc -and $rc.TemperatureMax) { [int]$rc.TemperatureMax } else { $null }
+            TempMax   = if ($rc -and $rc.TemperatureMax -and $rc.TemperatureMax -lt 150 -and $rc.TemperatureMax -ge $temp) { [int]$rc.TemperatureMax } else { $null }
             Life      = if ($null -ne $wear) { 100 - $wear } else { $null }
             Hours     = if ($rc -and $rc.PowerOnHours) { [int64]$rc.PowerOnHours } else { $null }
             Cycles    = if ($rc -and $rc.StartStopCycleCount) { [int64]$rc.StartStopCycleCount } else { $null }
@@ -1053,7 +1056,7 @@ function Get-WSHardwareInfo {
             "Frequ$([char]0x00EA)ncia base"   = "{0:N2} GHz" -f ($c.MaxClockSpeed / 1000)
             "Frequ$([char]0x00EA)ncia atual"  = "{0:N2} GHz" -f ($c.CurrentClockSpeed / 1000)
             "Cache L2 / L3"     = "{0} MB / {1} MB" -f [Math]::Round($c.L2CacheSize / 1024, 1), [Math]::Round($c.L3CacheSize / 1024, 1)
-            "Soquete"           = [string]$c.SocketDesignation
+            "Soquete"           = if ($c.SocketDesignation -and $c.SocketDesignation -ne 'None') { [string]$c.SocketDesignation } else { '' }
             "Arquitetura"       = $arch
             "Uso agora"         = "$($c.LoadPercentage)%"
             "Virtualiza$([char]0x00E7)$([char]0x00E3)o"     = $virt
@@ -5130,7 +5133,7 @@ function New-WSDiskCard {
     if ($Disk.Hours) { $data["Tempo ligado"] = "{0:N0} horas (~{1:N1} anos)" -f $Disk.Hours, ($Disk.Hours / 8760) }
     if ($Disk.Cycles) { $data["Liga$([char]0x00E7)$([char]0x00F5)es"] = "{0:N0}" -f $Disk.Cycles }
     $data["Erros n$([char]0x00E3)o corrigidos"] = [string]$Disk.Errors
-    $data["Estado no Windows"] = switch ($Disk.Health) { 'Healthy' { "Saud$([char]0x00E1)vel" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { $Disk.Health } }
+    $data["Estado no Windows"] = switch ($Disk.Health) { 'Healthy' { "Saud$([char]0x00E1)vel" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { "Desconhecido" } }
     if ($Disk.Firmware) { $data["Firmware"] = $Disk.Firmware }
     if (-not $Disk.Temp -and $null -eq $Disk.Life) { $data["SMART detalhado"] = "Este disco n$([char]0x00E3)o informa temperatura e desgaste ao Windows" }
     $g = New-Object System.Windows.Controls.Grid

@@ -606,7 +606,7 @@ function New-WSDiskCard {
     if ($Disk.Hours) { $data["Tempo ligado"] = "{0:N0} horas (~{1:N1} anos)" -f $Disk.Hours, ($Disk.Hours / 8760) }
     if ($Disk.Cycles) { $data["Ligações"] = "{0:N0}" -f $Disk.Cycles }
     $data["Erros não corrigidos"] = [string]$Disk.Errors
-    $data["Estado no Windows"] = switch ($Disk.Health) { 'Healthy' { "Saudável" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { $Disk.Health } }
+    $data["Estado no Windows"] = switch ($Disk.Health) { 'Healthy' { "Saudável" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { "Desconhecido" } }
     if ($Disk.Firmware) { $data["Firmware"] = $Disk.Firmware }
     if (-not $Disk.Temp -and $null -eq $Disk.Life) { $data["SMART detalhado"] = "Este disco não informa temperatura e desgaste ao Windows" }
     $g = New-Object System.Windows.Controls.Grid
