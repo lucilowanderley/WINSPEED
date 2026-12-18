@@ -9,8 +9,8 @@ function Get-WSHealthCheck {
         State: ok, warn (atencao) ou bad (problema). Fix: pagina ou acao sugerida.
     #>
     $checks = New-Object System.Collections.Generic.List[object]
-    function Add-Check($Title, $Value, $Detail, $State, $Fix, $FixText, [int]$Icon) {
-        $checks.Add([pscustomobject]@{ Title = $Title; Value = $Value; Detail = $Detail; State = $State; Fix = $Fix; FixText = $FixText; Icon = $Icon })
+    function Add-Check($Title, $Value, $Detail, $State, $Fix, $FixText, [int]$Icon, $Auto) {
+        $checks.Add([pscustomobject]@{ Title = $Title; Value = $Value; Detail = $Detail; State = $State; Fix = $Fix; FixText = $FixText; Icon = $Icon; Auto = $Auto })
     }
 
     # Memoria e tempo ligado
@@ -33,14 +33,14 @@ function Get-WSHealthCheck {
         $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
         $freePct = [int]($disk.FreeSpace / $disk.Size * 100)
         $st = if ($freePct -lt 5 -or $disk.FreeSpace -lt 5GB) { 'bad' } elseif ($freePct -lt 12 -or $disk.FreeSpace -lt 15GB) { 'warn' } else { 'ok' }
-        Add-Check "Espaço no disco $env:SystemDrive" ("{0} livres" -f (Format-WSSize $disk.FreeSpace)) "$freePct% do disco disponível" $st 'Cleanup' "Fazer limpeza" 0xEDA2
+        Add-Check "Espaço no disco $env:SystemDrive" ("{0} livres" -f (Format-WSSize $disk.FreeSpace)) "$freePct% do disco disponível" $st 'Cleanup' "Fazer limpeza" 0xEDA2 'Cleanup'
     } catch { }
 
     # Temporarios
     try {
         $tmp = Get-WSPathSize -Paths @($env:TEMP, "$env:SystemRoot\Temp")
         $st = if ($tmp -ge 3GB) { 'bad' } elseif ($tmp -ge 700MB) { 'warn' } else { 'ok' }
-        Add-Check "Arquivos temporários" (Format-WSSize $tmp) "Pastas TEMP do usuário e do Windows" $st 'Cleanup' "Fazer limpeza" 0xEA99
+        Add-Check "Arquivos temporários" (Format-WSSize $tmp) "Pastas TEMP do usuário e do Windows" $st 'Cleanup' "Fazer limpeza" 0xEA99 'Cleanup'
     } catch { }
 
     # Inicializacao
@@ -55,10 +55,14 @@ function Get-WSHealthCheck {
     try {
         $mp = Get-MpComputerStatus -ErrorAction Stop
         $age = [int]$mp.AntivirusSignatureAge
-        if (-not $mp.RealTimeProtectionEnabled) {
-            Add-Check "Antivírus" "Proteção desligada" "A proteção em tempo real do Microsoft Defender está desativada" 'bad' 'Defender' "Abrir Segurança" 0xEA18
+        $other = @()
+        try { $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | Where-Object { $_.displayName -notmatch 'Defender' -and (([int]$_.productState -shr 12) -band 0xF) -eq 1 } | ForEach-Object displayName) } catch { }
+        if (-not $mp.RealTimeProtectionEnabled -and $other.Count) {
+            Add-Check "Antivírus" "Ativo" ("Protegido por " + (($other | Select-Object -Unique) -join ', ')) 'ok' $null $null 0xEA18
+        } elseif (-not $mp.RealTimeProtectionEnabled) {
+            Add-Check "Antivírus" "Proteção desligada" "A proteção em tempo real do Microsoft Defender está desativada" 'bad' 'Defender' "Abrir Segurança" 0xEA18 'Defender'
         } elseif ($age -gt 7) {
-            Add-Check "Antivírus" "Desatualizado" "Definições com $age dias" 'warn' 'Defender' "Abrir Segurança" 0xEA18
+            Add-Check "Antivírus" "Desatualizado" "Definições com $age dias" 'warn' 'Defender' "Abrir Segurança" 0xEA18 'DefenderUpdate'
         } else {
             Add-Check "Antivírus" "Ativo" "Microsoft Defender em dia" 'ok' $null $null 0xEA18
         }
@@ -72,14 +76,14 @@ function Get-WSHealthCheck {
     # Firewall
     try {
         $off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled })
-        if ($off.Count) { Add-Check "Firewall" "Desligado" ("Perfis sem proteção: " + ($off.Name -join ', ')) 'bad' 'Firewall' "Abrir Firewall" 0xE72E }
+        if ($off.Count) { Add-Check "Firewall" "Desligado" ("Perfis sem proteção: " + ($off.Name -join ', ')) 'bad' 'Firewall' "Ativar firewall" 0xE72E 'Firewall' }
         else { Add-Check "Firewall" "Ativo" "Todas as redes protegidas" 'ok' $null $null 0xE72E }
     } catch { }
 
     # Drivers
     try {
         $bad = @(Get-WSProblemDevices)
-        if ($bad.Count) { Add-Check "Drivers" "$($bad.Count) com problema" "Dispositivos com alerta no Gerenciador de Dispositivos" 'warn' 'Drivers' "Ver drivers" 0xE772 }
+        if ($bad.Count) { Add-Check "Drivers" "$($bad.Count) com problema" "Dispositivos com alerta no Gerenciador de Dispositivos" 'warn' 'Drivers' "Ver drivers" 0xE772 'Drivers' }
         else { Add-Check "Drivers" "Tudo certo" "Nenhum dispositivo com problema" 'ok' $null $null 0xE772 }
     } catch { }
 
@@ -93,8 +97,9 @@ function Get-WSHealthCheck {
     # Telemetria
     try {
         $tel = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name AllowTelemetry -ErrorAction SilentlyContinue).AllowTelemetry
+        if ($null -eq $tel) { $tel = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection' -Name AllowTelemetry -ErrorAction SilentlyContinue).AllowTelemetry }
         if ($null -ne $tel -and [int]$tel -le 1) { Add-Check "Privacidade" "Telemetria reduzida" "Coleta de dados no mínimo" 'ok' $null $null 0xE7B3 }
-        else { Add-Check "Privacidade" "Telemetria ativa" "O Windows envia dados de uso para a Microsoft" 'warn' 'Tweaks' "Ver ajustes" 0xE7B3 }
+        else { Add-Check "Privacidade" "Telemetria ativa" "O Windows envia dados de uso para a Microsoft" 'warn' 'Tweaks' "Ver ajustes" 0xE7B3 'Telemetry' }
     } catch { }
 
     $score = 100
@@ -109,4 +114,64 @@ function Get-WSHealthCheck {
     $result | Add-Member -NotePropertyName Warnings -NotePropertyValue $warn
     $result | Add-Member -NotePropertyName Time -NotePropertyValue ((Get-Date).ToString('HH:mm'))
     return $result
+}
+
+function Invoke-WSHealthAutoFix {
+    <#
+    .SYNOPSIS
+        Resolve automaticamente os pontos de atencao do check-up que tem solucao segura.
+    #>
+    param([string[]]$Fixes)
+    $ErrorActionPreference = 'Continue'
+    $fixes = @($Fixes | Where-Object { $_ } | Select-Object -Unique)
+    $done = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    foreach ($f in $fixes) {
+        $i++
+        Set-WSStatus -Percent ([int](($i - 1) / $fixes.Count * 100))
+        switch ($f) {
+            'Cleanup' {
+                Set-WSStatus -Text "Resolvendo: limpeza de arquivos temporários"
+                $keys = @(Get-WSCleanupTargets | Where-Object Default | ForEach-Object Key)
+                $freed = Invoke-WSCleanup -Keys $keys
+                $done.Add("Limpeza: $(Format-WSSize $freed) liberados")
+            }
+            'Defender' {
+                Set-WSStatus -Text "Resolvendo: ligando o Microsoft Defender"
+                try {
+                    Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+                    Start-Sleep -Seconds 2
+                    if ((Get-MpComputerStatus).RealTimeProtectionEnabled) { $done.Add("Antivírus: proteção em tempo real ligada") }
+                    else { Write-WSLog "O Windows não ligou a proteção em tempo real (pode estar bloqueada pela Proteção contra Adulteração ou por uma política). Abra Segurança do Windows e ligue manualmente." -Level WARN }
+                } catch { Write-WSLog "Não foi possível ligar o Defender: $($_.Exception.Message)" -Level WARN }
+                try { Update-MpSignature -ErrorAction Stop; $done.Add("Antivírus: definições atualizadas") } catch { }
+            }
+            'DefenderUpdate' {
+                Set-WSStatus -Text "Resolvendo: atualizando o antivírus"
+                try { Update-MpSignature -ErrorAction Stop; $done.Add("Antivírus: definições atualizadas") } catch { Write-WSLog "Não foi possível atualizar o Defender: $($_.Exception.Message)" -Level WARN }
+            }
+            'Firewall' {
+                Set-WSStatus -Text "Resolvendo: ligando o firewall"
+                try { Set-NetFirewallProfile -All -Enabled True -ErrorAction Stop; $done.Add("Firewall: ligado em todas as redes") } catch { Write-WSLog "Não foi possível ligar o firewall: $($_.Exception.Message)" -Level WARN }
+            }
+            'Telemetry' {
+                Set-WSStatus -Text "Resolvendo: reduzindo a telemetria"
+                Invoke-WSTweak -Key 'TweakTelemetry'
+                $done.Add("Privacidade: telemetria desativada")
+            }
+            'Drivers' {
+                Set-WSStatus -Text "Resolvendo: procurando drivers no Windows Update"
+                try {
+                    $list = @(Find-WSDriverUpdates)
+                    if ($list.Count) {
+                        $r = Install-WSDriverUpdates -Ids ([string[]]@($list | ForEach-Object Id))
+                        $done.Add("Drivers: $($r.Installed) de $($r.Total) instalados")
+                    } else { Write-WSLog "Nenhum driver novo no Windows Update para o dispositivo com problema. Veja a tela Drivers." -Level WARN }
+                } catch { Write-WSLog "Não foi possível procurar drivers: $($_.Exception.Message)" -Level WARN }
+            }
+        }
+    }
+    Set-WSStatus -Percent 100
+    foreach ($d in $done) { Write-WSLog "  $d" -Level OK }
+    return [pscustomobject]@{ Done = @($done) }
 }

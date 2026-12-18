@@ -138,6 +138,8 @@ function Update-WSJobs {
         if (-not $job.Background -and -not $sync.RestartNeeded -and (Get-Command Start-WSPendingRebootCheck -ErrorAction SilentlyContinue)) {
             Start-WSPendingRebootCheck
         }
+        # Depois de qualquer acao, o check-up da tela Inicio fica desatualizado
+        if (-not $job.Background) { $sync.HealthStale = $true }
     }
 }
 

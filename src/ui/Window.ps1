@@ -68,6 +68,7 @@ function Show-WSPage {
     $sync.UI.SearchHost.Visibility = if ($info.Search) { 'Visible' } else { 'Collapsed' }
     if ($sync.UI.SearchBox.Text) { $sync.UI.SearchBox.Text = '' } else { Update-WSFilter }
     $page.Scroll.ScrollToTop()
+    if ($Name -eq 'Home' -and $sync.HealthStale) { $sync.HealthStale = $false; Update-WSHealthAsync }
 }
 
 function Update-WSFilter {
@@ -132,6 +133,7 @@ function Update-WSUi {
     }
     Update-WSJobs
     Update-WSRestartIndicator
+    if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----

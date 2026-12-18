@@ -137,10 +137,14 @@ function New-WSHealthSection {
     $sync.Health = @{}
     $sync.Health.Header = New-WSSectionHeader -Title "Check-up de saúde" -Subtitle "Verificando..." -Icon 0xE95E
     [void]$head.Children.Add($sync.Health.Header)
-    $again = New-WSButton -Text "Verificar de novo" -Icon 0xE72C -Margin '0,14,0,0' -OnClick { Update-WSHealthAsync }
-    $again.VerticalAlignment = 'Top'
-    [System.Windows.Controls.Grid]::SetColumn($again, 1)
-    [void]$head.Children.Add($again)
+    $hb = New-WSStack -Orientation Horizontal -Margin '0,14,0,0'
+    $hb.VerticalAlignment = 'Top'
+    $sync.Health.FixAll = New-WSButton -Text "Resolver tudo" -Icon 0xE90F -Kind Primary -OnClick { Invoke-WSHealthFixAll }
+    $sync.Health.FixAll.Visibility = 'Collapsed'
+    [void]$hb.Children.Add($sync.Health.FixAll)
+    [void]$hb.Children.Add((New-WSButton -Text "Verificar de novo" -Icon 0xE72C -Margin '0,0,0,8' -OnClick { Update-WSHealthAsync }))
+    [System.Windows.Controls.Grid]::SetColumn($hb, 1)
+    [void]$head.Children.Add($hb)
     [void]$outer.Children.Add($head)
 
     $layout = New-Object System.Windows.Controls.Grid
@@ -231,6 +235,10 @@ function Update-WSHealthAsync {
             })
         $h.Timer.Start()
 
+        $sync.Health.Last = $r
+        $autos = @($r.Checks | Where-Object { $_.State -ne 'ok' -and $_.Auto })
+        $h.FixAll.Visibility = if ($autos.Count) { 'Visible' } else { 'Collapsed' }
+        if ($autos.Count) { Set-WSButtonText -Button $h.FixAll -Text "Resolver tudo ($($autos.Count))" }
         $h.List.Children.Clear()
         foreach ($c in ($r.Checks | Sort-Object @{ Expression = { switch ($_.State) { 'bad' { 0 } 'warn' { 1 } default { 2 } } } })) {
             $dotBrush = switch ($c.State) { 'bad' { 'DangerBrush' } 'warn' { 'WarningBrush' } default { 'SuccessBrush' } }
@@ -261,12 +269,28 @@ function Update-WSHealthAsync {
     } | Out-Null
 }
 
+function Invoke-WSHealthFixAll {
+    $r = $sync.Health.Last
+    if (-not $r) { return }
+    $autos = @($r.Checks | Where-Object { $_.State -ne 'ok' -and $_.Auto })
+    if ($autos.Count -eq 0) { return }
+    $lista = ($autos | ForEach-Object { "  - $($_.Title): $($_.Value)" }) -join "`n"
+    $msg = "O WINSPEED vai resolver automaticamente:`n`n$lista`n`nProgramas na inicialização e reinício ficam por sua conta (os botões continuam nos cartões). Continuar?"
+    if (-not (Confirm-WSAction -Message $msg -Title "Resolver tudo")) { return }
+    Start-WSJob -Name "Resolvendo os pontos de atenção" -Arguments @{ Fixes = [string[]]@($autos | ForEach-Object Auto) } -ScriptBlock { param($Fixes) Invoke-WSHealthAutoFix -Fixes $Fixes } -OnComplete {
+        $res = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Done'] })[-1]
+        $done = if ($res -and $res.Done.Count) { ($res.Done | ForEach-Object { "  - $_" }) -join "`n" } else { "  (nada pôde ser resolvido automaticamente; veja o registro)" }
+        Show-WSMessage -Message "Resolvido:`n`n$done" -Title "Resolver tudo" | Out-Null
+        Update-WSHomeInfoAsync
+    } | Out-Null
+}
+
 function Invoke-WSHealthFix {
     param([string]$Fix)
     switch ($Fix) {
         'Restart' { Show-WSRestartPanel }
         'Defender' { Start-Process 'windowsdefender:' }
-        'Firewall' { Start-Process 'firewall.cpl' }
+        'Firewall' { Start-WSJob -Name "Ligando o firewall" -ScriptBlock { Invoke-WSHealthAutoFix -Fixes @('Firewall') } | Out-Null }
         default {
             $nav = $WSPages[$Fix].Nav
             if ($nav) { $sync.UI[$nav].IsChecked = $true }

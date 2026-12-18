@@ -672,6 +672,8 @@ function Update-WSJobs {
         if (-not $job.Background -and -not $sync.RestartNeeded -and (Get-Command Start-WSPendingRebootCheck -ErrorAction SilentlyContinue)) {
             Start-WSPendingRebootCheck
         }
+        # Depois de qualquer acao, o check-up da tela Inicio fica desatualizado
+        if (-not $job.Background) { $sync.HealthStale = $true }
     }
 }
 
@@ -1213,8 +1215,8 @@ function Get-WSHealthCheck {
         State: ok, warn (atencao) ou bad (problema). Fix: pagina ou acao sugerida.
     #>
     $checks = New-Object System.Collections.Generic.List[object]
-    function Add-Check($Title, $Value, $Detail, $State, $Fix, $FixText, [int]$Icon) {
-        $checks.Add([pscustomobject]@{ Title = $Title; Value = $Value; Detail = $Detail; State = $State; Fix = $Fix; FixText = $FixText; Icon = $Icon })
+    function Add-Check($Title, $Value, $Detail, $State, $Fix, $FixText, [int]$Icon, $Auto) {
+        $checks.Add([pscustomobject]@{ Title = $Title; Value = $Value; Detail = $Detail; State = $State; Fix = $Fix; FixText = $FixText; Icon = $Icon; Auto = $Auto })
     }
 
     # Memoria e tempo ligado
@@ -1237,14 +1239,14 @@ function Get-WSHealthCheck {
         $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
         $freePct = [int]($disk.FreeSpace / $disk.Size * 100)
         $st = if ($freePct -lt 5 -or $disk.FreeSpace -lt 5GB) { 'bad' } elseif ($freePct -lt 12 -or $disk.FreeSpace -lt 15GB) { 'warn' } else { 'ok' }
-        Add-Check "Espa$([char]0x00E7)o no disco $env:SystemDrive" ("{0} livres" -f (Format-WSSize $disk.FreeSpace)) "$freePct% do disco dispon$([char]0x00ED)vel" $st 'Cleanup' "Fazer limpeza" 0xEDA2
+        Add-Check "Espa$([char]0x00E7)o no disco $env:SystemDrive" ("{0} livres" -f (Format-WSSize $disk.FreeSpace)) "$freePct% do disco dispon$([char]0x00ED)vel" $st 'Cleanup' "Fazer limpeza" 0xEDA2 'Cleanup'
     } catch { }
 
     # Temporarios
     try {
         $tmp = Get-WSPathSize -Paths @($env:TEMP, "$env:SystemRoot\Temp")
         $st = if ($tmp -ge 3GB) { 'bad' } elseif ($tmp -ge 700MB) { 'warn' } else { 'ok' }
-        Add-Check "Arquivos tempor$([char]0x00E1)rios" (Format-WSSize $tmp) "Pastas TEMP do usu$([char]0x00E1)rio e do Windows" $st 'Cleanup' "Fazer limpeza" 0xEA99
+        Add-Check "Arquivos tempor$([char]0x00E1)rios" (Format-WSSize $tmp) "Pastas TEMP do usu$([char]0x00E1)rio e do Windows" $st 'Cleanup' "Fazer limpeza" 0xEA99 'Cleanup'
     } catch { }
 
     # Inicializacao
@@ -1259,10 +1261,14 @@ function Get-WSHealthCheck {
     try {
         $mp = Get-MpComputerStatus -ErrorAction Stop
         $age = [int]$mp.AntivirusSignatureAge
-        if (-not $mp.RealTimeProtectionEnabled) {
-            Add-Check "Antiv$([char]0x00ED)rus" "Prote$([char]0x00E7)$([char]0x00E3)o desligada" "A prote$([char]0x00E7)$([char]0x00E3)o em tempo real do Microsoft Defender est$([char]0x00E1) desativada" 'bad' 'Defender' "Abrir Seguran$([char]0x00E7)a" 0xEA18
+        $other = @()
+        try { $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | Where-Object { $_.displayName -notmatch 'Defender' -and (([int]$_.productState -shr 12) -band 0xF) -eq 1 } | ForEach-Object displayName) } catch { }
+        if (-not $mp.RealTimeProtectionEnabled -and $other.Count) {
+            Add-Check "Antiv$([char]0x00ED)rus" "Ativo" ("Protegido por " + (($other | Select-Object -Unique) -join ', ')) 'ok' $null $null 0xEA18
+        } elseif (-not $mp.RealTimeProtectionEnabled) {
+            Add-Check "Antiv$([char]0x00ED)rus" "Prote$([char]0x00E7)$([char]0x00E3)o desligada" "A prote$([char]0x00E7)$([char]0x00E3)o em tempo real do Microsoft Defender est$([char]0x00E1) desativada" 'bad' 'Defender' "Abrir Seguran$([char]0x00E7)a" 0xEA18 'Defender'
         } elseif ($age -gt 7) {
-            Add-Check "Antiv$([char]0x00ED)rus" "Desatualizado" "Defini$([char]0x00E7)$([char]0x00F5)es com $age dias" 'warn' 'Defender' "Abrir Seguran$([char]0x00E7)a" 0xEA18
+            Add-Check "Antiv$([char]0x00ED)rus" "Desatualizado" "Defini$([char]0x00E7)$([char]0x00F5)es com $age dias" 'warn' 'Defender' "Abrir Seguran$([char]0x00E7)a" 0xEA18 'DefenderUpdate'
         } else {
             Add-Check "Antiv$([char]0x00ED)rus" "Ativo" "Microsoft Defender em dia" 'ok' $null $null 0xEA18
         }
@@ -1276,14 +1282,14 @@ function Get-WSHealthCheck {
     # Firewall
     try {
         $off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled })
-        if ($off.Count) { Add-Check "Firewall" "Desligado" ("Perfis sem prote$([char]0x00E7)$([char]0x00E3)o: " + ($off.Name -join ', ')) 'bad' 'Firewall' "Abrir Firewall" 0xE72E }
+        if ($off.Count) { Add-Check "Firewall" "Desligado" ("Perfis sem prote$([char]0x00E7)$([char]0x00E3)o: " + ($off.Name -join ', ')) 'bad' 'Firewall' "Ativar firewall" 0xE72E 'Firewall' }
         else { Add-Check "Firewall" "Ativo" "Todas as redes protegidas" 'ok' $null $null 0xE72E }
     } catch { }
 
     # Drivers
     try {
         $bad = @(Get-WSProblemDevices)
-        if ($bad.Count) { Add-Check "Drivers" "$($bad.Count) com problema" "Dispositivos com alerta no Gerenciador de Dispositivos" 'warn' 'Drivers' "Ver drivers" 0xE772 }
+        if ($bad.Count) { Add-Check "Drivers" "$($bad.Count) com problema" "Dispositivos com alerta no Gerenciador de Dispositivos" 'warn' 'Drivers' "Ver drivers" 0xE772 'Drivers' }
         else { Add-Check "Drivers" "Tudo certo" "Nenhum dispositivo com problema" 'ok' $null $null 0xE772 }
     } catch { }
 
@@ -1297,8 +1303,9 @@ function Get-WSHealthCheck {
     # Telemetria
     try {
         $tel = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name AllowTelemetry -ErrorAction SilentlyContinue).AllowTelemetry
+        if ($null -eq $tel) { $tel = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection' -Name AllowTelemetry -ErrorAction SilentlyContinue).AllowTelemetry }
         if ($null -ne $tel -and [int]$tel -le 1) { Add-Check "Privacidade" "Telemetria reduzida" "Coleta de dados no m$([char]0x00ED)nimo" 'ok' $null $null 0xE7B3 }
-        else { Add-Check "Privacidade" "Telemetria ativa" "O Windows envia dados de uso para a Microsoft" 'warn' 'Tweaks' "Ver ajustes" 0xE7B3 }
+        else { Add-Check "Privacidade" "Telemetria ativa" "O Windows envia dados de uso para a Microsoft" 'warn' 'Tweaks' "Ver ajustes" 0xE7B3 'Telemetry' }
     } catch { }
 
     $score = 100
@@ -1313,6 +1320,66 @@ function Get-WSHealthCheck {
     $result | Add-Member -NotePropertyName Warnings -NotePropertyValue $warn
     $result | Add-Member -NotePropertyName Time -NotePropertyValue ((Get-Date).ToString('HH:mm'))
     return $result
+}
+
+function Invoke-WSHealthAutoFix {
+    <#
+    .SYNOPSIS
+        Resolve automaticamente os pontos de atencao do check-up que tem solucao segura.
+    #>
+    param([string[]]$Fixes)
+    $ErrorActionPreference = 'Continue'
+    $fixes = @($Fixes | Where-Object { $_ } | Select-Object -Unique)
+    $done = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    foreach ($f in $fixes) {
+        $i++
+        Set-WSStatus -Percent ([int](($i - 1) / $fixes.Count * 100))
+        switch ($f) {
+            'Cleanup' {
+                Set-WSStatus -Text "Resolvendo: limpeza de arquivos tempor$([char]0x00E1)rios"
+                $keys = @(Get-WSCleanupTargets | Where-Object Default | ForEach-Object Key)
+                $freed = Invoke-WSCleanup -Keys $keys
+                $done.Add("Limpeza: $(Format-WSSize $freed) liberados")
+            }
+            'Defender' {
+                Set-WSStatus -Text "Resolvendo: ligando o Microsoft Defender"
+                try {
+                    Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+                    Start-Sleep -Seconds 2
+                    if ((Get-MpComputerStatus).RealTimeProtectionEnabled) { $done.Add("Antiv$([char]0x00ED)rus: prote$([char]0x00E7)$([char]0x00E3)o em tempo real ligada") }
+                    else { Write-WSLog "O Windows n$([char]0x00E3)o ligou a prote$([char]0x00E7)$([char]0x00E3)o em tempo real (pode estar bloqueada pela Prote$([char]0x00E7)$([char]0x00E3)o contra Adultera$([char]0x00E7)$([char]0x00E3)o ou por uma pol$([char]0x00ED)tica). Abra Seguran$([char]0x00E7)a do Windows e ligue manualmente." -Level WARN }
+                } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ligar o Defender: $($_.Exception.Message)" -Level WARN }
+                try { Update-MpSignature -ErrorAction Stop; $done.Add("Antiv$([char]0x00ED)rus: defini$([char]0x00E7)$([char]0x00F5)es atualizadas") } catch { }
+            }
+            'DefenderUpdate' {
+                Set-WSStatus -Text "Resolvendo: atualizando o antiv$([char]0x00ED)rus"
+                try { Update-MpSignature -ErrorAction Stop; $done.Add("Antiv$([char]0x00ED)rus: defini$([char]0x00E7)$([char]0x00F5)es atualizadas") } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel atualizar o Defender: $($_.Exception.Message)" -Level WARN }
+            }
+            'Firewall' {
+                Set-WSStatus -Text "Resolvendo: ligando o firewall"
+                try { Set-NetFirewallProfile -All -Enabled True -ErrorAction Stop; $done.Add("Firewall: ligado em todas as redes") } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ligar o firewall: $($_.Exception.Message)" -Level WARN }
+            }
+            'Telemetry' {
+                Set-WSStatus -Text "Resolvendo: reduzindo a telemetria"
+                Invoke-WSTweak -Key 'TweakTelemetry'
+                $done.Add("Privacidade: telemetria desativada")
+            }
+            'Drivers' {
+                Set-WSStatus -Text "Resolvendo: procurando drivers no Windows Update"
+                try {
+                    $list = @(Find-WSDriverUpdates)
+                    if ($list.Count) {
+                        $r = Install-WSDriverUpdates -Ids ([string[]]@($list | ForEach-Object Id))
+                        $done.Add("Drivers: $($r.Installed) de $($r.Total) instalados")
+                    } else { Write-WSLog "Nenhum driver novo no Windows Update para o dispositivo com problema. Veja a tela Drivers." -Level WARN }
+                } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel procurar drivers: $($_.Exception.Message)" -Level WARN }
+            }
+        }
+    }
+    Set-WSStatus -Percent 100
+    foreach ($d in $done) { Write-WSLog "  $d" -Level OK }
+    return [pscustomobject]@{ Done = @($done) }
 }
 
 #endregion
@@ -3442,10 +3509,14 @@ function New-WSHealthSection {
     $sync.Health = @{}
     $sync.Health.Header = New-WSSectionHeader -Title "Check-up de sa$([char]0x00FA)de" -Subtitle "Verificando..." -Icon 0xE95E
     [void]$head.Children.Add($sync.Health.Header)
-    $again = New-WSButton -Text "Verificar de novo" -Icon 0xE72C -Margin '0,14,0,0' -OnClick { Update-WSHealthAsync }
-    $again.VerticalAlignment = 'Top'
-    [System.Windows.Controls.Grid]::SetColumn($again, 1)
-    [void]$head.Children.Add($again)
+    $hb = New-WSStack -Orientation Horizontal -Margin '0,14,0,0'
+    $hb.VerticalAlignment = 'Top'
+    $sync.Health.FixAll = New-WSButton -Text "Resolver tudo" -Icon 0xE90F -Kind Primary -OnClick { Invoke-WSHealthFixAll }
+    $sync.Health.FixAll.Visibility = 'Collapsed'
+    [void]$hb.Children.Add($sync.Health.FixAll)
+    [void]$hb.Children.Add((New-WSButton -Text "Verificar de novo" -Icon 0xE72C -Margin '0,0,0,8' -OnClick { Update-WSHealthAsync }))
+    [System.Windows.Controls.Grid]::SetColumn($hb, 1)
+    [void]$head.Children.Add($hb)
     [void]$outer.Children.Add($head)
 
     $layout = New-Object System.Windows.Controls.Grid
@@ -3536,6 +3607,10 @@ function Update-WSHealthAsync {
             })
         $h.Timer.Start()
 
+        $sync.Health.Last = $r
+        $autos = @($r.Checks | Where-Object { $_.State -ne 'ok' -and $_.Auto })
+        $h.FixAll.Visibility = if ($autos.Count) { 'Visible' } else { 'Collapsed' }
+        if ($autos.Count) { Set-WSButtonText -Button $h.FixAll -Text "Resolver tudo ($($autos.Count))" }
         $h.List.Children.Clear()
         foreach ($c in ($r.Checks | Sort-Object @{ Expression = { switch ($_.State) { 'bad' { 0 } 'warn' { 1 } default { 2 } } } })) {
             $dotBrush = switch ($c.State) { 'bad' { 'DangerBrush' } 'warn' { 'WarningBrush' } default { 'SuccessBrush' } }
@@ -3566,12 +3641,28 @@ function Update-WSHealthAsync {
     } | Out-Null
 }
 
+function Invoke-WSHealthFixAll {
+    $r = $sync.Health.Last
+    if (-not $r) { return }
+    $autos = @($r.Checks | Where-Object { $_.State -ne 'ok' -and $_.Auto })
+    if ($autos.Count -eq 0) { return }
+    $lista = ($autos | ForEach-Object { "  - $($_.Title): $($_.Value)" }) -join "`n"
+    $msg = "O WINSPEED vai resolver automaticamente:`n`n$lista`n`nProgramas na inicializa$([char]0x00E7)$([char]0x00E3)o e rein$([char]0x00ED)cio ficam por sua conta (os bot$([char]0x00F5)es continuam nos cart$([char]0x00F5)es). Continuar?"
+    if (-not (Confirm-WSAction -Message $msg -Title "Resolver tudo")) { return }
+    Start-WSJob -Name "Resolvendo os pontos de aten$([char]0x00E7)$([char]0x00E3)o" -Arguments @{ Fixes = [string[]]@($autos | ForEach-Object Auto) } -ScriptBlock { param($Fixes) Invoke-WSHealthAutoFix -Fixes $Fixes } -OnComplete {
+        $res = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Done'] })[-1]
+        $done = if ($res -and $res.Done.Count) { ($res.Done | ForEach-Object { "  - $_" }) -join "`n" } else { "  (nada p$([char]0x00F4)de ser resolvido automaticamente; veja o registro)" }
+        Show-WSMessage -Message "Resolvido:`n`n$done" -Title "Resolver tudo" | Out-Null
+        Update-WSHomeInfoAsync
+    } | Out-Null
+}
+
 function Invoke-WSHealthFix {
     param([string]$Fix)
     switch ($Fix) {
         'Restart' { Show-WSRestartPanel }
         'Defender' { Start-Process 'windowsdefender:' }
-        'Firewall' { Start-Process 'firewall.cpl' }
+        'Firewall' { Start-WSJob -Name "Ligando o firewall" -ScriptBlock { Invoke-WSHealthAutoFix -Fixes @('Firewall') } | Out-Null }
         default {
             $nav = $WSPages[$Fix].Nav
             if ($nav) { $sync.UI[$nav].IsChecked = $true }
@@ -5384,6 +5475,7 @@ function Show-WSPage {
     $sync.UI.SearchHost.Visibility = if ($info.Search) { 'Visible' } else { 'Collapsed' }
     if ($sync.UI.SearchBox.Text) { $sync.UI.SearchBox.Text = '' } else { Update-WSFilter }
     $page.Scroll.ScrollToTop()
+    if ($Name -eq 'Home' -and $sync.HealthStale) { $sync.HealthStale = $false; Update-WSHealthAsync }
 }
 
 function Update-WSFilter {
@@ -5448,6 +5540,7 @@ function Update-WSUi {
     }
     Update-WSJobs
     Update-WSRestartIndicator
+    if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----
