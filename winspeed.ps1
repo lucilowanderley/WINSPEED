@@ -2941,6 +2941,7 @@ function New-WSHealthSection {
 
     # Anel com a nota
     $ringCard = New-WSCard -Padding '22,18' -Margin '0,0,12,12'
+    $ringCard.VerticalAlignment = 'Top'
     $ringStack = New-WSStack
     $ring = New-Object System.Windows.Controls.Grid
     $ring.Width = 150; $ring.Height = 150
@@ -3041,10 +3042,9 @@ function Update-WSHealthAsync {
             [System.Windows.Controls.Grid]::SetColumn($t, 1)
             [void]$g.Children.Add($t)
             if ($c.State -ne 'ok' -and $c.Fix) {
-                $b = New-WSButton -Text $c.FixText -Tag $c.Fix -Margin '10,0,0,0' -OnClick { Invoke-WSHealthFix -Fix ([string]$this.Tag) }
-                $b.Padding = '10,6'; $b.FontWeight = 'Normal'; $b.VerticalAlignment = 'Center'
-                [System.Windows.Controls.Grid]::SetColumn($b, 2)
-                [void]$g.Children.Add($b)
+                $b = New-WSButton -Text $c.FixText -Tag $c.Fix -Margin '0,8,0,0' -OnClick { Invoke-WSHealthFix -Fix ([string]$this.Tag) }
+                $b.Padding = '10,5'; $b.FontWeight = 'Normal'; $b.HorizontalAlignment = 'Left'
+                [void]$t.Children.Add($b)
             }
             $card.Child = $g
             [void]$h.List.Children.Add($card)
