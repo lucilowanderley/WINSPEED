@@ -306,6 +306,15 @@ function Get-WSFirstLogonScript {
         $lines.Add('Get-ScheduledTask -TaskPath ''\Microsoft\Windows\Customer Experience Improvement Program\'' | Disable-ScheduledTask | Out-Null')
         $lines.Add('Set-Service -Name DiagTrack -StartupType Disabled; Stop-Service -Name DiagTrack -Force')
     }
+    if ($Options.Shortcut) {
+        # Atalho na area de trabalho de todos os usuarios: abre o WINSPEED mais novo (com SHA-256 conferido)
+        $lines.Add('$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:PUBLIC\Desktop\WINSPEED.lnk")')
+        $lines.Add('$lnk.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"')
+        $lines.Add('$lnk.Arguments = ''-NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/index.ps1 | iex"''')
+        $lines.Add('$lnk.IconLocation = "$env:SystemRoot\System32\imageres.dll,-5374"')
+        $lines.Add('$lnk.Description = ''WINSPEED - otimizador do Windows''')
+        $lines.Add('$lnk.Save()')
+    }
     $lines.Add('Stop-Process -Name explorer -Force')
     $lines.Add('Stop-Transcript | Out-Null')
     return ($lines -join "`r`n")

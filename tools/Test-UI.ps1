@@ -151,7 +151,7 @@ foreach ($check in @(
                 $x.OuterXml.Length
             } },
         @{ N = 'Get-WSFirstLogonScript'; S = {
-                $code = Get-WSFirstLogonScript -Options @{ RemoveBloat = $true; AppxList = @('Microsoft.BingNews'); RemoveOneDrive = $true; Privacy = $true }
+                $code = Get-WSFirstLogonScript -Options @{ RemoveBloat = $true; AppxList = @('Microsoft.BingNews'); RemoveOneDrive = $true; Privacy = $true; Shortcut = $true }
                 $errs = $null; [void][System.Management.Automation.PSParser]::Tokenize($code, [ref]$errs)
                 if ($errs.Count) { throw "Script de primeiro login invalido: $($errs[0].Message)" }
                 $code.Length

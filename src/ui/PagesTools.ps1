@@ -42,7 +42,10 @@ function Update-WSInstalledDrivers {
             $badge = $null; $bb = 'SubTextBrush'
             if ($d.Years -ge 4) { $badge = "Antigo"; $bb = 'WarningBrush' }
             $detail = "$($d.Provider)  |  versão $($d.Version)" + $(if ($d.Date) { "  |  $($d.Date)" } else { "" })
-            $row = New-WSListRow -Icon 0xE772 -IconBrush AccentBrush -Title $d.Name -Detail $detail -Badge $badge -BadgeBrush $bb -Margin '0,0,10,8'
+            $upd = New-WSButton -Text "Atualizar" -Icon 0xE895 -Tag $d -Margin '0' -ToolTip "Procura versão nova no Windows Update ou no site do fabricante" -OnClick { Update-WSSingleDriver -Driver $this.Tag }
+            $upd.Padding = '10,5'; $upd.FontWeight = 'Normal'
+            if ($d.Years -ge 4) { $upd.Style = $sync.Form.FindResource('PrimaryButton') }
+            $row = New-WSListRow -Icon 0xE772 -IconBrush AccentBrush -Title $d.Name -Detail $detail -Badge $badge -BadgeBrush $bb -Right $upd -Margin '0,0,10,8'
             $row.ToolTip = "$($d.Class)  -  $($d.Inf)"
             [void]$grid.Children.Add($row)
         }
@@ -50,7 +53,34 @@ function Update-WSInstalledDrivers {
     } | Out-Null
 }
 
+function Get-WSDriverVendorUrl {
+    param([string]$Provider, [string]$Name)
+    $q = [uri]::EscapeDataString("$Name driver download")
+    switch -Regex ("$Provider $Name") {
+        'NVIDIA' { return 'https://www.nvidia.com/pt-br/drivers/' }
+        'AMD|Advanced Micro|Radeon' { return 'https://www.amd.com/pt/support/download/drivers.html' }
+        'Intel' { return 'https://www.intel.com.br/content/www/br/pt/support/detect.html' }
+        'Realtek' { return 'https://www.realtek.com/Download/Index' }
+        'Qualcomm|Atheros' { return 'https://www.qualcomm.com/support' }
+        'MediaTek' { return 'https://www.mediatek.com/products/connectivity-and-networking' }
+        'Broadcom' { return 'https://www.broadcom.com/support/download-search' }
+        default { return "https://www.bing.com/search?q=$q" }
+    }
+}
+
+function Update-WSSingleDriver {
+    <#
+    .SYNOPSIS
+        Procura no Windows Update uma versao nova para um driver especifico; se nao houver, oferece o site do fabricante.
+    #>
+    param($Driver)
+    $sync.DriverFocus = $Driver
+    Start-WSDriverSearch -Focus $Driver
+}
+
 function Start-WSDriverSearch {
+    param($Focus)
+    $sync.DriverFocus = $Focus
     $h = $sync.UI.DriverUpdates
     $h.Children.Clear()
     [void]$h.Children.Add((New-WSListRow -Icon 0xE895 -Title "Procurando no Windows Update..." -Detail "Isso costuma levar de 1 a 3 minutos."))
@@ -60,6 +90,17 @@ function Start-WSDriverSearch {
         $h = $sync.UI.DriverUpdates
         $h.Children.Clear()
         $sync.Controls['drivers'] = @{}
+        $focus = $sync.DriverFocus
+        $matched = @()
+        if ($focus) {
+            $n = $focus.Name
+            $matched = @($list | Where-Object { $_.Model -eq $n -or ($_.Title -and $_.Title.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($_.Model -and $n.IndexOf($_.Model, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
+            if ($matched.Count -eq 0) {
+                $url = Get-WSDriverVendorUrl -Provider $focus.Provider -Name $n
+                $msg = "O Windows Update não tem versão mais nova para:`n$n (versão $($focus.Version))`n`nQuer abrir o site do fabricante para baixar o driver mais recente?"
+                if ((Show-WSMessage -Message $msg -Title "Atualizar driver" -Buttons YesNo -Icon Question) -eq 'Yes') { Start-Process $url }
+            }
+        }
         if ($list.Count -eq 0) {
             [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhuma atualização de driver disponível" -Detail "O Windows Update não tem drivers mais novos para este computador. Para placas de vídeo, use também a ferramenta do fabricante abaixo."))
             return
@@ -67,17 +108,45 @@ function Start-WSDriverSearch {
         foreach ($u in $list) {
             $desc = @($u.Manufacturer, $u.Class, $u.Date, $(if ($u.SizeMB) { "$($u.SizeMB) MB" })) | Where-Object { $_ }
             $row = New-WSCheckRow -Group drivers -Key $u.Id -Title $u.Title -Description ($desc -join '  |  ') -Margin '0,0,0,8'
-            $sync.Controls['drivers'][$u.Id].IsChecked = $true
+            $sync.Controls['drivers'][$u.Id].IsChecked = ((-not $focus) -or ($matched -contains $u))
             [void]$h.Children.Add($row)
         }
         $sync.UI.DriverInstallButton.Visibility = 'Visible'
+        if ($matched.Count) {
+            $sync.UI.DriverUpdates.BringIntoView()
+            Show-WSMessage -Message "Encontrei versão nova para $($focus.Name). Ela já está marcada: clique em Instalar drivers selecionados." -Title "Atualizar driver" | Out-Null
+        }
+    } | Out-Null
+}
+
+function Start-WSUpdateAllDrivers {
+    $msg = "O WINSPEED vai procurar no Windows Update e instalar todos os drivers novos para este computador. Um ponto de restauração é criado antes.`n`nPode levar alguns minutos e talvez peça para reiniciar. Continuar?"
+    if (-not (Confirm-WSAction -Message $msg -Title "Atualizar todos os drivers")) { return }
+    Start-WSJob -Name "Atualizando todos os drivers" -ScriptBlock {
+        New-WSRestorePoint -Description 'WINSPEED - antes de atualizar drivers'
+        $list = @(Find-WSDriverUpdates)
+        if ($list.Count -eq 0) { return [pscustomobject]@{ Installed = 0; Total = 0; Reboot = $false } }
+        Install-WSDriverUpdates -Ids ([string[]]@($list | ForEach-Object Id))
+    } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Total'] })[-1]
+        if (-not $r) { return }
+        if ($r.Total -eq 0) {
+            $msg = "O Windows Update não tem drivers mais novos para este computador.`n`nPara drivers marcados como antigos, use o botão Atualizar de cada um: ele abre o site do fabricante."
+        } else {
+            $msg = "$($r.Installed) de $($r.Total) driver(s) atualizados."
+            if ($r.Reboot) { $msg += "`n`nReinicie o computador para concluir (botão Reiniciar, no canto inferior direito)." }
+        }
+        Show-WSMessage -Message $msg -Title "Atualizar todos os drivers" | Out-Null
+        Update-WSDriverProblems
+        Update-WSInstalledDrivers
     } | Out-Null
 }
 
 function Build-WSDriversPage {
     param($Page)
     $actions = New-WSWrap
-    [void]$actions.Children.Add((New-WSButton -Text "Procurar atualizações" -Icon 0xE895 -Kind Primary -OnClick { Start-WSDriverSearch }))
+    [void]$actions.Children.Add((New-WSButton -Text "Atualizar todos" -Icon 0xE896 -Kind Primary -ToolTip "Procura e instala de uma vez todos os drivers novos do Windows Update" -OnClick { Start-WSUpdateAllDrivers }))
+    [void]$actions.Children.Add((New-WSButton -Text "Procurar atualizações" -Icon 0xE895 -OnClick { Start-WSDriverSearch -Focus $null }))
     [void]$actions.Children.Add((New-WSButton -Text "Verificar de novo" -Icon 0xE72C -ToolTip "Procura alterações de hardware e atualiza as listas" -OnClick {
                 Start-WSJob -Background -Name "Verificando hardware" -ScriptBlock { Update-WSDeviceScan } -OnComplete {
                     Update-WSDriverProblems
@@ -128,7 +197,7 @@ function Build-WSDriversPage {
                 if ($r.Reboot) { $msg += "`n`nReinicie o computador para concluir (botão Reiniciar, no canto inferior direito)." }
                 Show-WSMessage -Message $msg -Title "Drivers" | Out-Null
             }
-            Start-WSDriverSearch
+            Start-WSDriverSearch -Focus $null
             Update-WSDriverProblems
         } | Out-Null
     }
@@ -156,7 +225,7 @@ function Build-WSDriversPage {
     }
     [void]$body.Children.Add($wrap)
 
-    [void]$body.Children.Add((New-WSSectionHeader -Title "Drivers instalados" -Subtitle "Drivers de fabricantes neste computador. Os marcados como antigos podem ter versão nova no site do fabricante." -Icon 0xE772))
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Drivers instalados" -Subtitle "Drivers de fabricantes neste computador. Clique em Atualizar para procurar uma versão nova no Windows Update ou no site do fabricante." -Icon 0xE772))
     $sync.UI.DriverListInfo = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Margin '0,0,0,8'
     [void]$body.Children.Add($sync.UI.DriverListInfo)
     $sync.UI.DriverList = New-WSStack
@@ -361,6 +430,7 @@ function Build-WSIsoPage {
             @{ K = 'RemoveOneDrive'; T = "Sem OneDrive"; D = "O OneDrive não é instalado para os usuários."; On = $false },
             @{ K = 'TaskbarLeft'; T = "Menu Iniciar à esquerda"; D = "Barra de tarefas alinhada como no Windows 10."; On = $false },
             @{ K = 'ClassicMenu'; T = "Menu de contexto clássico"; D = "Botão direito completo, sem o `"Mostrar mais opções`"."; On = $false },
+            @{ K = 'Shortcut'; T = "Atalho do WINSPEED na área de trabalho"; D = "Depois da instalação, o WINSPEED fica a um clique para otimizar o PC novo."; On = $true },
             @{ K = 'Drivers'; T = "Incluir os drivers deste PC"; D = "Ideal para reinstalar neste mesmo computador: Wi-Fi, rede e SSD funcionam na hora."; On = $false })) {
         $row = New-WSCheckRow -Group iso -Key $o.K -Title $o.T -Description $o.D -Badge $o.B -BadgeBrush SuccessBrush
         $sync.Controls['iso'][$o.K].IsChecked = $o.On
