@@ -284,7 +284,7 @@
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Top"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -615,7 +615,7 @@
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
-                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,6" FontWeight="Normal">
+                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
                                 <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>

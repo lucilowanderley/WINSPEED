@@ -175,7 +175,7 @@ function New-WSBadge {
     $b = New-Object System.Windows.Controls.Border
     $b.CornerRadius = 6
     $b.Padding = '7,2'
-    $b.Margin = '8,0,0,0'
+    $b.Margin = '8,0,0,2'
     $b.VerticalAlignment = 'Center'
     $b.BorderThickness = 1
     $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $Brush)
@@ -212,9 +212,12 @@ function New-WSCheckRow {
     if (-not [double]::IsNaN($Width)) { $card.Width = $Width }
     $cb = New-Object System.Windows.Controls.CheckBox
     $cb.Tag = $Key
+    $cb.VerticalAlignment = 'Top'
     $content = New-WSStack
-    $titleRow = New-WSStack -Orientation Horizontal
-    [void]$titleRow.Children.Add((New-WSText -Text $Title -Weight SemiBold -Trim))
+    $titleRow = New-WSWrap
+    $titleText = New-WSText -Text $Title -Weight SemiBold -Wrap
+    $titleText.Margin = '0,1,0,0'
+    [void]$titleRow.Children.Add($titleText)
     if ($Badge) { [void]$titleRow.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
     [void]$content.Children.Add($titleRow)
     if ($Description) {
@@ -231,10 +234,31 @@ function New-WSCheckRow {
 }
 
 function New-WSUniformGrid {
-    param([int]$Columns = 2)
+    <#
+    .SYNOPSIS
+        Grade de colunas iguais. Com -MinItemWidth, o numero de colunas se ajusta a largura da janela.
+    #>
+    param([int]$Columns = 2, [double]$MinItemWidth = 0)
     $g = New-Object System.Windows.Controls.Primitives.UniformGrid
     $g.Columns = $Columns
+    if ($MinItemWidth -gt 0) {
+        if (-not $sync.Responsive) { $sync.Responsive = New-Object System.Collections.ArrayList }
+        [void]$sync.Responsive.Add([pscustomobject]@{ Grid = $g; Max = $Columns; Min = $MinItemWidth })
+        Update-WSResponsive -Only $sync.Responsive[$sync.Responsive.Count - 1]
+    }
     return $g
+}
+
+function Update-WSResponsive {
+    param($Only)
+    $width = $sync.UI.PageHost.ActualWidth - 24
+    if ($width -le 0) { $width = 980 }
+    $items = if ($Only) { @($Only) } else { @($sync.Responsive) }
+    foreach ($r in $items) {
+        if (-not $r) { continue }
+        $cols = [Math]::Max(1, [Math]::Min($r.Max, [Math]::Floor($width / $r.Min)))
+        if ($r.Grid.Columns -ne $cols) { $r.Grid.Columns = $cols }
+    }
 }
 
 function New-WSActionTile {

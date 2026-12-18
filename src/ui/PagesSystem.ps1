@@ -57,7 +57,7 @@ function Build-WSBloatPage {
     }
     foreach ($cat in $byCategory.Keys) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $cat))
-        $grid = New-WSUniformGrid -Columns 3
+        $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
         foreach ($item in $byCategory[$cat]) {
             $row = New-WSCheckRow -Group appx -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Bloat
             $titleRow = $sync.Controls['appx'][$item.Key].Content.Children[0]
@@ -98,10 +98,7 @@ function Start-WSCleanupAnalysis {
 
 function Build-WSCleanupPage {
     param($Page)
-    $bar = New-Object System.Windows.Controls.Grid
-    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
-    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
-    [void]$bar.ColumnDefinitions.Add($c0); [void]$bar.ColumnDefinitions.Add($c1)
+    $bar = New-WSStack
     $actions = New-WSWrap
     [void]$actions.Children.Add((New-WSButton -Text "Limpar selecionados" -Icon 0xEA99 -Kind Primary -OnClick {
                 $keys = @($sync.Controls['cleanup'].Keys | Where-Object { $sync.Controls['cleanup'][$_].IsChecked })
@@ -118,15 +115,13 @@ function Build-WSCleanupPage {
     [void]$actions.Children.Add((New-WSButton -Text "Analisar novamente" -Icon 0xE72C -OnClick { Start-WSCleanupAnalysis }))
     [void]$actions.Children.Add((New-WSButton -Text "Limpeza de Disco do Windows" -Icon 0xEDA2 -ToolTip "Abre a ferramenta cleanmgr do Windows" -OnClick { Start-Process cleanmgr.exe }))
     [void]$bar.Children.Add($actions)
-    $sync.UI.CleanupTotal = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '12,8,0,0'
-    $sync.UI.CleanupTotal.HorizontalAlignment = 'Right'
-    [System.Windows.Controls.Grid]::SetColumn($sync.UI.CleanupTotal, 1)
+    $sync.UI.CleanupTotal = New-WSText -Text "" -Size 15 -Weight SemiBold -Brush AccentBrush -Margin '0,2,0,6'
     [void]$bar.Children.Add($sync.UI.CleanupTotal)
     [void]$Page.Toolbar.Children.Add($bar)
 
     $sync.Controls['cleanup'] = @{}
     $sync.CleanupLabels = @{}
-    $grid = New-WSUniformGrid -Columns 2
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
     foreach ($t in Get-WSCleanupTargets) {
         $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
         $g = New-Object System.Windows.Controls.Grid
@@ -255,7 +250,7 @@ function Build-WSRepairPage {
     [void]$body.Children.Add($wrap)
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Recursos opcionais do Windows" -Subtitle "Componentes extras que o Windows não instala por padrão." -Icon 0xE71D))
-    $grid = New-WSUniformGrid -Columns 2
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
     foreach ($item in Get-WSItems $sync.configs.features) {
         [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
     }
@@ -318,9 +313,9 @@ function New-WSChoiceCard {
     param([string]$Title, [string]$Badge, [string]$BadgeBrush = 'AccentBrush', [string]$Text, [int]$Icon, [string]$IconBrush = 'AccentBrush', $Button)
     $card = New-WSCard -Padding '20' -Margin '0,0,12,12'
     $s = New-WSStack
-    $head = New-WSStack -Orientation Horizontal
-    [void]$head.Children.Add((New-WSIcon -Code $Icon -Size 22 -Brush $IconBrush -Margin '0,0,12,0'))
-    [void]$head.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold))
+    $head = New-WSWrap
+    [void]$head.Children.Add((New-WSIcon -Code $Icon -Size 22 -Brush $IconBrush -Margin '0,0,12,4'))
+    [void]$head.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold -Margin '0,0,0,4'))
     if ($Badge) { [void]$head.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
     [void]$s.Children.Add($head)
     [void]$s.Children.Add((New-WSText -Text $Text -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,12,0,16'))
@@ -333,7 +328,7 @@ function New-WSChoiceCard {
 function Build-WSUpdatesPage {
     param($Page)
     $body = $Page.Body
-    $grid = New-WSUniformGrid -Columns 3
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 270
     $b1 = New-WSButton -Text "Usar o padrão" -Icon 0xE777 -OnClick {
         Start-WSJob -Name "Restaurando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Default } | Out-Null
     }

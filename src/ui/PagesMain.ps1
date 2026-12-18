@@ -19,8 +19,8 @@ function New-WSStatCard {
     [void]$grid.Children.Add($iconBox)
     $stack = New-WSStack -Margin '14,0,0,0'
     [void]$stack.Children.Add((New-WSText -Text $Label -Size 11.5 -Brush SubTextBrush))
-    $value = New-WSText -Text "Carregando..." -Size 14.5 -Weight SemiBold -Trim -Margin '0,2,0,0'
-    $detail = New-WSText -Text "" -Size 11.5 -Brush SubTextBrush -Trim -Margin '0,2,0,0'
+    $value = New-WSText -Text "Carregando..." -Size 14.5 -Weight SemiBold -Wrap -Margin '0,2,0,0'
+    $detail = New-WSText -Text "" -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'
     [void]$stack.Children.Add($value)
     [void]$stack.Children.Add($detail)
     $sync.Home["$Key.Value"] = $value
@@ -82,7 +82,7 @@ function Build-WSHomePage {
 
     # Informacoes do sistema
     [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
-    $grid = New-WSUniformGrid -Columns 3
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
     [void]$grid.Children.Add((New-WSStatCard -Key OS -Icon 0xE7F8 -Label "Sistema operacional"))
     [void]$grid.Children.Add((New-WSStatCard -Key CPU -Icon 0xE950 -Label "Processador"))
     [void]$grid.Children.Add((New-WSStatCard -Key GPU -Icon 0xE7F4 -Label "Placa de vídeo"))
@@ -138,7 +138,7 @@ function Update-WSHomeInfoAsync {
         $h['GPU.Detail'].Text = $info.GPUDetail
         if ($info.RamTotal) {
             $used = $info.RamTotal - $info.RamFree
-            $h['RAM.Value'].Text = "{0} de {1} em uso" -f (Format-WSSize $used), (Format-WSSize $info.RamTotal)
+            $h['RAM.Value'].Text = "{0} de {1}" -f (Format-WSSize $used), (Format-WSSize $info.RamTotal)
             $pct = [int]($used / $info.RamTotal * 100)
             $h['RAM.Detail'].Text = "$pct% utilizada"
             $h['RAM.Bar'].Value = $pct
@@ -152,7 +152,8 @@ function Update-WSHomeInfoAsync {
         }
         $h['PC.Value'].Text = if ($info.Model) { $info.Model } else { $info.Computer }
         $h['PC.Value'].ToolTip = $h['PC.Value'].Text
-        $h['PC.Detail'].Text = "Ligado há $($info.Uptime) - energia: $($info.PowerPlan)"
+        $h['PC.Detail'].Text = "Ligado há $($info.Uptime)"
+        if ($info.PowerPlan) { $h['PC.Detail'].Text += " - energia: $($info.PowerPlan)" }
     } | Out-Null
 }
 
@@ -305,7 +306,9 @@ function Build-WSAppsPage {
         $link.ToolTip = "Abrir o site: $($app.link)"
         $link.Add_Click({ Start-Process $this.Tag })
         [void]$titleRow.Children.Add($link)
-        $titleRow.Children[0].MaxWidth = 170
+        $titleRow.Children[0].MaxWidth = 165
+        $titleRow.Children[0].TextWrapping = 'NoWrap'
+        $titleRow.Children[0].TextTrimming = 'CharacterEllipsis'
         [void]$groups[$app.category].Children.Add($card)
     }
 }
@@ -374,7 +377,7 @@ function Build-WSTweaksPage {
     )
     foreach ($s in $sections) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $s.Title -Subtitle $s.Sub -Icon $s.Icon -Brush $s.Brush))
-        $grid = New-WSUniformGrid -Columns 2
+        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
         foreach ($item in Get-WSItems $sync.configs.tweaks) {
             if ($item.Value.category -ne $s.Id) { continue }
             $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
@@ -393,7 +396,7 @@ function Build-WSCustomizePage {
     $info = New-WSText -Text "As preferências são aplicadas na hora em que você clica no interruptor. Algumas reiniciam o Explorador de Arquivos (a barra de tarefas pisca por um instante)." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,8'
     [void]$Page.Toolbar.Children.Add($info)
 
-    $grid = New-WSUniformGrid -Columns 2
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
     foreach ($item in Get-WSItems $sync.configs.toggles) {
         if ($item.Value.type -eq 'combo') { continue }
         $row = New-WSToggleRow -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Customize

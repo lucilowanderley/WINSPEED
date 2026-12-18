@@ -106,7 +106,11 @@ function Invoke-WSCleanup {
                 }
             }
             default {
-                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+                # Preserva os modulos de compatibilidade do PowerShell 7 (remoteIpMoProxy_*) usados pelo Appx
+                foreach ($p in $t.Paths) {
+                    Get-Item -Path $p -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'remoteIpMoProxy_*' } |
+                        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }

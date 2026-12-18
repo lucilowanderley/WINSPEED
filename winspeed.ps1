@@ -449,7 +449,11 @@ function Invoke-WSCleanup {
                 }
             }
             default {
-                foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
+                # Preserva os modulos de compatibilidade do PowerShell 7 (remoteIpMoProxy_*) usados pelo Appx
+                foreach ($p in $t.Paths) {
+                    Get-Item -Path $p -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'remoteIpMoProxy_*' } |
+                        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
@@ -1693,7 +1697,7 @@ function New-WSBadge {
     $b = New-Object System.Windows.Controls.Border
     $b.CornerRadius = 6
     $b.Padding = '7,2'
-    $b.Margin = '8,0,0,0'
+    $b.Margin = '8,0,0,2'
     $b.VerticalAlignment = 'Center'
     $b.BorderThickness = 1
     $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $Brush)
@@ -1730,9 +1734,12 @@ function New-WSCheckRow {
     if (-not [double]::IsNaN($Width)) { $card.Width = $Width }
     $cb = New-Object System.Windows.Controls.CheckBox
     $cb.Tag = $Key
+    $cb.VerticalAlignment = 'Top'
     $content = New-WSStack
-    $titleRow = New-WSStack -Orientation Horizontal
-    [void]$titleRow.Children.Add((New-WSText -Text $Title -Weight SemiBold -Trim))
+    $titleRow = New-WSWrap
+    $titleText = New-WSText -Text $Title -Weight SemiBold -Wrap
+    $titleText.Margin = '0,1,0,0'
+    [void]$titleRow.Children.Add($titleText)
     if ($Badge) { [void]$titleRow.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
     [void]$content.Children.Add($titleRow)
     if ($Description) {
@@ -1749,10 +1756,31 @@ function New-WSCheckRow {
 }
 
 function New-WSUniformGrid {
-    param([int]$Columns = 2)
+    <#
+    .SYNOPSIS
+        Grade de colunas iguais. Com -MinItemWidth, o numero de colunas se ajusta a largura da janela.
+    #>
+    param([int]$Columns = 2, [double]$MinItemWidth = 0)
     $g = New-Object System.Windows.Controls.Primitives.UniformGrid
     $g.Columns = $Columns
+    if ($MinItemWidth -gt 0) {
+        if (-not $sync.Responsive) { $sync.Responsive = New-Object System.Collections.ArrayList }
+        [void]$sync.Responsive.Add([pscustomobject]@{ Grid = $g; Max = $Columns; Min = $MinItemWidth })
+        Update-WSResponsive -Only $sync.Responsive[$sync.Responsive.Count - 1]
+    }
     return $g
+}
+
+function Update-WSResponsive {
+    param($Only)
+    $width = $sync.UI.PageHost.ActualWidth - 24
+    if ($width -le 0) { $width = 980 }
+    $items = if ($Only) { @($Only) } else { @($sync.Responsive) }
+    foreach ($r in $items) {
+        if (-not $r) { continue }
+        $cols = [Math]::Max(1, [Math]::Min($r.Max, [Math]::Floor($width / $r.Min)))
+        if ($r.Grid.Columns -ne $cols) { $r.Grid.Columns = $cols }
+    }
 }
 
 function New-WSActionTile {
@@ -1840,8 +1868,8 @@ function New-WSStatCard {
     [void]$grid.Children.Add($iconBox)
     $stack = New-WSStack -Margin '14,0,0,0'
     [void]$stack.Children.Add((New-WSText -Text $Label -Size 11.5 -Brush SubTextBrush))
-    $value = New-WSText -Text "Carregando..." -Size 14.5 -Weight SemiBold -Trim -Margin '0,2,0,0'
-    $detail = New-WSText -Text "" -Size 11.5 -Brush SubTextBrush -Trim -Margin '0,2,0,0'
+    $value = New-WSText -Text "Carregando..." -Size 14.5 -Weight SemiBold -Wrap -Margin '0,2,0,0'
+    $detail = New-WSText -Text "" -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'
     [void]$stack.Children.Add($value)
     [void]$stack.Children.Add($detail)
     $sync.Home["$Key.Value"] = $value
@@ -1903,7 +1931,7 @@ function Build-WSHomePage {
 
     # Informacoes do sistema
     [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
-    $grid = New-WSUniformGrid -Columns 3
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
     [void]$grid.Children.Add((New-WSStatCard -Key OS -Icon 0xE7F8 -Label "Sistema operacional"))
     [void]$grid.Children.Add((New-WSStatCard -Key CPU -Icon 0xE950 -Label "Processador"))
     [void]$grid.Children.Add((New-WSStatCard -Key GPU -Icon 0xE7F4 -Label "Placa de v$([char]0x00ED)deo"))
@@ -1959,7 +1987,7 @@ function Update-WSHomeInfoAsync {
         $h['GPU.Detail'].Text = $info.GPUDetail
         if ($info.RamTotal) {
             $used = $info.RamTotal - $info.RamFree
-            $h['RAM.Value'].Text = "{0} de {1} em uso" -f (Format-WSSize $used), (Format-WSSize $info.RamTotal)
+            $h['RAM.Value'].Text = "{0} de {1}" -f (Format-WSSize $used), (Format-WSSize $info.RamTotal)
             $pct = [int]($used / $info.RamTotal * 100)
             $h['RAM.Detail'].Text = "$pct% utilizada"
             $h['RAM.Bar'].Value = $pct
@@ -1973,7 +2001,8 @@ function Update-WSHomeInfoAsync {
         }
         $h['PC.Value'].Text = if ($info.Model) { $info.Model } else { $info.Computer }
         $h['PC.Value'].ToolTip = $h['PC.Value'].Text
-        $h['PC.Detail'].Text = "Ligado h$([char]0x00E1) $($info.Uptime) - energia: $($info.PowerPlan)"
+        $h['PC.Detail'].Text = "Ligado h$([char]0x00E1) $($info.Uptime)"
+        if ($info.PowerPlan) { $h['PC.Detail'].Text += " - energia: $($info.PowerPlan)" }
     } | Out-Null
 }
 
@@ -2126,7 +2155,9 @@ function Build-WSAppsPage {
         $link.ToolTip = "Abrir o site: $($app.link)"
         $link.Add_Click({ Start-Process $this.Tag })
         [void]$titleRow.Children.Add($link)
-        $titleRow.Children[0].MaxWidth = 170
+        $titleRow.Children[0].MaxWidth = 165
+        $titleRow.Children[0].TextWrapping = 'NoWrap'
+        $titleRow.Children[0].TextTrimming = 'CharacterEllipsis'
         [void]$groups[$app.category].Children.Add($card)
     }
 }
@@ -2195,7 +2226,7 @@ function Build-WSTweaksPage {
     )
     foreach ($s in $sections) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $s.Title -Subtitle $s.Sub -Icon $s.Icon -Brush $s.Brush))
-        $grid = New-WSUniformGrid -Columns 2
+        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
         foreach ($item in Get-WSItems $sync.configs.tweaks) {
             if ($item.Value.category -ne $s.Id) { continue }
             $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
@@ -2214,7 +2245,7 @@ function Build-WSCustomizePage {
     $info = New-WSText -Text "As prefer$([char]0x00EA)ncias s$([char]0x00E3)o aplicadas na hora em que voc$([char]0x00EA) clica no interruptor. Algumas reiniciam o Explorador de Arquivos (a barra de tarefas pisca por um instante)." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,8'
     [void]$Page.Toolbar.Children.Add($info)
 
-    $grid = New-WSUniformGrid -Columns 2
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
     foreach ($item in Get-WSItems $sync.configs.toggles) {
         if ($item.Value.type -eq 'combo') { continue }
         $row = New-WSToggleRow -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Customize
@@ -2344,7 +2375,7 @@ function Build-WSBloatPage {
     }
     foreach ($cat in $byCategory.Keys) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $cat))
-        $grid = New-WSUniformGrid -Columns 3
+        $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
         foreach ($item in $byCategory[$cat]) {
             $row = New-WSCheckRow -Group appx -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Bloat
             $titleRow = $sync.Controls['appx'][$item.Key].Content.Children[0]
@@ -2385,10 +2416,7 @@ function Start-WSCleanupAnalysis {
 
 function Build-WSCleanupPage {
     param($Page)
-    $bar = New-Object System.Windows.Controls.Grid
-    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
-    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
-    [void]$bar.ColumnDefinitions.Add($c0); [void]$bar.ColumnDefinitions.Add($c1)
+    $bar = New-WSStack
     $actions = New-WSWrap
     [void]$actions.Children.Add((New-WSButton -Text "Limpar selecionados" -Icon 0xEA99 -Kind Primary -OnClick {
                 $keys = @($sync.Controls['cleanup'].Keys | Where-Object { $sync.Controls['cleanup'][$_].IsChecked })
@@ -2405,15 +2433,13 @@ function Build-WSCleanupPage {
     [void]$actions.Children.Add((New-WSButton -Text "Analisar novamente" -Icon 0xE72C -OnClick { Start-WSCleanupAnalysis }))
     [void]$actions.Children.Add((New-WSButton -Text "Limpeza de Disco do Windows" -Icon 0xEDA2 -ToolTip "Abre a ferramenta cleanmgr do Windows" -OnClick { Start-Process cleanmgr.exe }))
     [void]$bar.Children.Add($actions)
-    $sync.UI.CleanupTotal = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '12,8,0,0'
-    $sync.UI.CleanupTotal.HorizontalAlignment = 'Right'
-    [System.Windows.Controls.Grid]::SetColumn($sync.UI.CleanupTotal, 1)
+    $sync.UI.CleanupTotal = New-WSText -Text "" -Size 15 -Weight SemiBold -Brush AccentBrush -Margin '0,2,0,6'
     [void]$bar.Children.Add($sync.UI.CleanupTotal)
     [void]$Page.Toolbar.Children.Add($bar)
 
     $sync.Controls['cleanup'] = @{}
     $sync.CleanupLabels = @{}
-    $grid = New-WSUniformGrid -Columns 2
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
     foreach ($t in Get-WSCleanupTargets) {
         $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
         $g = New-Object System.Windows.Controls.Grid
@@ -2542,7 +2568,7 @@ function Build-WSRepairPage {
     [void]$body.Children.Add($wrap)
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Recursos opcionais do Windows" -Subtitle "Componentes extras que o Windows n$([char]0x00E3)o instala por padr$([char]0x00E3)o." -Icon 0xE71D))
-    $grid = New-WSUniformGrid -Columns 2
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
     foreach ($item in Get-WSItems $sync.configs.features) {
         [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
     }
@@ -2605,9 +2631,9 @@ function New-WSChoiceCard {
     param([string]$Title, [string]$Badge, [string]$BadgeBrush = 'AccentBrush', [string]$Text, [int]$Icon, [string]$IconBrush = 'AccentBrush', $Button)
     $card = New-WSCard -Padding '20' -Margin '0,0,12,12'
     $s = New-WSStack
-    $head = New-WSStack -Orientation Horizontal
-    [void]$head.Children.Add((New-WSIcon -Code $Icon -Size 22 -Brush $IconBrush -Margin '0,0,12,0'))
-    [void]$head.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold))
+    $head = New-WSWrap
+    [void]$head.Children.Add((New-WSIcon -Code $Icon -Size 22 -Brush $IconBrush -Margin '0,0,12,4'))
+    [void]$head.Children.Add((New-WSText -Text $Title -Size 16 -Weight SemiBold -Margin '0,0,0,4'))
     if ($Badge) { [void]$head.Children.Add((New-WSBadge -Text $Badge -Brush $BadgeBrush)) }
     [void]$s.Children.Add($head)
     [void]$s.Children.Add((New-WSText -Text $Text -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,12,0,16'))
@@ -2620,7 +2646,7 @@ function New-WSChoiceCard {
 function Build-WSUpdatesPage {
     param($Page)
     $body = $Page.Body
-    $grid = New-WSUniformGrid -Columns 3
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 270
     $b1 = New-WSButton -Text "Usar o padr$([char]0x00E3)o" -Icon 0xE777 -OnClick {
         Start-WSJob -Name "Restaurando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Default } | Out-Null
     }
@@ -2888,10 +2914,10 @@ function Build-WSSettingsPage {
 
 $WSPages = [ordered]@{
     Home      = @{ Nav = 'NavHome'; Title = "In$([char]0x00ED)cio"; Subtitle = "Vis$([char]0x00E3)o geral do seu PC e otimiza$([char]0x00E7)$([char]0x00F5)es com um clique"; Build = 'Build-WSHomePage'; Search = $false }
-    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote, sem precisar abrir sites"; Build = 'Build-WSAppsPage'; Search = $true }
-    Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos. Tudo pode ser desfeito"; Build = 'Build-WSTweaksPage'; Search = $true }
+    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote"; Build = 'Build-WSAppsPage'; Search = $true }
+    Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos (tudo revers$([char]0x00ED)vel)"; Build = 'Build-WSTweaksPage'; Search = $true }
     Customize = @{ Nav = 'NavCustomize'; Title = "Personalizar"; Subtitle = "Prefer$([char]0x00EA)ncias do Windows aplicadas na hora"; Build = 'Build-WSCustomizePage'; Search = $true }
-    Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que v$([char]0x00EA)m com o Windows e que voc$([char]0x00EA) pode dispensar"; Build = 'Build-WSBloatPage'; Search = $true }
+    Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que v$([char]0x00EA)m com o Windows e que voc$([char]0x00EA) dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
     Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espa$([char]0x00E7)o apagando arquivos desnecess$([char]0x00E1)rios"; Build = 'Build-WSCleanupPage'; Search = $false }
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicializa$([char]0x00E7)$([char]0x00E3)o"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e pain$([char]0x00E9)is cl$([char]0x00E1)ssicos"; Build = 'Build-WSRepairPage'; Search = $false }
@@ -3073,6 +3099,9 @@ function Initialize-WSWindow {
 
     # Pesquisa
     $sync.UI.SearchBox.Add_TextChanged({ Update-WSFilter })
+
+    # Grades que se adaptam a largura da janela
+    $sync.UI.PageHost.Add_SizeChanged({ Update-WSResponsive })
 
     # Registro
     $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
@@ -8415,7 +8444,7 @@ $inputXML = @'
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Top"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -8746,7 +8775,7 @@ $inputXML = @'
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
-                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,6" FontWeight="Normal">
+                        <Button x:Name="BtnToggleLog" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
                                 <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>

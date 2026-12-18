@@ -4,10 +4,10 @@
 
 $WSPages = [ordered]@{
     Home      = @{ Nav = 'NavHome'; Title = "Início"; Subtitle = "Visão geral do seu PC e otimizações com um clique"; Build = 'Build-WSHomePage'; Search = $false }
-    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote, sem precisar abrir sites"; Build = 'Build-WSAppsPage'; Search = $true }
-    Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos. Tudo pode ser desfeito"; Build = 'Build-WSTweaksPage'; Search = $true }
+    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote"; Build = 'Build-WSAppsPage'; Search = $true }
+    Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos (tudo reversível)"; Build = 'Build-WSTweaksPage'; Search = $true }
     Customize = @{ Nav = 'NavCustomize'; Title = "Personalizar"; Subtitle = "Preferências do Windows aplicadas na hora"; Build = 'Build-WSCustomizePage'; Search = $true }
-    Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que vêm com o Windows e que você pode dispensar"; Build = 'Build-WSBloatPage'; Search = $true }
+    Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que vêm com o Windows e que você dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
     Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espaço apagando arquivos desnecessários"; Build = 'Build-WSCleanupPage'; Search = $false }
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicialização"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e painéis clássicos"; Build = 'Build-WSRepairPage'; Search = $false }
@@ -189,6 +189,9 @@ function Initialize-WSWindow {
 
     # Pesquisa
     $sync.UI.SearchBox.Add_TextChanged({ Update-WSFilter })
+
+    # Grades que se adaptam a largura da janela
+    $sync.UI.PageHost.Add_SizeChanged({ Update-WSResponsive })
 
     # Registro
     $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
