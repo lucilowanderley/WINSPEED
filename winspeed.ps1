@@ -1597,6 +1597,237 @@ function Write-WSIsoUsb {
 
 #endregion
 
+#region Network.ps1
+# ============================================================================
+#  Otimizacao da placa de rede e do TCP/IP (com copia de seguranca e desfazer)
+# ============================================================================
+
+function Get-WSNetAdapters {
+    <#
+    .SYNOPSIS
+        Placas de rede fisicas, com tipo, velocidade e estado.
+    #>
+    Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -ne 'Disabled' } | ForEach-Object {
+        $wifi = ($_.NdisPhysicalMedium -eq 9) -or ($_.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11|WLAN')
+        [pscustomobject]@{
+            Name        = $_.Name
+            Description = $_.InterfaceDescription
+            Type        = if ($wifi) { 'Wi-Fi' } else { 'Cabo (Ethernet)' }
+            Speed       = [string]$_.LinkSpeed
+            Status      = if ($_.Status -eq 'Up') { 'Conectada' } else { 'Desconectada' }
+            Guid        = [string]$_.InterfaceGuid
+            Up          = ($_.Status -eq 'Up')
+        }
+    }
+}
+
+function Get-WSNetBackupPath { Join-Path $sync.dir 'rede-backup.json' }
+
+function Get-WSNetAdapterTuning {
+    # Propriedades avancadas da placa: palavra-chave do driver e valor desejado.
+    # 'max' = maior valor permitido pelo driver (buffers).
+    # (funcao, e nao variavel, para existir tambem nas tarefas em segundo plano)
+    return [ordered]@{
+    '*ReceiveBuffers'            = 'max'   # mais pacotes na fila: menos perdas em downloads rapidos
+    '*TransmitBuffers'           = 'max'   # idem para upload
+    '*RSS'                       = '1'     # distribui o trafego entre os nucleos da CPU
+    '*LsoV2IPv4'                 = '1'     # a placa divide os envios grandes (upload)
+    '*LsoV2IPv6'                 = '1'
+    '*TCPChecksumOffloadIPv4'    = '3'     # placa calcula checksums (envio e recebimento)
+    '*TCPChecksumOffloadIPv6'    = '3'
+    '*UDPChecksumOffloadIPv4'    = '3'
+    '*UDPChecksumOffloadIPv6'    = '3'
+    '*IPChecksumOffloadIPv4'     = '3'
+    '*EEE'                       = '0'     # Energy Efficient Ethernet: causa quedas de velocidade
+    'AdvancedEEE'                = '0'
+    'EEELinkAdvertisement'       = '0'
+    'EnableGreenEthernet'        = '0'     # economia de energia (Realtek)
+    'GigaLite'                   = '0'     # limita a 500 Mbps para economizar (Realtek)
+    'PowerSavingMode'            = '0'
+    'ULPMode'                    = '0'     # Ultra Low Power (Intel)
+    '*SelectiveSuspend'          = '0'     # placas USB dormindo
+    'MIMOPowerSaveMode'          = '3'     # Wi-Fi: sem economia de energia no MIMO
+    'ThroughputBoosterEnabled'   = '1'     # Wi-Fi Intel: aumenta a vazao
+    'uAPSDSupport'               = '0'     # Wi-Fi: economia de energia que aumenta a latencia
+    }
+}
+
+function Get-WSNetTuningPlan {
+    <#
+    .SYNOPSIS
+        Lista o que seria alterado em cada placa (valor atual -> novo), sem alterar nada.
+    #>
+    param([string[]]$Adapters)
+    $plan = New-Object System.Collections.Generic.List[object]
+    $WSNetAdapterTuning = Get-WSNetAdapterTuning
+    foreach ($name in $Adapters) {
+        $props = @(Get-NetAdapterAdvancedProperty -Name $name -AllProperties -ErrorAction SilentlyContinue)
+        foreach ($kw in $WSNetAdapterTuning.Keys) {
+            $p = $props | Where-Object { $_.RegistryKeyword -eq $kw } | Select-Object -First 1
+            if (-not $p) { continue }
+            $target = $WSNetAdapterTuning[$kw]
+            if ($target -eq 'max') {
+                if ($p.NumericParameterMaxValue) {
+                    $target = [string]$p.NumericParameterMaxValue
+                } elseif ($p.ValidRegistryValues) {
+                    $target = [string](@($p.ValidRegistryValues | ForEach-Object { [int]$_ }) | Sort-Object | Select-Object -Last 1)
+                } else { continue }
+            } elseif ($p.ValidRegistryValues -and ($p.ValidRegistryValues -notcontains $target)) {
+                continue
+            }
+            $current = [string](@($p.RegistryValue)[0])
+            if ($current -eq $target) { continue }
+            $plan.Add([pscustomobject]@{ Adapter = $name; Keyword = $kw; Display = $p.DisplayName; Current = $current; Target = $target })
+        }
+    }
+    return $plan.ToArray()
+}
+
+function Get-WSRegValue {
+    param([string]$Path, [string]$Name)
+    try { return (Get-ItemProperty -Path $Path -Name $Name -ErrorAction Stop).$Name } catch { return $null }
+}
+
+function Optimize-WSNetwork {
+    <#
+    .SYNOPSIS
+        Ajusta TCP/IP e as placas de rede para maxima velocidade de download e upload.
+        Salva os valores originais em rede-backup.json para o Undo-WSNetwork.
+    .PARAMETER LowLatency
+        Tambem desativa o algoritmo de Nagle (respostas mais rapidas em jogos e chamadas).
+    #>
+    param([switch]$LowLatency)
+    $ErrorActionPreference = 'Continue'
+    $adapters = @(Get-WSNetAdapters)
+    if ($adapters.Count -eq 0) { throw "Nenhuma placa de rede encontrada." }
+    $backupPath = Get-WSNetBackupPath
+    $backup = [ordered]@{ Date = (Get-Date).ToString('s'); Adapters = @(); Power = @(); Registry = @(); Global = @{} }
+    $hadBackup = Test-Path $backupPath
+
+    # 1. Copia de seguranca do estado atual
+    Set-WSStatus -Text "Rede: salvando a configura$([char]0x00E7)$([char]0x00E3)o atual" -Percent 5
+    try {
+        $tcp = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop
+        $backup.Global.AutoTuning = [string]$tcp.AutoTuningLevelLocal
+        $backup.Global.Heuristics = [string]$tcp.ScalingHeuristics
+        $backup.Global.Congestion = [string]$tcp.CongestionProvider
+    } catch { }
+    try {
+        $off = Get-NetOffloadGlobalSetting -ErrorAction Stop
+        $backup.Global.RSS = [string]$off.ReceiveSideScaling
+        $backup.Global.RSC = [string]$off.ReceiveSegmentCoalescing
+    } catch { }
+    $plan = @(Get-WSNetTuningPlan -Adapters @($adapters.Name))
+    $backup.Adapters = @($plan | ForEach-Object { @{ Adapter = $_.Adapter; Keyword = $_.Keyword; Value = $_.Current } })
+    foreach ($a in $adapters) {
+        try {
+            $pm = Get-NetAdapterPowerManagement -Name $a.Name -ErrorAction Stop
+            $backup.Power += @{ Adapter = $a.Name; Allow = [string]$pm.AllowComputerToTurnOffDevice }
+        } catch { }
+    }
+    $mm = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
+    $regs = @(@{ Path = $mm; Name = 'NetworkThrottlingIndex'; Value = 0xffffffff }, @{ Path = $mm; Name = 'SystemResponsiveness'; Value = 10 })
+    if ($LowLatency) {
+        foreach ($a in $adapters) {
+            $ip = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($a.Guid)"
+            if (Test-Path $ip) {
+                $regs += @{ Path = $ip; Name = 'TcpAckFrequency'; Value = 1 }
+                $regs += @{ Path = $ip; Name = 'TCPNoDelay'; Value = 1 }
+            }
+        }
+    }
+    foreach ($r in $regs) { $backup.Registry += @{ Path = $r.Path; Name = $r.Name; Value = (Get-WSRegValue $r.Path $r.Name) } }
+    if ($hadBackup) {
+        Write-WSLog "J$([char]0x00E1) existe uma c$([char]0x00F3)pia da configura$([char]0x00E7)$([char]0x00E3)o original de rede; ela foi mantida para o Desfazer."
+    } else {
+        $backup | ConvertTo-Json -Depth 5 | Set-Content -Path $backupPath -Encoding UTF8
+        Write-WSLog "Configura$([char]0x00E7)$([char]0x00E3)o original salva em $backupPath"
+    }
+
+    # 2. TCP/IP global
+    Set-WSStatus -Text "Rede: ajustando o TCP/IP" -Percent 25
+    $global = @(
+        @{ D = "Ajuste autom$([char]0x00E1)tico da janela TCP (downloads r$([char]0x00E1)pidos)"; A = 'int tcp set global autotuninglevel=normal' },
+        @{ D = "Sem limita$([char]0x00E7)$([char]0x00E3)o heur$([char]0x00ED)stica da janela TCP"; A = 'int tcp set heuristics disabled' },
+        @{ D = "Receive Side Scaling (v$([char]0x00E1)rios n$([char]0x00FA)cleos)"; A = 'int tcp set global rss=enabled' },
+        @{ D = "Receive Segment Coalescing (menos uso de CPU)"; A = 'int tcp set global rsc=enabled' },
+        @{ D = "Controle de congestionamento CUBIC"; A = 'int tcp set supplemental template=internet congestionprovider=cubic' }
+    )
+    foreach ($g in $global) {
+        $out = & netsh.exe ($g.A -split ' ') 2>&1
+        if ($LASTEXITCODE -eq 0) { Write-WSLog "  OK: $($g.D)" -Level OK } else { Write-WSLog "  Ignorado: $($g.D) ($(([string]$out).Trim()))" -Level WARN }
+    }
+    foreach ($r in $regs) {
+        try {
+            if (-not (Test-Path $r.Path)) { New-Item -Path $r.Path -Force | Out-Null }
+            Set-ItemProperty -Path $r.Path -Name $r.Name -Value $r.Value -Type DWord -Force -ErrorAction Stop
+        } catch { Write-WSLog "  N$([char]0x00E3)o foi poss$([char]0x00ED)vel gravar $($r.Name): $($_.Exception.Message)" -Level WARN }
+    }
+    Write-WSLog "  OK: sem limite de banda para multim$([char]0x00ED)dia (NetworkThrottlingIndex)" -Level OK
+    if ($LowLatency) { Write-WSLog "  OK: algoritmo de Nagle desativado (menor lat$([char]0x00EA)ncia)" -Level OK }
+
+    # 3. Placas de rede
+    $i = 0
+    foreach ($a in $adapters) {
+        $i++
+        Set-WSStatus -Text "Rede: ajustando $($a.Name) ($i de $($adapters.Count))" -Percent (40 + [int](50 * $i / $adapters.Count))
+        Write-WSLog "Placa: $($a.Name) - $($a.Description)"
+        foreach ($p in @($plan | Where-Object Adapter -eq $a.Name)) {
+            try {
+                Set-NetAdapterAdvancedProperty -Name $a.Name -RegistryKeyword $p.Keyword -RegistryValue $p.Target -NoRestart -ErrorAction Stop
+                Write-WSLog "  OK: $($p.Display): $($p.Current) -> $($p.Target)" -Level OK
+            } catch { Write-WSLog "  Ignorado: $($p.Display) ($($_.Exception.Message))" -Level WARN }
+        }
+        try {
+            Set-NetAdapterPowerManagement -Name $a.Name -AllowComputerToTurnOffDevice Disabled -NoRestart -ErrorAction Stop
+            Write-WSLog "  OK: o Windows n$([char]0x00E3)o desliga mais a placa para economizar energia" -Level OK
+        } catch { }
+    }
+
+    # 4. Reinicia as placas para aplicar (a conexao cai por alguns segundos)
+    Set-WSStatus -Text "Rede: reiniciando as placas (a internet cai por alguns segundos)" -Percent 92
+    foreach ($a in $adapters) { Restart-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction SilentlyContinue }
+    & ipconfig.exe /flushdns 2>&1 | Out-Null
+    Set-WSStatus -Percent 100
+    Write-WSLog ("Rede otimizada: {0} placa(s), {1} propriedade(s) alterada(s)." -f $adapters.Count, $plan.Count) -Level OK
+    return [pscustomobject]@{ Adapters = $adapters.Count; Changes = $plan.Count }
+}
+
+function Undo-WSNetwork {
+    <#
+    .SYNOPSIS
+        Volta a configuracao de rede salva antes da primeira otimizacao.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $path = Get-WSNetBackupPath
+    if (-not (Test-Path $path)) { throw "N$([char]0x00E3)o h$([char]0x00E1) c$([char]0x00F3)pia da configura$([char]0x00E7)$([char]0x00E3)o de rede: a otimiza$([char]0x00E7)$([char]0x00E3)o n$([char]0x00E3)o foi aplicada por este computador." }
+    $b = Get-Content $path -Raw | ConvertFrom-Json
+    Set-WSStatus -Text "Rede: restaurando a configura$([char]0x00E7)$([char]0x00E3)o original" -Percent 20
+    if ($b.Global.AutoTuning) { & netsh.exe int tcp set global "autotuninglevel=$($b.Global.AutoTuning.ToLower())" 2>&1 | Out-Null }
+    if ($b.Global.Heuristics) { & netsh.exe int tcp set heuristics ($b.Global.Heuristics.ToLower()) 2>&1 | Out-Null }
+    if ($b.Global.RSS) { & netsh.exe int tcp set global "rss=$($b.Global.RSS.ToLower())" 2>&1 | Out-Null }
+    if ($b.Global.RSC) { & netsh.exe int tcp set global "rsc=$($b.Global.RSC.ToLower())" 2>&1 | Out-Null }
+    if ($b.Global.Congestion) { & netsh.exe int tcp set supplemental template=internet "congestionprovider=$($b.Global.Congestion.ToLower())" 2>&1 | Out-Null }
+    foreach ($r in @($b.Registry)) {
+        if ($null -eq $r.Value) { Remove-ItemProperty -Path $r.Path -Name $r.Name -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -Path $r.Path -Name $r.Name -Value $r.Value -Type DWord -Force -ErrorAction SilentlyContinue }
+    }
+    foreach ($p in @($b.Adapters)) {
+        try { Set-NetAdapterAdvancedProperty -Name $p.Adapter -RegistryKeyword $p.Keyword -RegistryValue $p.Value -NoRestart -ErrorAction Stop }
+        catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel restaurar $($p.Keyword) em $($p.Adapter)" -Level WARN }
+    }
+    foreach ($p in @($b.Power)) {
+        if ($p.Allow -in 'Enabled', 'Disabled') { Set-NetAdapterPowerManagement -Name $p.Adapter -AllowComputerToTurnOffDevice $p.Allow -NoRestart -ErrorAction SilentlyContinue }
+    }
+    Set-WSStatus -Text "Rede: reiniciando as placas" -Percent 80
+    foreach ($name in @($b.Adapters.Adapter + $b.Power.Adapter | Select-Object -Unique)) { if ($name) { Restart-NetAdapter -Name $name -Confirm:$false -ErrorAction SilentlyContinue } }
+    Remove-Item $path -Force
+    Set-WSStatus -Percent 100
+    Write-WSLog "Configura$([char]0x00E7)$([char]0x00E3)o de rede original restaurada." -Level OK
+}
+
+#endregion
+
 #region Power.ps1
 # ============================================================================
 #  Reiniciar / desligar e deteccao de reinicio pendente
@@ -3778,6 +4009,30 @@ function Build-WSUpdatesPage {
 }
 
 # --------------------------------------------------------- Rede e energia ----
+function Update-WSNetAdapterList {
+    Start-WSJob -Background -Name "Lendo as placas de rede" -ScriptBlock { @(Get-WSNetAdapters); Test-Path (Get-WSNetBackupPath) } -OnComplete {
+        $all = @($args[0])
+        $optimized = [bool]($all | Where-Object { $_ -is [bool] } | Select-Object -Last 1)
+        $list = @($all | Where-Object { $_ -and $_.PSObject.Properties['Type'] })
+        $h = $sync.UI.NetAdapters
+        $h.Children.Clear()
+        if ($list.Count -eq 0) { [void]$h.Children.Add((New-WSText -Text "Nenhuma placa de rede f$([char]0x00ED)sica encontrada." -Brush SubTextBrush)); return }
+        foreach ($a in $list) {
+            $row = New-WSWrap -Margin '0,0,0,6'
+            $icon = if ($a.Type -eq 'Wi-Fi') { 0xE701 } else { 0xE839 }
+            [void]$row.Children.Add((New-WSIcon -Code $icon -Size 16 -Brush $(if ($a.Up) { 'AccentBrush' } else { 'SubTextBrush' }) -Margin '0,0,10,0'))
+            [void]$row.Children.Add((New-WSText -Text "$($a.Name)" -Weight SemiBold -Margin '0,0,8,0'))
+            [void]$row.Children.Add((New-WSText -Text "$($a.Description)  |  $($a.Type)  |  $($a.Status)$(if ($a.Up) { "  |  $($a.Speed)" })" -Size 12 -Brush SubTextBrush))
+            [void]$h.Children.Add($row)
+        }
+        if ($optimized) {
+            $b = New-WSBadge -Text "Otimizada pelo WINSPEED" -Brush SuccessBrush
+            $b.HorizontalAlignment = 'Left'; $b.Margin = '0,4,0,0'
+            [void]$h.Children.Add($b)
+        }
+    } | Out-Null
+}
+
 function Build-WSNetworkPage {
     param($Page)
     $body = $Page.Body
@@ -3831,6 +4086,47 @@ function Build-WSNetworkPage {
     [void]$s.Children.Add($sync.DnsResults)
     $card.Child = $s
     [void]$body.Children.Add($card)
+
+    # Placa de rede
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Otimizar a placa de rede" -Subtitle "Ajusta o TCP/IP e as op$([char]0x00E7)$([char]0x00F5)es avan$([char]0x00E7)adas do driver da placa (buffers, offload, economia de energia) para o m$([char]0x00E1)ximo de velocidade em navega$([char]0x00E7)$([char]0x00E3)o, download e upload. A configura$([char]0x00E7)$([char]0x00E3)o original $([char]0x00E9) salva e pode ser restaurada." -Icon 0xE839))
+    $nc = New-WSCard
+    $ns = New-WSStack
+    $sync.UI.NetAdapters = New-WSStack -Margin '0,0,0,10'
+    [void]$sync.UI.NetAdapters.Children.Add((New-WSText -Text "Lendo as placas de rede..." -Brush SubTextBrush))
+    [void]$ns.Children.Add($sync.UI.NetAdapters)
+    $sync.UI.NetLowLatency = New-Object System.Windows.Controls.CheckBox
+    $ll = New-WSStack
+    [void]$ll.Children.Add((New-WSText -Text "Priorizar baixa lat$([char]0x00EA)ncia (jogos e chamadas de v$([char]0x00ED)deo)" -Weight SemiBold))
+    [void]$ll.Children.Add((New-WSText -Text "Desativa o algoritmo de Nagle: o ping fica mais est$([char]0x00E1)vel, com um pouco mais de pacotes na rede." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'))
+    $sync.UI.NetLowLatency.Content = $ll
+    $sync.UI.NetLowLatency.Margin = '0,0,0,12'
+    [void]$ns.Children.Add($sync.UI.NetLowLatency)
+    $nb = New-WSWrap
+    [void]$nb.Children.Add((New-WSButton -Text "Otimizar placa de rede" -Icon 0xE945 -Kind Primary -OnClick {
+                $msg = "O WINSPEED vai ajustar o TCP/IP e as placas de rede para desempenho m$([char]0x00E1)ximo.`n`nA internet cai por alguns segundos enquanto as placas reiniciam. A configura$([char]0x00E7)$([char]0x00E3)o atual $([char]0x00E9) salva e pode ser restaurada com Desfazer.`n`nContinuar?"
+                if (-not (Confirm-WSAction -Message $msg -Title "Otimizar placa de rede")) { return }
+                Start-WSJob -Name "Otimizando a placa de rede" -Arguments @{ Low = [bool]$sync.UI.NetLowLatency.IsChecked } -ScriptBlock { param($Low) Optimize-WSNetwork -LowLatency:$Low } -OnComplete {
+                    $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Changes'] })[-1]
+                    if ($r) { Show-WSMessage -Message "Rede otimizada: $($r.Adapters) placa(s) e $($r.Changes) op$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es) do driver ajustadas, al$([char]0x00E9)m do TCP/IP.`n`nOs detalhes est$([char]0x00E3)o em Mostrar registro. Se notar algum problema, use Desfazer." -Title "Placa de rede" | Out-Null }
+                    Update-WSNetAdapterList
+                } | Out-Null
+            }))
+    [void]$nb.Children.Add((New-WSButton -Text "Ver o que ser$([char]0x00E1) alterado" -Icon 0xE7B3 -OnClick {
+                Start-WSJob -Background -Name "Analisando as placas de rede" -ScriptBlock { $a = @(Get-WSNetAdapters); @(Get-WSNetTuningPlan -Adapters @($a.Name)) } -OnComplete {
+                    $plan = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Keyword'] })
+                    if ($plan.Count -eq 0) { Write-WSLog "As op$([char]0x00E7)$([char]0x00F5)es do driver das placas j$([char]0x00E1) est$([char]0x00E3)o otimizadas (o TCP/IP ainda pode ser ajustado)." -Level OK }
+                    foreach ($p in $plan) { Write-WSLog ("{0}: {1} = {2} -> {3}" -f $p.Adapter, $p.Display, $p.Current, $p.Target) }
+                    if ($sync.UI.LogPanel.Visibility -ne 'Visible') { Switch-WSLogPanel }
+                } | Out-Null
+            }))
+    [void]$nb.Children.Add((New-WSButton -Text "Desfazer" -Icon 0xE7A7 -OnClick {
+                if (-not (Confirm-WSAction -Message "Restaurar a configura$([char]0x00E7)$([char]0x00E3)o de rede de antes da otimiza$([char]0x00E7)$([char]0x00E3)o? A internet cai por alguns segundos." -Title "Desfazer")) { return }
+                Start-WSJob -Name "Restaurando a configura$([char]0x00E7)$([char]0x00E3)o de rede" -ScriptBlock { Undo-WSNetwork } -OnComplete { Update-WSNetAdapterList } | Out-Null
+            }))
+    [void]$ns.Children.Add($nb)
+    $nc.Child = $ns
+    [void]$body.Children.Add($nc)
+    Update-WSNetAdapterList
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas de rede" -Icon 0xE968))
     $wrap = New-WSWrap

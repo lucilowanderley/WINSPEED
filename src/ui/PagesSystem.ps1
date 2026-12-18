@@ -358,6 +358,30 @@ function Build-WSUpdatesPage {
 }
 
 # --------------------------------------------------------- Rede e energia ----
+function Update-WSNetAdapterList {
+    Start-WSJob -Background -Name "Lendo as placas de rede" -ScriptBlock { @(Get-WSNetAdapters); Test-Path (Get-WSNetBackupPath) } -OnComplete {
+        $all = @($args[0])
+        $optimized = [bool]($all | Where-Object { $_ -is [bool] } | Select-Object -Last 1)
+        $list = @($all | Where-Object { $_ -and $_.PSObject.Properties['Type'] })
+        $h = $sync.UI.NetAdapters
+        $h.Children.Clear()
+        if ($list.Count -eq 0) { [void]$h.Children.Add((New-WSText -Text "Nenhuma placa de rede física encontrada." -Brush SubTextBrush)); return }
+        foreach ($a in $list) {
+            $row = New-WSWrap -Margin '0,0,0,6'
+            $icon = if ($a.Type -eq 'Wi-Fi') { 0xE701 } else { 0xE839 }
+            [void]$row.Children.Add((New-WSIcon -Code $icon -Size 16 -Brush $(if ($a.Up) { 'AccentBrush' } else { 'SubTextBrush' }) -Margin '0,0,10,0'))
+            [void]$row.Children.Add((New-WSText -Text "$($a.Name)" -Weight SemiBold -Margin '0,0,8,0'))
+            [void]$row.Children.Add((New-WSText -Text "$($a.Description)  |  $($a.Type)  |  $($a.Status)$(if ($a.Up) { "  |  $($a.Speed)" })" -Size 12 -Brush SubTextBrush))
+            [void]$h.Children.Add($row)
+        }
+        if ($optimized) {
+            $b = New-WSBadge -Text "Otimizada pelo WINSPEED" -Brush SuccessBrush
+            $b.HorizontalAlignment = 'Left'; $b.Margin = '0,4,0,0'
+            [void]$h.Children.Add($b)
+        }
+    } | Out-Null
+}
+
 function Build-WSNetworkPage {
     param($Page)
     $body = $Page.Body
@@ -411,6 +435,47 @@ function Build-WSNetworkPage {
     [void]$s.Children.Add($sync.DnsResults)
     $card.Child = $s
     [void]$body.Children.Add($card)
+
+    # Placa de rede
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Otimizar a placa de rede" -Subtitle "Ajusta o TCP/IP e as opções avançadas do driver da placa (buffers, offload, economia de energia) para o máximo de velocidade em navegação, download e upload. A configuração original é salva e pode ser restaurada." -Icon 0xE839))
+    $nc = New-WSCard
+    $ns = New-WSStack
+    $sync.UI.NetAdapters = New-WSStack -Margin '0,0,0,10'
+    [void]$sync.UI.NetAdapters.Children.Add((New-WSText -Text "Lendo as placas de rede..." -Brush SubTextBrush))
+    [void]$ns.Children.Add($sync.UI.NetAdapters)
+    $sync.UI.NetLowLatency = New-Object System.Windows.Controls.CheckBox
+    $ll = New-WSStack
+    [void]$ll.Children.Add((New-WSText -Text "Priorizar baixa latência (jogos e chamadas de vídeo)" -Weight SemiBold))
+    [void]$ll.Children.Add((New-WSText -Text "Desativa o algoritmo de Nagle: o ping fica mais estável, com um pouco mais de pacotes na rede." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'))
+    $sync.UI.NetLowLatency.Content = $ll
+    $sync.UI.NetLowLatency.Margin = '0,0,0,12'
+    [void]$ns.Children.Add($sync.UI.NetLowLatency)
+    $nb = New-WSWrap
+    [void]$nb.Children.Add((New-WSButton -Text "Otimizar placa de rede" -Icon 0xE945 -Kind Primary -OnClick {
+                $msg = "O WINSPEED vai ajustar o TCP/IP e as placas de rede para desempenho máximo.`n`nA internet cai por alguns segundos enquanto as placas reiniciam. A configuração atual é salva e pode ser restaurada com Desfazer.`n`nContinuar?"
+                if (-not (Confirm-WSAction -Message $msg -Title "Otimizar placa de rede")) { return }
+                Start-WSJob -Name "Otimizando a placa de rede" -Arguments @{ Low = [bool]$sync.UI.NetLowLatency.IsChecked } -ScriptBlock { param($Low) Optimize-WSNetwork -LowLatency:$Low } -OnComplete {
+                    $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Changes'] })[-1]
+                    if ($r) { Show-WSMessage -Message "Rede otimizada: $($r.Adapters) placa(s) e $($r.Changes) opção(ões) do driver ajustadas, além do TCP/IP.`n`nOs detalhes estão em Mostrar registro. Se notar algum problema, use Desfazer." -Title "Placa de rede" | Out-Null }
+                    Update-WSNetAdapterList
+                } | Out-Null
+            }))
+    [void]$nb.Children.Add((New-WSButton -Text "Ver o que será alterado" -Icon 0xE7B3 -OnClick {
+                Start-WSJob -Background -Name "Analisando as placas de rede" -ScriptBlock { $a = @(Get-WSNetAdapters); @(Get-WSNetTuningPlan -Adapters @($a.Name)) } -OnComplete {
+                    $plan = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Keyword'] })
+                    if ($plan.Count -eq 0) { Write-WSLog "As opções do driver das placas já estão otimizadas (o TCP/IP ainda pode ser ajustado)." -Level OK }
+                    foreach ($p in $plan) { Write-WSLog ("{0}: {1} = {2} -> {3}" -f $p.Adapter, $p.Display, $p.Current, $p.Target) }
+                    if ($sync.UI.LogPanel.Visibility -ne 'Visible') { Switch-WSLogPanel }
+                } | Out-Null
+            }))
+    [void]$nb.Children.Add((New-WSButton -Text "Desfazer" -Icon 0xE7A7 -OnClick {
+                if (-not (Confirm-WSAction -Message "Restaurar a configuração de rede de antes da otimização? A internet cai por alguns segundos." -Title "Desfazer")) { return }
+                Start-WSJob -Name "Restaurando a configuração de rede" -ScriptBlock { Undo-WSNetwork } -OnComplete { Update-WSNetAdapterList } | Out-Null
+            }))
+    [void]$ns.Children.Add($nb)
+    $nc.Child = $ns
+    [void]$body.Children.Add($nc)
+    Update-WSNetAdapterList
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas de rede" -Icon 0xE968))
     $wrap = New-WSWrap
