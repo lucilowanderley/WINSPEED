@@ -100,10 +100,13 @@ function Get-WSHealthCheck {
     $score = 100
     foreach ($c in $checks) { if ($c.State -eq 'warn') { $score -= 7 } elseif ($c.State -eq 'bad') { $score -= 15 } }
     $score = [Math]::Max(5, $score)
-    return [pscustomobject]@{
-        Score    = $score
-        Checks   = @($checks)
-        Warnings = @($checks | Where-Object { $_.State -ne 'ok' }).Count
-        Time     = (Get-Date).ToString('HH:mm')
-    }
+    $all = $checks.ToArray()
+    $warn = 0
+    foreach ($c in $all) { if ($c.State -ne 'ok') { $warn++ } }
+    $result = New-Object PSObject
+    $result | Add-Member -NotePropertyName Score -NotePropertyValue ([int]$score)
+    $result | Add-Member -NotePropertyName Checks -NotePropertyValue $all
+    $result | Add-Member -NotePropertyName Warnings -NotePropertyValue $warn
+    $result | Add-Member -NotePropertyName Time -NotePropertyValue ((Get-Date).ToString('HH:mm'))
+    return $result
 }
