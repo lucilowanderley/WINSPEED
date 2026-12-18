@@ -57,7 +57,7 @@ function Build-WSBloatPage {
     }
     foreach ($cat in $byCategory.Keys) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $cat))
-        $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
+        $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 270
         foreach ($item in $byCategory[$cat]) {
             $row = New-WSCheckRow -Group appx -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Bloat
             $titleRow = $sync.Controls['appx'][$item.Key].Content.Children[0]
@@ -121,7 +121,7 @@ function Build-WSCleanupPage {
 
     $sync.Controls['cleanup'] = @{}
     $sync.CleanupLabels = @{}
-    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
     foreach ($t in Get-WSCleanupTargets) {
         $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
         $g = New-Object System.Windows.Controls.Grid
@@ -250,7 +250,7 @@ function Build-WSRepairPage {
     [void]$body.Children.Add($wrap)
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Recursos opcionais do Windows" -Subtitle "Componentes extras que o Windows não instala por padrão." -Icon 0xE71D))
-    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
     foreach ($item in Get-WSItems $sync.configs.features) {
         [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
     }
@@ -328,7 +328,7 @@ function New-WSChoiceCard {
 function Build-WSUpdatesPage {
     param($Page)
     $body = $Page.Body
-    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 270
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 230
     $b1 = New-WSButton -Text "Usar o padrão" -Icon 0xE777 -OnClick {
         Start-WSJob -Name "Restaurando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Default } | Out-Null
     }

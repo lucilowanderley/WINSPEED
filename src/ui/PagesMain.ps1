@@ -82,7 +82,7 @@ function Build-WSHomePage {
 
     # Informacoes do sistema
     [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
-    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 235
     [void]$grid.Children.Add((New-WSStatCard -Key OS -Icon 0xE7F8 -Label "Sistema operacional"))
     [void]$grid.Children.Add((New-WSStatCard -Key CPU -Icon 0xE950 -Label "Processador"))
     [void]$grid.Children.Add((New-WSStatCard -Key GPU -Icon 0xE7F4 -Label "Placa de vídeo"))
@@ -377,7 +377,7 @@ function Build-WSTweaksPage {
     )
     foreach ($s in $sections) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $s.Title -Subtitle $s.Sub -Icon $s.Icon -Brush $s.Brush))
-        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
         foreach ($item in Get-WSItems $sync.configs.tweaks) {
             if ($item.Value.category -ne $s.Id) { continue }
             $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
@@ -396,7 +396,7 @@ function Build-WSCustomizePage {
     $info = New-WSText -Text "As preferências são aplicadas na hora em que você clica no interruptor. Algumas reiniciam o Explorador de Arquivos (a barra de tarefas pisca por um instante)." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,8'
     [void]$Page.Toolbar.Children.Add($info)
 
-    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
     foreach ($item in Get-WSItems $sync.configs.toggles) {
         if ($item.Value.type -eq 'combo') { continue }
         $row = New-WSToggleRow -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Customize

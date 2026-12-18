@@ -1931,7 +1931,7 @@ function Build-WSHomePage {
 
     # Informacoes do sistema
     [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
-    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 235
     [void]$grid.Children.Add((New-WSStatCard -Key OS -Icon 0xE7F8 -Label "Sistema operacional"))
     [void]$grid.Children.Add((New-WSStatCard -Key CPU -Icon 0xE950 -Label "Processador"))
     [void]$grid.Children.Add((New-WSStatCard -Key GPU -Icon 0xE7F4 -Label "Placa de v$([char]0x00ED)deo"))
@@ -2226,7 +2226,7 @@ function Build-WSTweaksPage {
     )
     foreach ($s in $sections) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $s.Title -Subtitle $s.Sub -Icon $s.Icon -Brush $s.Brush))
-        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+        $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
         foreach ($item in Get-WSItems $sync.configs.tweaks) {
             if ($item.Value.category -ne $s.Id) { continue }
             $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
@@ -2245,7 +2245,7 @@ function Build-WSCustomizePage {
     $info = New-WSText -Text "As prefer$([char]0x00EA)ncias s$([char]0x00E3)o aplicadas na hora em que voc$([char]0x00EA) clica no interruptor. Algumas reiniciam o Explorador de Arquivos (a barra de tarefas pisca por um instante)." -Size 12.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,8'
     [void]$Page.Toolbar.Children.Add($info)
 
-    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
     foreach ($item in Get-WSItems $sync.configs.toggles) {
         if ($item.Value.type -eq 'combo') { continue }
         $row = New-WSToggleRow -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Customize
@@ -2375,7 +2375,7 @@ function Build-WSBloatPage {
     }
     foreach ($cat in $byCategory.Keys) {
         [void]$Page.Body.Children.Add((New-WSSectionHeader -Title $cat))
-        $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 290
+        $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 270
         foreach ($item in $byCategory[$cat]) {
             $row = New-WSCheckRow -Group appx -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Bloat
             $titleRow = $sync.Controls['appx'][$item.Key].Content.Children[0]
@@ -2439,7 +2439,7 @@ function Build-WSCleanupPage {
 
     $sync.Controls['cleanup'] = @{}
     $sync.CleanupLabels = @{}
-    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
     foreach ($t in Get-WSCleanupTargets) {
         $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
         $g = New-Object System.Windows.Controls.Grid
@@ -2568,7 +2568,7 @@ function Build-WSRepairPage {
     [void]$body.Children.Add($wrap)
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Recursos opcionais do Windows" -Subtitle "Componentes extras que o Windows n$([char]0x00E3)o instala por padr$([char]0x00E3)o." -Icon 0xE71D))
-    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+    $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
     foreach ($item in Get-WSItems $sync.configs.features) {
         [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
     }
@@ -2646,7 +2646,7 @@ function New-WSChoiceCard {
 function Build-WSUpdatesPage {
     param($Page)
     $body = $Page.Body
-    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 270
+    $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 230
     $b1 = New-WSButton -Text "Usar o padr$([char]0x00E3)o" -Icon 0xE777 -OnClick {
         Start-WSJob -Name "Restaurando o Windows Update" -ScriptBlock { Set-WSUpdates -Mode Default } | Out-Null
     }
