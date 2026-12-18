@@ -104,6 +104,14 @@ $sync.UI.NavTweaks.IsChecked = $true
 Save-Shot '32-Ajustes-claro'
 Set-WSTheme -Theme Dark
 
+# ISO: lista de bloatware escolhivel
+$sync.UI.NavIso.IsChecked = $true
+Wait-UI 300
+$nIsoAppx = @($sync.Controls['isoappx'].Values | Where-Object { $_.IsChecked }).Count
+if ($sync.Controls['isoappx'].Count -lt 20 -or $nIsoAppx -lt 5) { $failures.Add("Lista de bloatware da ISO: $nIsoAppx de $($sync.Controls['isoappx'].Count)") }
+$sync.Pages['Iso'].Scroll.ScrollToVerticalOffset(560)
+Save-Shot '33-Iso-bloatware'
+
 # Painel de reiniciar/desligar (so abre, nao executa nada)
 $sync.RestartNeeded = $true
 Wait-UI 300

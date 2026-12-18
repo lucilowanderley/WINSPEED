@@ -4203,8 +4203,9 @@ function Get-WSIsoOptions {
     foreach ($k in $c.Keys) { $opt[$k] = [bool]$c[$k].IsChecked }
     $opt.UserName = $sync.UI.IsoUser.Text.Trim()
     $opt.Password = $sync.UI.IsoPassword.Password
-    $skip = 'AppxMicrosoft_WindowsCalculator', 'AppxMicrosoft_WindowsAlarms', 'AppxMicrosoft_MicrosoftStickyNotes'
-    $opt.AppxList = @($sync.configs.appx.recommended | Where-Object { $_ -notin $skip } | ForEach-Object { $sync.configs.appx.items.$_.packageId } | Where-Object { $_ })
+    $boxes = $sync.Controls['isoappx']
+    $opt.AppxList = @($boxes.Keys | Where-Object { $boxes[$_].IsChecked } | ForEach-Object { $sync.configs.appx.items.$_.packageId } | Where-Object { $_ })
+    if ($opt.AppxList.Count -eq 0) { $opt.RemoveBloat = $false }
     $info = $sync.IsoInfo
     $ed = $info.Editions[$sync.UI.IsoEdition.SelectedIndex]
     $opt.IsoPath = $info.IsoPath
@@ -4241,6 +4242,12 @@ function Update-WSIsoUsbList {
         foreach ($d in $list) { [void]$sync.UI.IsoUsb.Items.Add(("Disco {0}: {1} ({2} GB)" -f $d.Number, $d.Name, $d.SizeGB)) }
         $sync.UI.IsoUsb.SelectedIndex = 0
     } | Out-Null
+}
+
+function Update-WSIsoAppxCount {
+    $boxes = $sync.Controls['isoappx']
+    $n = @($boxes.Values | Where-Object { $_.IsChecked }).Count
+    $sync.UI.IsoAppxTitle.Text = "Apps que ser$([char]0x00E3)o removidos ($n de $($boxes.Count))"
 }
 
 function Start-WSIsoBuild {
@@ -4349,7 +4356,7 @@ function Build-WSIsoPage {
     foreach ($o in @(
             @{ K = 'Bypass'; T = "Instalar em qualquer PC"; D = "Sem exigir TPM 2.0, Secure Boot, processador da lista e 4 GB de RAM (Windows 11)."; On = $true; B = "Popular" },
             @{ K = 'LocalAccount'; T = "Conta local, sem conta Microsoft"; D = "Cria o usu$([char]0x00E1)rio abaixo e pula as telas de login online."; On = $true },
-            @{ K = 'RemoveBloat'; T = "Remover bloatware"; D = "Clipchamp, Not$([char]0x00ED)cias, Clima, Solitaire, Copilot, Dev Home, Power Automate e outros."; On = $true },
+            @{ K = 'RemoveBloat'; T = "Remover bloatware"; D = "Voc$([char]0x00EA) escolhe abaixo quais apps saem: Clipchamp, Not$([char]0x00ED)cias, Clima, Solitaire, Copilot, Xbox e outros."; On = $true },
             @{ K = 'Privacy'; T = "Privacidade e sem an$([char]0x00FA)ncios"; D = "Telemetria m$([char]0x00ED)nima, sem Copilot, sem sugest$([char]0x00F5)es no Iniciar e sem apps instalados sozinhos."; On = $true },
             @{ K = 'Brazil'; T = "Padr$([char]0x00E3)o brasileiro"; D = "Teclado ABNT2, hor$([char]0x00E1)rio de Bras$([char]0x00ED)lia e formatos de data e moeda do Brasil."; On = $true },
             @{ K = 'NoBitLocker'; T = "Sem criptografia autom$([char]0x00E1)tica do disco"; D = "Evita perder arquivos se a chave de recupera$([char]0x00E7)$([char]0x00E3)o do BitLocker for esquecida."; On = $true },
@@ -4363,6 +4370,45 @@ function Build-WSIsoPage {
         [void]$grid.Children.Add($row)
     }
     [void]$s2.Content.Children.Add($grid)
+
+    # Escolha dos apps que saem da imagem
+    $bloat = New-WSCard -Padding '16,14' -Margin '0,2,10,12'
+    $bs = New-WSStack
+    $bh = New-WSWrap
+    $sync.UI.IsoAppxTitle = New-WSText -Text "Apps que ser$([char]0x00E3)o removidos" -Size 14 -Weight SemiBold -Margin '0,4,16,8'
+    [void]$bh.Children.Add($sync.UI.IsoAppxTitle)
+    $skip = 'AppxMicrosoft_WindowsCalculator', 'AppxMicrosoft_WindowsAlarms', 'AppxMicrosoft_MicrosoftStickyNotes'
+    $sync.IsoAppxRecommended = @($sync.configs.appx.recommended | Where-Object { $_ -notin $skip })
+    foreach ($p in @(@{ T = "Recomendados"; M = 'rec' }, @{ T = "Todos"; M = 'all' }, @{ T = "Nenhum"; M = 'none' })) {
+        $b = New-WSButton -Text $p.T -Tag $p.M -Margin '0,0,8,8' -OnClick {
+            $mode = [string]$this.Tag
+            foreach ($k in $sync.Controls['isoappx'].Keys) {
+                $sync.Controls['isoappx'][$k].IsChecked = switch ($mode) { 'all' { $true } 'none' { $false } default { $k -in $sync.IsoAppxRecommended } }
+            }
+            Update-WSIsoAppxCount
+        }
+        $b.Padding = '12,6'; $b.FontWeight = 'Normal'
+        [void]$bh.Children.Add($b)
+    }
+    [void]$bs.Children.Add($bh)
+    [void]$bs.Children.Add((New-WSText -Text "Marque o que deve sair do Windows instalado. Os apps desmarcados continuam no sistema." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,0,0,10'))
+    $ag = New-WSUniformGrid -Columns 3 -MinItemWidth 250
+    $sync.Controls['isoappx'] = @{}
+    foreach ($item in (Get-WSItems $sync.configs.appx.items | Sort-Object { $_.Value.name })) {
+        if (-not $item.Value.packageId) { continue }
+        $row = New-WSCheckRow -Group isoappx -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Margin '0,0,8,8'
+        $row.Padding = '10,8'
+        $cb = $sync.Controls['isoappx'][$item.Key]
+        $cb.IsChecked = ($item.Key -in $sync.IsoAppxRecommended)
+        $cb.Add_Click({ Update-WSIsoAppxCount })
+        [void]$ag.Children.Add($row)
+    }
+    [void]$bs.Children.Add($ag)
+    $bloat.Child = $bs
+    $sync.UI.IsoAppxPanel = $bloat
+    [void]$s2.Content.Children.Add($bloat)
+    $sync.Controls['iso']['RemoveBloat'].Add_Click({ $sync.UI.IsoAppxPanel.Visibility = if ($this.IsChecked) { 'Visible' } else { 'Collapsed' } })
+    Update-WSIsoAppxCount
 
     $acc = New-WSWrap -Margin '0,6,0,0'
     $u = New-WSStack -Margin '0,0,16,8'
