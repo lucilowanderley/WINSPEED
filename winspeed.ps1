@@ -1539,8 +1539,12 @@ function Set-WSTheme {
     param([ValidateSet('Dark', 'Light')][string]$Theme)
     $palette = $WSThemes[$Theme]
     foreach ($key in $palette.Keys) {
-        $color = [System.Windows.Media.ColorConverter]::ConvertFromString($palette[$key])
-        $sync.Form.Resources[$key] = New-Object System.Windows.Media.SolidColorBrush($color)
+        $color = [System.Windows.Media.Color][System.Windows.Media.ColorConverter]::ConvertFromString($palette[$key])
+        # ::new evita que o PowerShell embrulhe o pincel em um PSObject (o WPF rejeitaria o valor)
+        $brush = [System.Windows.Media.SolidColorBrush]::new($color)
+        $brush.Freeze()
+        $sync.Form.Resources.Remove($key)
+        $sync.Form.Resources.Add($key, $brush)
     }
     $sync.Theme = $Theme
     $sync.UI.ThemeLabel.Text = if ($Theme -eq 'Dark') { "Tema escuro" } else { "Tema claro" }
