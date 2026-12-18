@@ -23,6 +23,14 @@ irm "https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/winspeed.ps
 
 Se o PowerShell não estiver como administrador, o WINSPEED pede a permissão e se reabre sozinho.
 
+### Abrir conferindo a integridade (recomendado)
+
+```powershell
+irm "https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/index.ps1" | iex
+```
+
+O iniciador baixa o `winspeed.ps1` da [release mais nova](https://github.com/lucilowanderley/WINSPEED/releases/latest), confere o **SHA-256** publicado junto e só então abre como administrador. Na próxima vez, reaproveita o arquivo baixado se ele ainda for o mais novo (fica em `%LOCALAPPDATA%\WINSPEED\download`). Para ver o que ele faria sem baixar nada: `$env:WS_SIMULAR=1` antes do comando.
+
 ## O que ele faz
 
 | Tela | Funções |
@@ -71,6 +79,7 @@ Sem `-Run`, a interface abre com as seleções do arquivo já marcadas.
 - Todo ajuste guarda o valor original e pode ser desfeito.
 - O perfil Recomendado e a otimização rápida criam um ponto de restauração antes de mudar qualquer coisa.
 - Ajustes que removem componentes do Windows ficam no grupo **Avançados** e pedem confirmação.
+- Cada versão publicada tem o SHA-256 na release, e o iniciador `index.ps1` se recusa a abrir um arquivo que não confere.
 - Tudo o que é feito aparece no registro (botão *Mostrar registro*) e é salvo em `%LOCALAPPDATA%\WINSPEED\logs`.
 
 ## Desenvolvimento

@@ -1,0 +1,43 @@
+name: Publicar versao
+
+# Depois que os testes passam no main, publica uma release com o winspeed.ps1
+# e o arquivo .sha256 (usado pelo iniciador index.ps1 para conferir o download).
+on:
+  workflow_run:
+    workflows: ['Compilar e testar']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Gerar SHA-256
+        id: info
+        run: |
+          versao=$(grep -m1 -oP "^\\\$WSVersion = '\K[^']+" winspeed.ps1)
+          echo "versao=$versao" >> "$GITHUB_OUTPUT"
+          sha256sum winspeed.ps1 | awk '{print toupper($1) "  winspeed.ps1"}' > winspeed.ps1.sha256
+          cat winspeed.ps1.sha256
+      - name: Criar ou atualizar a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ steps.info.outputs.versao }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          tag="v$VERSAO"
+          notas="WINSPEED $VERSAO (commit ${SHA:0:7}). Para abrir: irm \"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/index.ps1\" | iex"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" winspeed.ps1 winspeed.ps1.sha256 --clobber
+            gh release edit "$tag" --notes "$notas" --target "$SHA"
+          else
+            gh release create "$tag" winspeed.ps1 winspeed.ps1.sha256 --title "WINSPEED $VERSAO" --notes "$notas" --target "$SHA" --latest
+          fi

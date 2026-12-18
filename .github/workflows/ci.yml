@@ -38,6 +38,11 @@ jobs:
     needs: compilar
     steps:
       - uses: actions/checkout@v4
+      - name: Testar o iniciador (simulacao)
+        shell: powershell
+        run: |
+          $env:WS_SIMULAR = 1
+          ./index.ps1
       - name: Testar no Windows PowerShell 5.1
         shell: powershell
         run: ./tools/Test-UI.ps1 -Output "$env:GITHUB_WORKSPACE\capturas"
