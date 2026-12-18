@@ -566,6 +566,7 @@
                             <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavUpdates" Content="Atualizações" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavDrivers" Content="Drivers" Tag="&#xE772;" Style="{StaticResource NavButton}"/>
+                            <RadioButton x:Name="NavHardware" Content="Hardware" Tag="&#xE950;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavNetwork" Content="Rede e energia" Tag="&#xE968;" Style="{StaticResource NavButton}"/>
                             <TextBlock Text="FERRAMENTAS" Style="{StaticResource NavHeader}"/>
                             <RadioButton x:Name="NavIso" Content="ISO personalizada" Tag="&#xEDA2;" Style="{StaticResource NavButton}"/>

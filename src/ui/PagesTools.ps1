@@ -543,3 +543,178 @@ function Build-WSIsoPage {
 
     Update-WSIsoUsbList
 }
+
+
+# -------------------------------------------------------------- Hardware ----
+function New-WSKeyValueCard {
+    param([string]$Title, [int]$Icon, $Data, [string]$Margin = '0,0,12,12')
+    $card = New-WSCard -Padding '18,16' -Margin $Margin
+    $s = New-WSStack
+    $head = New-WSStack -Orientation Horizontal -Margin '0,0,0,10'
+    [void]$head.Children.Add((New-WSIcon -Code $Icon -Size 16 -Brush AccentBrush -Margin '0,0,10,0'))
+    [void]$head.Children.Add((New-WSText -Text $Title -Size 15 -Weight SemiBold))
+    [void]$s.Children.Add($head)
+    $g = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1)
+    $row = 0
+    foreach ($k in $Data.Keys) {
+        $v = [string]$Data[$k]
+        if (-not $v) { continue }
+        $rd = New-Object System.Windows.Controls.RowDefinition; $rd.Height = [System.Windows.GridLength]::Auto
+        [void]$g.RowDefinitions.Add($rd)
+        $kt = New-WSText -Text $k -Size 12.5 -Brush SubTextBrush -Margin '0,3,16,3'
+        $kt.VerticalAlignment = 'Top'
+        [System.Windows.Controls.Grid]::SetRow($kt, $row)
+        [void]$g.Children.Add($kt)
+        $vt = New-WSText -Text $v -Size 12.5 -Weight SemiBold -Wrap -Margin '0,3,0,3'
+        [System.Windows.Controls.Grid]::SetRow($vt, $row); [System.Windows.Controls.Grid]::SetColumn($vt, 1)
+        [void]$g.Children.Add($vt)
+        $row++
+    }
+    [void]$s.Children.Add($g)
+    $card.Child = $s
+    return $card
+}
+
+function New-WSDiskCard {
+    param($Disk)
+    $brush = switch ($Disk.State) { 'bad' { 'DangerBrush' } 'warn' { 'WarningBrush' } default { 'SuccessBrush' } }
+    $label = switch ($Disk.State) { 'bad' { "Problema" } 'warn' { "Atenção" } default { "Saudável" } }
+    $card = New-WSCard -Padding '18,16' -Margin '0,0,12,12'
+    $s = New-WSStack
+    $head = New-WSWrap -Margin '0,0,0,4'
+    [void]$head.Children.Add((New-WSIcon -Code 0xEDA2 -Size 18 -Brush $brush -Margin '0,0,10,0'))
+    [void]$head.Children.Add((New-WSText -Text $Disk.Name -Size 15 -Weight SemiBold))
+    [void]$head.Children.Add((New-WSBadge -Text $label -Brush $brush))
+    [void]$s.Children.Add($head)
+    [void]$s.Children.Add((New-WSText -Text ("{0}  |  {1}  |  {2} GB  |  disco {3}" -f $Disk.Media, $Disk.Bus, $Disk.SizeGB, $Disk.Number) -Size 12 -Brush SubTextBrush -Margin '28,0,0,10'))
+    if ($Disk.Reasons) { [void]$s.Children.Add((New-WSText -Text ("Motivo: " + $Disk.Reasons) -Size 12 -Brush $brush -Wrap -Margin '0,0,0,8')) }
+    if ($null -ne $Disk.Life) {
+        $lr = New-WSWrap
+        [void]$lr.Children.Add((New-WSText -Text "Vida útil restante" -Size 12.5 -Brush SubTextBrush -Margin '0,0,10,0'))
+        [void]$lr.Children.Add((New-WSText -Text "$($Disk.Life)%" -Size 12.5 -Weight SemiBold))
+        [void]$s.Children.Add($lr)
+        $bar = New-Object System.Windows.Controls.ProgressBar
+        $bar.Maximum = 100; $bar.Value = $Disk.Life; $bar.Margin = '0,4,0,10'
+        $bar.SetResourceReference([System.Windows.Controls.ProgressBar]::ForegroundProperty, $brush)
+        [void]$s.Children.Add($bar)
+    }
+    $data = [ordered]@{}
+    if ($Disk.Temp) { $data["Temperatura"] = "$($Disk.Temp) °C" + $(if ($Disk.TempMax) { " (máxima registrada: $($Disk.TempMax) °C)" }) }
+    if ($Disk.Hours) { $data["Tempo ligado"] = "{0:N0} horas (~{1:N1} anos)" -f $Disk.Hours, ($Disk.Hours / 8760) }
+    if ($Disk.Cycles) { $data["Ligações"] = "{0:N0}" -f $Disk.Cycles }
+    $data["Erros não corrigidos"] = [string]$Disk.Errors
+    $data["Estado no Windows"] = switch ($Disk.Health) { 'Healthy' { "Saudável" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { $Disk.Health } }
+    if ($Disk.Firmware) { $data["Firmware"] = $Disk.Firmware }
+    if (-not $Disk.Temp -and $null -eq $Disk.Life) { $data["SMART detalhado"] = "Este disco não informa temperatura e desgaste ao Windows" }
+    $g = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1)
+    $row = 0
+    foreach ($k in $data.Keys) {
+        $rd = New-Object System.Windows.Controls.RowDefinition; $rd.Height = [System.Windows.GridLength]::Auto
+        [void]$g.RowDefinitions.Add($rd)
+        $kt = New-WSText -Text $k -Size 12.5 -Brush SubTextBrush -Margin '0,2,16,2'
+        [System.Windows.Controls.Grid]::SetRow($kt, $row); [void]$g.Children.Add($kt)
+        $vt = New-WSText -Text $data[$k] -Size 12.5 -Weight SemiBold -Wrap -Margin '0,2,0,2'
+        [System.Windows.Controls.Grid]::SetRow($vt, $row); [System.Windows.Controls.Grid]::SetColumn($vt, 1); [void]$g.Children.Add($vt)
+        $row++
+    }
+    [void]$s.Children.Add($g)
+    $card.Child = $s
+    return $card
+}
+
+function Update-WSHardwarePage {
+    $sync.UI.HwDisks.Children.Clear()
+    [void]$sync.UI.HwDisks.Children.Add((New-WSText -Text "Lendo os discos..." -Brush SubTextBrush))
+    $sync.UI.HwInfo.Children.Clear()
+    [void]$sync.UI.HwInfo.Children.Add((New-WSText -Text "Lendo o hardware..." -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Lendo a saúde dos discos" -ScriptBlock { @(Get-WSDiskHealth) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Media'] })
+        $h = $sync.UI.HwDisks
+        $h.Children.Clear()
+        if ($list.Count -eq 0) { [void]$h.Children.Add((New-WSText -Text "Não foi possível ler os discos." -Brush SubTextBrush)); return }
+        $g = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+        foreach ($d in $list) { [void]$g.Children.Add((New-WSDiskCard -Disk $d)) }
+        [void]$h.Children.Add($g)
+    } | Out-Null
+    Start-WSJob -Background -Name "Lendo o hardware" -ScriptBlock { Get-WSHardwareInfo; Get-WSMemoryTestResult } -OnComplete {
+        $all = @($args[0] | Where-Object { $_ })
+        $hw = $all | Where-Object { $_.PSObject.Properties['CPU'] -or $_.PSObject.Properties['RAM'] } | Select-Object -First 1
+        $mt = $all | Where-Object { $_.PSObject.Properties['Ok'] } | Select-Object -First 1
+        $h = $sync.UI.HwInfo
+        $h.Children.Clear()
+        if (-not $hw) { [void]$h.Children.Add((New-WSText -Text "Não foi possível ler o hardware." -Brush SubTextBrush)); return }
+        $g = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+        if ($hw.CPU) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Processador" -Icon 0xE950 -Data $hw.CPU)) }
+        if ($hw.RAM) {
+            $ram = [ordered]@{}
+            foreach ($k in $hw.RAM.Keys) { $ram[$k] = $hw.RAM[$k] }
+            $i = 1
+            foreach ($m in @($hw.RAMModules)) { $ram["Pente $i"] = (@($m.Size, $m.Speed, $m.Maker, $m.Part, $(if ($m.Slot) { "($($m.Slot))" })) | Where-Object { $_ }) -join '  '; $i++ }
+            [void]$g.Children.Add((New-WSKeyValueCard -Title "Memória RAM" -Icon 0xE964 -Data $ram))
+        }
+        if ($hw.Board) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Placa-mãe e BIOS" -Icon 0xE977 -Data $hw.Board)) }
+        foreach ($v in @($hw.GPU)) {
+            if (-not $v) { continue }
+            [void]$g.Children.Add((New-WSKeyValueCard -Title "Placa de vídeo" -Icon 0xE7F4 -Data ([ordered]@{ "Modelo" = $v.Name; "Memória de vídeo" = $v.VRAM; "Driver" = (@($v.Driver, $v.Date) | Where-Object { $_ }) -join '  de  '; "Tela" = $v.Mode })))
+        }
+        if ($hw.Battery) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Bateria" -Icon 0xE83F -Data $hw.Battery)) }
+        [void]$h.Children.Add($g)
+        $sync.UI.MemTestResult.Text = if ($mt) { "Último teste: $($mt.Date) - " + $(if ($mt.Ok) { "nenhum erro encontrado" } else { "FORAM ENCONTRADOS ERROS. A memória pode estar com defeito." }) } else { "Nenhum teste de memória feito neste computador ainda." }
+        if ($mt -and -not $mt.Ok) { $sync.UI.MemTestResult.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'DangerBrush') }
+    } | Out-Null
+}
+
+function Build-WSHardwarePage {
+    param($Page)
+    $actions = New-WSWrap
+    [void]$actions.Children.Add((New-WSButton -Text "Atualizar" -Icon 0xE72C -OnClick { Update-WSHardwarePage }))
+    [void]$actions.Children.Add((New-WSButton -Text "Relatório completo" -Icon 0xE9F9 -ToolTip "Gera um relatório do sistema em HTML" -OnClick {
+                Start-WSJob -Name "Gerando relatório do sistema" -ScriptBlock { New-WSReport -Type System } | Out-Null
+            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Informações do sistema" -Icon 0xE946 -OnClick { Start-Process msinfo32.exe }))
+    [void]$Page.Toolbar.Children.Add($actions)
+    $body = $Page.Body
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Saúde dos discos" -Subtitle "Dados SMART informados pelo próprio disco: estado, temperatura, vida útil (SSD), horas ligado e erros." -Icon 0xEDA2))
+    $sync.UI.HwDisks = New-WSStack
+    [void]$body.Children.Add($sync.UI.HwDisks)
+    $dw = New-WSWrap
+    [void]$dw.Children.Add((New-WSButton -Text "Verificar erros no disco $env:SystemDrive" -Icon 0xE9D9 -ToolTip "chkdsk /scan: só leitura, não precisa reiniciar" -OnClick {
+                Start-WSJob -Name "Verificando o disco $env:SystemDrive" -ScriptBlock { Start-WSDiskScan } -OnComplete {
+                    $ok = @($args[0])[-1]
+                    $msg = if ($ok) { "Nenhum problema encontrado no disco $env:SystemDrive." } else { "Foram encontrados problemas. Veja os detalhes em Mostrar registro e use Recursos e reparos > Verificar e reparar o sistema." }
+                    Show-WSMessage -Message $msg -Title "Verificação do disco" | Out-Null
+                } | Out-Null
+            }))
+    [void]$body.Children.Add($dw)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Teste de memória" -Subtitle "O Diagnóstico de Memória do Windows testa a RAM antes de o Windows carregar. Leva de 10 a 30 minutos e o resultado aparece aqui depois." -Icon 0xE964))
+    $mc = New-WSCard
+    $ms = New-WSStack
+    $sync.UI.MemTestResult = New-WSText -Text "Verificando o último resultado..." -Weight SemiBold -Wrap -Margin '0,0,0,12'
+    [void]$ms.Children.Add($sync.UI.MemTestResult)
+    $mb = New-WSWrap
+    [void]$mb.Children.Add((New-WSButton -Text "Reiniciar e testar agora" -Icon 0xE777 -Kind Primary -OnClick {
+                if (-not (Confirm-WSAction -Message "Salve seus arquivos. O computador vai reiniciar e testar a memória (10 a 30 minutos). Continuar?" -Title "Teste de memória")) { return }
+                Start-WSJob -Name "Agendando o teste de memória" -ScriptBlock { Start-WSMemoryTest -RestartNow } | Out-Null
+            }))
+    [void]$mb.Children.Add((New-WSButton -Text "Testar no próximo reinício" -Icon 0xE823 -OnClick {
+                Start-WSJob -Name "Agendando o teste de memória" -ScriptBlock { Start-WSMemoryTest } -OnComplete {
+                    if (@($args[0])[-1] -eq 'scheduled') { Show-WSMessage -Message "Pronto! O teste roda automaticamente na próxima vez que o computador reiniciar." -Title "Teste de memória" | Out-Null }
+                } | Out-Null
+            }))
+    [void]$ms.Children.Add($mb)
+    $mc.Child = $ms
+    [void]$body.Children.Add($mc)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Componentes" -Icon 0xE950))
+    $sync.UI.HwInfo = New-WSStack
+    [void]$body.Children.Add($sync.UI.HwInfo)
+    Update-WSHardwarePage
+}

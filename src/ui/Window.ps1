@@ -13,6 +13,7 @@ $WSPages = [ordered]@{
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e painéis clássicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualizações"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
     Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e faça backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
+    Hardware  = @{ Nav = 'NavHardware'; Title = "Hardware"; Subtitle = "Saúde dos discos, processador, memória, placa-mãe, vídeo e teste de memória"; Build = 'Build-WSHardwarePage'; Search = $false }
     Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
     Iso       = @{ Nav = 'NavIso'; Title = "ISO personalizada"; Subtitle = "Crie uma instalação do Windows mais leve, sem bloatware e sem exigências"; Build = 'Build-WSIsoPage'; Search = $false }
     Settings  = @{ Nav = 'NavSettings'; Title = "Configurações"; Subtitle = "Preferências do WINSPEED, backup das seleções e informações"; Build = 'Build-WSSettingsPage'; Search = $false }
