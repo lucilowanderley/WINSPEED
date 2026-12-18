@@ -982,6 +982,119 @@ function Update-WSDeviceScan {
 
 #endregion
 
+#region Health.ps1
+# ============================================================================
+#  Check-up de saude do computador (nota de 0 a 100 e pontos de atencao)
+# ============================================================================
+
+function Get-WSHealthCheck {
+    <#
+    .SYNOPSIS
+        Faz verificacoes rapidas (somente leitura) e devolve a nota e a lista.
+        State: ok, warn (atencao) ou bad (problema). Fix: pagina ou acao sugerida.
+    #>
+    $checks = New-Object System.Collections.Generic.List[object]
+    function Add-Check($Title, $Value, $Detail, $State, $Fix, $FixText, [int]$Icon) {
+        $checks.Add([pscustomobject]@{ Title = $Title; Value = $Value; Detail = $Detail; State = $State; Fix = $Fix; FixText = $FixText; Icon = $Icon })
+    }
+
+    # Memoria e tempo ligado
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $total = [double]$os.TotalVisibleMemorySize * 1KB
+        $free = [double]$os.FreePhysicalMemory * 1KB
+        $pct = [int](($total - $free) / $total * 100)
+        $st = if ($pct -ge 90) { 'bad' } elseif ($pct -ge 80) { 'warn' } else { 'ok' }
+        Add-Check "Mem$([char]0x00F3)ria RAM em uso" "$pct%" ("{0} livres de {1}" -f (Format-WSSize $free), (Format-WSSize $total)) $st 'Startup' "Ver inicializa$([char]0x00E7)$([char]0x00E3)o" 0xE964
+        $hours = [int]((Get-Date) - $os.LastBootUpTime).TotalHours
+        $up = if ($hours -ge 48) { "{0} dias" -f [Math]::Floor($hours / 24) } else { "$hours h" }
+        $st = if ($hours -ge 168) { 'bad' } elseif ($hours -ge 72) { 'warn' } else { 'ok' }
+        $det = if ($st -eq 'ok') { "Desde o $([char]0x00FA)ltimo rein$([char]0x00ED)cio" } else { "Reiniciar libera mem$([char]0x00F3)ria e conclui atualiza$([char]0x00E7)$([char]0x00F5)es" }
+        Add-Check "Tempo ligado" $up $det $st 'Restart' "Reiniciar" 0xE823
+    } catch { }
+
+    # Disco do sistema
+    try {
+        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
+        $freePct = [int]($disk.FreeSpace / $disk.Size * 100)
+        $st = if ($freePct -lt 5 -or $disk.FreeSpace -lt 5GB) { 'bad' } elseif ($freePct -lt 12 -or $disk.FreeSpace -lt 15GB) { 'warn' } else { 'ok' }
+        Add-Check "Espa$([char]0x00E7)o no disco $env:SystemDrive" ("{0} livres" -f (Format-WSSize $disk.FreeSpace)) "$freePct% do disco dispon$([char]0x00ED)vel" $st 'Cleanup' "Fazer limpeza" 0xEDA2
+    } catch { }
+
+    # Temporarios
+    try {
+        $tmp = Get-WSPathSize -Paths @($env:TEMP, "$env:SystemRoot\Temp")
+        $st = if ($tmp -ge 3GB) { 'bad' } elseif ($tmp -ge 700MB) { 'warn' } else { 'ok' }
+        Add-Check "Arquivos tempor$([char]0x00E1)rios" (Format-WSSize $tmp) "Pastas TEMP do usu$([char]0x00E1)rio e do Windows" $st 'Cleanup' "Fazer limpeza" 0xEA99
+    } catch { }
+
+    # Inicializacao
+    try {
+        $items = @(Get-WSStartupItems)
+        $on = @($items | Where-Object Enabled).Count
+        $st = if ($on -ge 15) { 'bad' } elseif ($on -ge 9) { 'warn' } else { 'ok' }
+        Add-Check "Programas na inicializa$([char]0x00E7)$([char]0x00E3)o" "$on" "$on de $($items.Count) abrem junto com o Windows" $st 'Startup' "Revisar" 0xE7E8
+    } catch { }
+
+    # Antivirus
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        $age = [int]$mp.AntivirusSignatureAge
+        if (-not $mp.RealTimeProtectionEnabled) {
+            Add-Check "Antiv$([char]0x00ED)rus" "Prote$([char]0x00E7)$([char]0x00E3)o desligada" "A prote$([char]0x00E7)$([char]0x00E3)o em tempo real do Microsoft Defender est$([char]0x00E1) desativada" 'bad' 'Defender' "Abrir Seguran$([char]0x00E7)a" 0xEA18
+        } elseif ($age -gt 7) {
+            Add-Check "Antiv$([char]0x00ED)rus" "Desatualizado" "Defini$([char]0x00E7)$([char]0x00F5)es com $age dias" 'warn' 'Defender' "Abrir Seguran$([char]0x00E7)a" 0xEA18
+        } else {
+            Add-Check "Antiv$([char]0x00ED)rus" "Ativo" "Microsoft Defender em dia" 'ok' $null $null 0xEA18
+        }
+    } catch {
+        try {
+            $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
+            if ($av.Count) { Add-Check "Antiv$([char]0x00ED)rus" "Ativo" (($av.displayName | Select-Object -Unique) -join ', ') 'ok' $null $null 0xEA18 }
+        } catch { }
+    }
+
+    # Firewall
+    try {
+        $off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled })
+        if ($off.Count) { Add-Check "Firewall" "Desligado" ("Perfis sem prote$([char]0x00E7)$([char]0x00E3)o: " + ($off.Name -join ', ')) 'bad' 'Firewall' "Abrir Firewall" 0xE72E }
+        else { Add-Check "Firewall" "Ativo" "Todas as redes protegidas" 'ok' $null $null 0xE72E }
+    } catch { }
+
+    # Drivers
+    try {
+        $bad = @(Get-WSProblemDevices)
+        if ($bad.Count) { Add-Check "Drivers" "$($bad.Count) com problema" "Dispositivos com alerta no Gerenciador de Dispositivos" 'warn' 'Drivers' "Ver drivers" 0xE772 }
+        else { Add-Check "Drivers" "Tudo certo" "Nenhum dispositivo com problema" 'ok' $null $null 0xE772 }
+    } catch { }
+
+    # Reinicio pendente
+    try {
+        $r = Test-WSPendingReboot
+        if ($r.Pending) { Add-Check "Rein$([char]0x00ED)cio pendente" "Sim" ("Aguardando: " + ($r.Reasons -join ', ')) 'warn' 'Restart' "Reiniciar" 0xE777 }
+        else { Add-Check "Rein$([char]0x00ED)cio pendente" "N$([char]0x00E3)o" "Nada aguardando rein$([char]0x00ED)cio" 'ok' $null $null 0xE777 }
+    } catch { }
+
+    # Telemetria
+    try {
+        $tel = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name AllowTelemetry -ErrorAction SilentlyContinue).AllowTelemetry
+        if ($null -ne $tel -and [int]$tel -le 1) { Add-Check "Privacidade" "Telemetria reduzida" "Coleta de dados no m$([char]0x00ED)nimo" 'ok' $null $null 0xE7B3 }
+        else { Add-Check "Privacidade" "Telemetria ativa" "O Windows envia dados de uso para a Microsoft" 'warn' 'Tweaks' "Ver ajustes" 0xE7B3 }
+    } catch { }
+
+    $score = 100
+    foreach ($c in $checks) { if ($c.State -eq 'warn') { $score -= 7 } elseif ($c.State -eq 'bad') { $score -= 15 } }
+    $score = [Math]::Max(5, $score)
+    return [pscustomobject]@{
+        Score    = $score
+        Checks   = @($checks)
+        Warnings = @($checks | Where-Object { $_.State -ne 'ok' }).Count
+        Time     = (Get-Date).ToString('HH:mm')
+    }
+}
+
+#endregion
+
 #region Iso.ps1
 # ============================================================================
 #  ISO personalizada: Windows mais leve, sem exigencias e com conta local
@@ -2755,6 +2868,9 @@ function Build-WSHomePage {
     $hero.Child = $hgrid
     [void]$body.Children.Add($hero)
 
+    # Check-up de saude
+    [void]$body.Children.Add((New-WSHealthSection))
+
     # Informacoes do sistema
     [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
     $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 235
@@ -2796,6 +2912,154 @@ function Build-WSHomePage {
             }))
     [void]$body.Children.Add($wrap)
     Update-WSHomeInfoAsync
+    Update-WSHealthAsync
+}
+
+# ------------------------------------------------------ Check-up de saude ----
+function New-WSHealthSection {
+    $outer = New-WSStack
+    $head = New-Object System.Windows.Controls.Grid
+    $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = [System.Windows.GridLength]::Auto
+    [void]$head.ColumnDefinitions.Add($hc0); [void]$head.ColumnDefinitions.Add($hc1)
+    $sync.Health = @{}
+    $sync.Health.Header = New-WSSectionHeader -Title "Check-up de sa$([char]0x00FA)de" -Subtitle "Verificando..." -Icon 0xE95E
+    [void]$head.Children.Add($sync.Health.Header)
+    $again = New-WSButton -Text "Verificar de novo" -Icon 0xE72C -Margin '0,14,0,0' -OnClick { Update-WSHealthAsync }
+    $again.VerticalAlignment = 'Top'
+    [System.Windows.Controls.Grid]::SetColumn($again, 1)
+    [void]$head.Children.Add($again)
+    [void]$outer.Children.Add($head)
+
+    $layout = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$layout.ColumnDefinitions.Add($c0); [void]$layout.ColumnDefinitions.Add($c1)
+
+    # Anel com a nota
+    $ringCard = New-WSCard -Padding '22,18' -Margin '0,0,12,12'
+    $ringStack = New-WSStack
+    $ring = New-Object System.Windows.Controls.Grid
+    $ring.Width = 150; $ring.Height = 150
+    $track = New-Object System.Windows.Shapes.Ellipse
+    $track.StrokeThickness = 12
+    $track.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'BorderBrush')
+    [void]$ring.Children.Add($track)
+    $arc = New-Object System.Windows.Shapes.Ellipse
+    $arc.StrokeThickness = 12
+    $arc.StrokeDashCap = 'Round'
+    $arc.RenderTransformOrigin = New-Object System.Windows.Point(0.5, 0.5)
+    $arc.RenderTransform = New-Object System.Windows.Media.RotateTransform(-90)
+    $arc.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'SuccessBrush')
+    $arc.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection
+    [void]$arc.StrokeDashArray.Add(0); [void]$arc.StrokeDashArray.Add(1000)
+    [void]$ring.Children.Add($arc)
+    $center = New-WSStack
+    $center.VerticalAlignment = 'Center'; $center.HorizontalAlignment = 'Center'
+    $score = New-WSText -Text "--" -Size 38 -Weight Bold
+    $score.HorizontalAlignment = 'Center'
+    $label = New-WSText -Text "nota" -Size 11.5 -Brush SubTextBrush
+    $label.HorizontalAlignment = 'Center'
+    [void]$center.Children.Add($score); [void]$center.Children.Add($label)
+    [void]$ring.Children.Add($center)
+    [void]$ringStack.Children.Add($ring)
+    $status = New-WSText -Text "Verificando..." -Size 15 -Weight SemiBold -Margin '0,12,0,0'
+    $status.HorizontalAlignment = 'Center'
+    [void]$ringStack.Children.Add($status)
+    $ringCard.Child = $ringStack
+    [void]$layout.Children.Add($ringCard)
+
+    $list = New-WSUniformGrid -Columns 2 -MinItemWidth 300
+    [System.Windows.Controls.Grid]::SetColumn($list, 1)
+    [void]$layout.Children.Add($list)
+    [void]$outer.Children.Add($layout)
+
+    $sync.Health.Arc = $arc
+    $sync.Health.Score = $score
+    $sync.Health.Status = $status
+    $sync.Health.List = $list
+    return $outer
+}
+
+function Set-WSHealthRing {
+    param([int]$Value)
+    $arc = $sync.Health.Arc
+    $len = [Math]::PI * (150 - 12) / 12   # circunferencia em unidades da espessura
+    $dash = New-Object System.Windows.Media.DoubleCollection
+    [void]$dash.Add([Math]::Max(0.01, $len * $Value / 100)); [void]$dash.Add(1000)
+    $arc.StrokeDashArray = $dash
+    $sync.Health.Score.Text = [string]$Value
+}
+
+function Update-WSHealthAsync {
+    if (-not $sync.Health) { return }
+    $sync.Health.Header.Children[1].Text = "Verificando..."
+    Start-WSJob -Background -Name "Check-up de sa$([char]0x00FA)de" -ScriptBlock { Get-WSHealthCheck } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Score'] })[-1]
+        if (-not $r) { return }
+        $h = $sync.Health
+        $h.Header.Children[1].Text = "$($r.Checks.Count) verifica$([char]0x00E7)$([char]0x00F5)es, $($r.Warnings) ponto(s) de aten$([char]0x00E7)$([char]0x00E3)o  -  feito $([char]0x00E0)s $($r.Time)"
+        $brush = if ($r.Score -ge 80) { 'SuccessBrush' } elseif ($r.Score -ge 55) { 'WarningBrush' } else { 'DangerBrush' }
+        $h.Arc.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, $brush)
+        $h.Status.Text = if ($r.Score -ge 80) { "Sa$([char]0x00FA)de boa" } elseif ($r.Score -ge 55) { "Precisa de aten$([char]0x00E7)$([char]0x00E3)o" } else { "Precisa de cuidados" }
+        $h.Status.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $brush)
+
+        # Anima a nota de 0 ate o valor
+        $h.Target = [int]$r.Score
+        $h.Current = 0
+        if ($h.Timer) { $h.Timer.Stop() }
+        $h.Timer = New-Object System.Windows.Threading.DispatcherTimer
+        $h.Timer.Interval = [TimeSpan]::FromMilliseconds(16)
+        $h.Timer.Add_Tick({
+                $hh = $sync.Health
+                $hh.Current = [Math]::Min($hh.Target, $hh.Current + [Math]::Max(1, [int](($hh.Target - $hh.Current) / 8)))
+                Set-WSHealthRing -Value $hh.Current
+                if ($hh.Current -ge $hh.Target) { $hh.Timer.Stop() }
+            })
+        $h.Timer.Start()
+
+        $h.List.Children.Clear()
+        foreach ($c in ($r.Checks | Sort-Object @{ Expression = { switch ($_.State) { 'bad' { 0 } 'warn' { 1 } default { 2 } } } })) {
+            $dotBrush = switch ($c.State) { 'bad' { 'DangerBrush' } 'warn' { 'WarningBrush' } default { 'SuccessBrush' } }
+            $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
+            $g = New-Object System.Windows.Controls.Grid
+            foreach ($w in 'Auto', '*', 'Auto') {
+                $cd = New-Object System.Windows.Controls.ColumnDefinition
+                $cd.Width = if ($w -eq '*') { New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::Auto }
+                [void]$g.ColumnDefinitions.Add($cd)
+            }
+            $ico = New-WSIcon -Code $c.Icon -Size 17 -Brush $dotBrush -Margin '0,2,12,0'
+            $ico.VerticalAlignment = 'Top'
+            [void]$g.Children.Add($ico)
+            $t = New-WSStack
+            [void]$t.Children.Add((New-WSText -Text $c.Title -Size 11.5 -Brush SubTextBrush))
+            [void]$t.Children.Add((New-WSText -Text $c.Value -Size 14 -Weight SemiBold -Wrap -Margin '0,1,0,0'))
+            [void]$t.Children.Add((New-WSText -Text $c.Detail -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'))
+            [System.Windows.Controls.Grid]::SetColumn($t, 1)
+            [void]$g.Children.Add($t)
+            if ($c.State -ne 'ok' -and $c.Fix) {
+                $b = New-WSButton -Text $c.FixText -Tag $c.Fix -Margin '10,0,0,0' -OnClick { Invoke-WSHealthFix -Fix ([string]$this.Tag) }
+                $b.Padding = '10,6'; $b.FontWeight = 'Normal'; $b.VerticalAlignment = 'Center'
+                [System.Windows.Controls.Grid]::SetColumn($b, 2)
+                [void]$g.Children.Add($b)
+            }
+            $card.Child = $g
+            [void]$h.List.Children.Add($card)
+        }
+    } | Out-Null
+}
+
+function Invoke-WSHealthFix {
+    param([string]$Fix)
+    switch ($Fix) {
+        'Restart' { Show-WSRestartPanel }
+        'Defender' { Start-Process 'windowsdefender:' }
+        'Firewall' { Start-Process 'firewall.cpl' }
+        default {
+            $nav = $WSPages[$Fix].Nav
+            if ($nav) { $sync.UI[$nav].IsChecked = $true }
+        }
+    }
 }
 
 function Update-WSHomeInfoAsync {

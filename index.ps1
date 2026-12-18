@@ -63,7 +63,8 @@
         if ($precisa) {
             Linha '  Baixando...'
             $tmp = "$Arq.baixando"
-            (New-Object Net.WebClient).DownloadFile($url, $tmp)
+            try { Start-BitsTransfer -Source $url -Destination $tmp -DisplayName 'WINSPEED' -Description "Baixando $versao" -ErrorAction Stop }
+            catch { (New-Object Net.WebClient).DownloadFile($url, $tmp) }
             if ($hashEsperado) {
                 $h = (Get-FileHash $tmp -Algorithm SHA256).Hash
                 if ($h -ne $hashEsperado) {

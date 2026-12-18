@@ -127,6 +127,7 @@ foreach ($check in @(
         @{ N = 'Measure-WSCleanup'; S = { Measure-WSCleanup } },
         @{ N = 'Test-WSDNSLatency'; S = { Test-WSDNSLatency } },
         @{ N = 'Test-WSPendingReboot'; S = { Test-WSPendingReboot } },
+        @{ N = 'Get-WSHealthCheck'; S = { $h = Get-WSHealthCheck; if ($h.Checks.Count -lt 6) { throw "Check-up com so $($h.Checks.Count) verificacoes" }; "nota $($h.Score), $($h.Checks.Count) verificacoes: " + (($h.Checks | ForEach-Object { "$($_.Title)=$($_.State)" }) -join '; ') } },
         @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) } },
         @{ N = 'Get-WSInstalledDrivers'; S = { $d = @(Get-WSInstalledDrivers); "$($d.Count) drivers" } },
         @{ N = 'Get-WSIsoUsbDisks'; S = { @(Get-WSIsoUsbDisks) } },

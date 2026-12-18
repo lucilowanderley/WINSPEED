@@ -35,7 +35,7 @@ O iniciador baixa o `winspeed.ps1` da [release mais nova](https://github.com/luc
 
 | Tela | Funções |
 |---|---|
-| **Início** | Resumo do PC (Windows, CPU, GPU, RAM, disco, tempo ligado) e **otimização rápida com um clique** |
+| **Início** | **Check-up de saúde** com nota de 0 a 100 (RAM, tempo ligado, espaço em disco, temporários, inicialização, antivírus, firewall, drivers, reinício pendente e privacidade) e botão para resolver cada ponto, resumo do PC e **otimização rápida com um clique** |
 | **Instalar apps** | 269 programas em 10 categorias, com pesquisa, filtros, detecção dos já instalados, instalar, desinstalar e atualizar tudo (WinGet ou Chocolatey) |
 | **Ajustes** | 56 ajustes em 4 grupos (essenciais, privacidade, desempenho e jogos, avançados), perfis prontos (Recomendado, Mínimo, Jogos, Privacidade, Avançado) e opção de desfazer |
 | **Personalizar** | 29 preferências aplicadas na hora: tema escuro, extensões de arquivos, barra de tarefas, segundos no relógio, aceleração do mouse, Bing no Iniciar, MPO e mais |

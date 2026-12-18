@@ -80,6 +80,9 @@ function Build-WSHomePage {
     $hero.Child = $hgrid
     [void]$body.Children.Add($hero)
 
+    # Check-up de saude
+    [void]$body.Children.Add((New-WSHealthSection))
+
     # Informacoes do sistema
     [void]$body.Children.Add((New-WSSectionHeader -Title "Seu computador" -Icon 0xE7F4))
     $grid = New-WSUniformGrid -Columns 3 -MinItemWidth 235
@@ -121,6 +124,154 @@ function Build-WSHomePage {
             }))
     [void]$body.Children.Add($wrap)
     Update-WSHomeInfoAsync
+    Update-WSHealthAsync
+}
+
+# ------------------------------------------------------ Check-up de saude ----
+function New-WSHealthSection {
+    $outer = New-WSStack
+    $head = New-Object System.Windows.Controls.Grid
+    $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = [System.Windows.GridLength]::Auto
+    [void]$head.ColumnDefinitions.Add($hc0); [void]$head.ColumnDefinitions.Add($hc1)
+    $sync.Health = @{}
+    $sync.Health.Header = New-WSSectionHeader -Title "Check-up de saúde" -Subtitle "Verificando..." -Icon 0xE95E
+    [void]$head.Children.Add($sync.Health.Header)
+    $again = New-WSButton -Text "Verificar de novo" -Icon 0xE72C -Margin '0,14,0,0' -OnClick { Update-WSHealthAsync }
+    $again.VerticalAlignment = 'Top'
+    [System.Windows.Controls.Grid]::SetColumn($again, 1)
+    [void]$head.Children.Add($again)
+    [void]$outer.Children.Add($head)
+
+    $layout = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    [void]$layout.ColumnDefinitions.Add($c0); [void]$layout.ColumnDefinitions.Add($c1)
+
+    # Anel com a nota
+    $ringCard = New-WSCard -Padding '22,18' -Margin '0,0,12,12'
+    $ringStack = New-WSStack
+    $ring = New-Object System.Windows.Controls.Grid
+    $ring.Width = 150; $ring.Height = 150
+    $track = New-Object System.Windows.Shapes.Ellipse
+    $track.StrokeThickness = 12
+    $track.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'BorderBrush')
+    [void]$ring.Children.Add($track)
+    $arc = New-Object System.Windows.Shapes.Ellipse
+    $arc.StrokeThickness = 12
+    $arc.StrokeDashCap = 'Round'
+    $arc.RenderTransformOrigin = New-Object System.Windows.Point(0.5, 0.5)
+    $arc.RenderTransform = New-Object System.Windows.Media.RotateTransform(-90)
+    $arc.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'SuccessBrush')
+    $arc.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection
+    [void]$arc.StrokeDashArray.Add(0); [void]$arc.StrokeDashArray.Add(1000)
+    [void]$ring.Children.Add($arc)
+    $center = New-WSStack
+    $center.VerticalAlignment = 'Center'; $center.HorizontalAlignment = 'Center'
+    $score = New-WSText -Text "--" -Size 38 -Weight Bold
+    $score.HorizontalAlignment = 'Center'
+    $label = New-WSText -Text "nota" -Size 11.5 -Brush SubTextBrush
+    $label.HorizontalAlignment = 'Center'
+    [void]$center.Children.Add($score); [void]$center.Children.Add($label)
+    [void]$ring.Children.Add($center)
+    [void]$ringStack.Children.Add($ring)
+    $status = New-WSText -Text "Verificando..." -Size 15 -Weight SemiBold -Margin '0,12,0,0'
+    $status.HorizontalAlignment = 'Center'
+    [void]$ringStack.Children.Add($status)
+    $ringCard.Child = $ringStack
+    [void]$layout.Children.Add($ringCard)
+
+    $list = New-WSUniformGrid -Columns 2 -MinItemWidth 300
+    [System.Windows.Controls.Grid]::SetColumn($list, 1)
+    [void]$layout.Children.Add($list)
+    [void]$outer.Children.Add($layout)
+
+    $sync.Health.Arc = $arc
+    $sync.Health.Score = $score
+    $sync.Health.Status = $status
+    $sync.Health.List = $list
+    return $outer
+}
+
+function Set-WSHealthRing {
+    param([int]$Value)
+    $arc = $sync.Health.Arc
+    $len = [Math]::PI * (150 - 12) / 12   # circunferencia em unidades da espessura
+    $dash = New-Object System.Windows.Media.DoubleCollection
+    [void]$dash.Add([Math]::Max(0.01, $len * $Value / 100)); [void]$dash.Add(1000)
+    $arc.StrokeDashArray = $dash
+    $sync.Health.Score.Text = [string]$Value
+}
+
+function Update-WSHealthAsync {
+    if (-not $sync.Health) { return }
+    $sync.Health.Header.Children[1].Text = "Verificando..."
+    Start-WSJob -Background -Name "Check-up de saúde" -ScriptBlock { Get-WSHealthCheck } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Score'] })[-1]
+        if (-not $r) { return }
+        $h = $sync.Health
+        $h.Header.Children[1].Text = "$($r.Checks.Count) verificações, $($r.Warnings) ponto(s) de atenção  -  feito às $($r.Time)"
+        $brush = if ($r.Score -ge 80) { 'SuccessBrush' } elseif ($r.Score -ge 55) { 'WarningBrush' } else { 'DangerBrush' }
+        $h.Arc.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, $brush)
+        $h.Status.Text = if ($r.Score -ge 80) { "Saúde boa" } elseif ($r.Score -ge 55) { "Precisa de atenção" } else { "Precisa de cuidados" }
+        $h.Status.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $brush)
+
+        # Anima a nota de 0 ate o valor
+        $h.Target = [int]$r.Score
+        $h.Current = 0
+        if ($h.Timer) { $h.Timer.Stop() }
+        $h.Timer = New-Object System.Windows.Threading.DispatcherTimer
+        $h.Timer.Interval = [TimeSpan]::FromMilliseconds(16)
+        $h.Timer.Add_Tick({
+                $hh = $sync.Health
+                $hh.Current = [Math]::Min($hh.Target, $hh.Current + [Math]::Max(1, [int](($hh.Target - $hh.Current) / 8)))
+                Set-WSHealthRing -Value $hh.Current
+                if ($hh.Current -ge $hh.Target) { $hh.Timer.Stop() }
+            })
+        $h.Timer.Start()
+
+        $h.List.Children.Clear()
+        foreach ($c in ($r.Checks | Sort-Object @{ Expression = { switch ($_.State) { 'bad' { 0 } 'warn' { 1 } default { 2 } } } })) {
+            $dotBrush = switch ($c.State) { 'bad' { 'DangerBrush' } 'warn' { 'WarningBrush' } default { 'SuccessBrush' } }
+            $card = New-WSCard -Padding '14,12' -Margin '0,0,10,10'
+            $g = New-Object System.Windows.Controls.Grid
+            foreach ($w in 'Auto', '*', 'Auto') {
+                $cd = New-Object System.Windows.Controls.ColumnDefinition
+                $cd.Width = if ($w -eq '*') { New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::Auto }
+                [void]$g.ColumnDefinitions.Add($cd)
+            }
+            $ico = New-WSIcon -Code $c.Icon -Size 17 -Brush $dotBrush -Margin '0,2,12,0'
+            $ico.VerticalAlignment = 'Top'
+            [void]$g.Children.Add($ico)
+            $t = New-WSStack
+            [void]$t.Children.Add((New-WSText -Text $c.Title -Size 11.5 -Brush SubTextBrush))
+            [void]$t.Children.Add((New-WSText -Text $c.Value -Size 14 -Weight SemiBold -Wrap -Margin '0,1,0,0'))
+            [void]$t.Children.Add((New-WSText -Text $c.Detail -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'))
+            [System.Windows.Controls.Grid]::SetColumn($t, 1)
+            [void]$g.Children.Add($t)
+            if ($c.State -ne 'ok' -and $c.Fix) {
+                $b = New-WSButton -Text $c.FixText -Tag $c.Fix -Margin '10,0,0,0' -OnClick { Invoke-WSHealthFix -Fix ([string]$this.Tag) }
+                $b.Padding = '10,6'; $b.FontWeight = 'Normal'; $b.VerticalAlignment = 'Center'
+                [System.Windows.Controls.Grid]::SetColumn($b, 2)
+                [void]$g.Children.Add($b)
+            }
+            $card.Child = $g
+            [void]$h.List.Children.Add($card)
+        }
+    } | Out-Null
+}
+
+function Invoke-WSHealthFix {
+    param([string]$Fix)
+    switch ($Fix) {
+        'Restart' { Show-WSRestartPanel }
+        'Defender' { Start-Process 'windowsdefender:' }
+        'Firewall' { Start-Process 'firewall.cpl' }
+        default {
+            $nav = $WSPages[$Fix].Nav
+            if ($nav) { $sync.UI[$nav].IsChecked = $true }
+        }
+    }
 }
 
 function Update-WSHomeInfoAsync {
