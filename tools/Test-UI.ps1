@@ -148,7 +148,7 @@ foreach ($check in @(
         @{ N = 'Get-WSCatalogQueries'; S = {
                 $q = Get-WSCatalogQueries -HardwareIds @('PCI\VEN_10EC&DEV_8168&SUBSYS_86771043&REV_15', 'PCI\VEN_10EC&DEV_8168&SUBSYS_86771043', 'PCI\VEN_10EC&DEV_8168')
                 if ($q[0] -ne 'VEN_10EC&DEV_8168&SUBSYS_86771043' -or $q[1] -ne 'VEN_10EC&DEV_8168') { throw "Buscas erradas: $($q -join ' ; ')" }
-                $u = Get-WSCatalogQueries -HardwareIds @('USB\VID_046D&PID_C52B&REV_2411&MI_00')
+                $u = @(Get-WSCatalogQueries -HardwareIds @('USB\VID_046D&PID_C52B&REV_2411&MI_00'))
                 if ($u[0] -ne 'VID_046D&PID_C52B') { throw "Busca USB errada: $u" }
                 ($q + $u) -join ' ; '
             } },
