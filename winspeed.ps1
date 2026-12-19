@@ -3834,7 +3834,7 @@ function Get-WSCloneEstimate {
         $i = Get-Item -LiteralPath "$sys\$f" -Force -ErrorAction SilentlyContinue
         if ($i) { $skip += $i.Length }
     }
-    $data = [Math]::Max(0, $used - $skip)
+    $data = [Math]::Max([int64]0, [int64]($used - $skip))
     $edition = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue)
     $domain = $false
     try { $domain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch {}
@@ -4399,20 +4399,31 @@ function Get-WSSpeedtestCli {
     if (Test-Path $exe) {
         $sig = Get-AuthenticodeSignature -FilePath $exe
         if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'Ookla') { return $exe }
+        $known = Join-Path $dir 'speedtest.sha256'
+        if ((Test-Path $known) -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq (Get-Content $known -Raw).Trim()) { return $exe }
         Remove-Item $exe -Force -ErrorAction SilentlyContinue
     }
     New-Item -Path $dir -ItemType Directory -Force | Out-Null
     $zip = Join-Path $dir 'speedtest.zip'
     Write-WSLog "Baixando o Speedtest oficial da Ookla (1,5 MB)..."
     Save-WSDownload -Url 'https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-win64.zip' -Path $zip
+    $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
     Remove-Item $zip -Force -ErrorAction SilentlyContinue
     $sig = Get-AuthenticodeSignature -FilePath $exe
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Ookla') {
+    $signed = ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'Ookla')
+    if (-not $signed -and $zipHash -notin (Get-WSSpeedtestHashes)) {
         Remove-Item $exe -Force -ErrorAction SilentlyContinue
-        throw "A assinatura digital do Speedtest n$([char]0x00E3)o confere. Download descartado."
+        throw "O Speedtest baixado n$([char]0x00E3)o confere (assinatura: $($sig.Status) $($sig.SignerCertificate.Subject); SHA256 $zipHash). Download descartado."
     }
+    $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    Set-Content -Path (Join-Path $dir 'speedtest.sha256') -Value $exeHash -Encoding ASCII
     return $exe
+}
+
+function Get-WSSpeedtestHashes {
+    # SHA256 do ookla-speedtest-1.2.0-win64.zip oficial (usado se o .exe vier sem assinatura digital)
+    @()
 }
 
 function Invoke-WSSpeedtestProcess {

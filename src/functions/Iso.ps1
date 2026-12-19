@@ -586,7 +586,7 @@ function Get-WSCloneEstimate {
         $i = Get-Item -LiteralPath "$sys\$f" -Force -ErrorAction SilentlyContinue
         if ($i) { $skip += $i.Length }
     }
-    $data = [Math]::Max(0, $used - $skip)
+    $data = [Math]::Max([int64]0, [int64]($used - $skip))
     $edition = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue)
     $domain = $false
     try { $domain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch {}
