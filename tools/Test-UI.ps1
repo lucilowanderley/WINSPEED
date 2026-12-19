@@ -269,6 +269,11 @@ try {
     New-Item -Path $binDir -ItemType Directory -Force | Out-Null
     $fake = Join-Path $binDir '$RWSTEST.bin'
     [System.IO.File]::WriteAllBytes($fake, (New-Object byte[] 2MB))
+    # Pasta apagada com caminho longo (mais de 260 caracteres) e arquivo somente leitura, como node_modules
+    $deep = Join-Path $binDir ('$RWSDEEP\' + ((1..12 | ForEach-Object { 'pasta_bem_comprida_' + $_ }) -join '\'))
+    [void][System.IO.Directory]::CreateDirectory('\\?\' + $deep)
+    [System.IO.File]::WriteAllBytes('\\?\' + $deep + '\arquivo.js', (New-Object byte[] 1KB))
+    [System.IO.File]::SetAttributes('\\?\' + $deep + '\arquivo.js', 'ReadOnly')
     $ps = [PowerShell]::Create(); $ps.RunspacePool = $sync.RunspacePool
     [void]$ps.AddScript('$before = Get-WSRecycleBinSize; $r = Invoke-WSCleanup -Keys RecycleBin -Detailed; "{0}|{1}|{2}" -f $before, $r.CleanupFreed, $r.Remaining["RecycleBin"]')
     $out = @($ps.Invoke())[-1]
@@ -276,6 +281,7 @@ try {
     $parts = "$out" -split '\|'
     if ([long]$parts[0] -lt 2MB) { $failures.Add("Lixeira: o arquivo de teste nao foi contado ($out)") }
     elseif ([long]$parts[2] -ne 0) { $failures.Add("Lixeira nao foi esvaziada ($out)") }
+    if ([System.IO.Directory]::Exists('\\?\' + (Join-Path $binDir '$RWSDEEP'))) { $failures.Add('Lixeira: pasta com caminho longo nao foi apagada') }
 } catch { $failures.Add("Lixeira: $($_.Exception.Message)") }
 
 # Telas marcadas como desatualizadas se atualizam ao abrir

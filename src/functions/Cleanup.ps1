@@ -47,23 +47,34 @@ function Get-WSPathSize {
     return $total
 }
 
-function Get-WSRecycleBinSize {
-    $total = 0L
-    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
-        $bin = Join-Path $drive.Root '$Recycle.Bin'
-        if (Test-Path -LiteralPath $bin) {
-            $sum = (Get-ChildItem -LiteralPath $bin -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'desktop.ini' } | Measure-Object -Property Length -Sum).Sum
-            if ($sum) { $total += $sum }
-        }
+function Get-WSRecycleBinDrives {
+    # Unidades locais prontas (ignora rede, CD e unidades sem midia)
+    foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+        if ($d.DriveType -in 'Fixed', 'Removable' -and $d.IsReady) { $d.RootDirectory.FullName }
     }
+}
+
+function Get-WSRecycleBinSize {
+    param([switch]$PerDrive)
+    $total = 0L
+    $per = [ordered]@{}
+    foreach ($root in (Get-WSRecycleBinDrives)) {
+        $bin = Join-Path $root '$Recycle.Bin'
+        if (-not (Test-Path -LiteralPath $bin)) { continue }
+        $sum = (Get-ChildItem -LiteralPath $bin -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' } | Measure-Object -Property Length -Sum).Sum
+        if ($sum) { $total += $sum; $per[$root.TrimEnd('\')] = [int64]$sum }
+    }
+    if ($PerDrive) { return $per }
     return $total
 }
 
 function Clear-WSRecycleBin {
     <#
     .SYNOPSIS
-        Esvazia a lixeira de todas as unidades. Usa a API do Windows (SHEmptyRecycleBin)
-        e depois apaga direto o que sobrou em $Recycle.Bin (inclusive de outras contas).
+        Esvazia a lixeira de todas as unidades e de todas as contas.
+        1) API do Windows (SHEmptyRecycleBin); 2) apaga o que sobrou com rd/del usando
+        caminhos \\?\ (aceitam mais de 260 caracteres, comuns em pastas como node_modules)
+        depois de tirar os atributos somente leitura/sistema.
     #>
     $ErrorActionPreference = 'Continue'
     try {
@@ -71,22 +82,36 @@ function Clear-WSRecycleBin {
             Add-Type -Namespace WSNative -Name RecycleBin -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);'
         }
         # 1 = sem confirmacao, 2 = sem barra de progresso, 4 = sem som
-        [void][WSNative.RecycleBin]::SHEmptyRecycleBin([IntPtr]::Zero, $null, 7)
+        $hr = [WSNative.RecycleBin]::SHEmptyRecycleBin([IntPtr]::Zero, $null, 7)
+        if ($hr -ne 0 -and $hr -ne -2147418113) { Write-WSLog ("API da lixeira devolveu 0x{0:X8}" -f $hr) }
     } catch {
         Write-WSLog "API da lixeira falhou: $($_.Exception.Message)" -Level WARN
     }
-    $failed = 0
-    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
-        $bin = Join-Path $drive.Root '$Recycle.Bin'
+    $failed = New-Object System.Collections.Generic.List[string]
+    foreach ($root in (Get-WSRecycleBinDrives)) {
+        $bin = Join-Path $root '$Recycle.Bin'
         if (-not (Test-Path -LiteralPath $bin)) { continue }
         foreach ($sid in (Get-ChildItem -LiteralPath $bin -Force -Directory -ErrorAction SilentlyContinue)) {
             foreach ($item in (Get-ChildItem -LiteralPath $sid.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
-                try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop }
-                catch { $failed++ }
+                $long = '\\?\' + $item.FullName
+                if ($item.PSIsContainer) {
+                    & cmd.exe /c "attrib -r -s -h `"$($item.FullName)\*`" /s /d >nul 2>&1 & rd /s /q `"$long`"" 2>&1 | Out-Null
+                } else {
+                    & cmd.exe /c "attrib -r -s -h `"$($item.FullName)`" >nul 2>&1 & del /f /a /q `"$long`"" 2>&1 | Out-Null
+                }
+                if (Test-Path -LiteralPath $item.FullName) {
+                    try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop } catch { }
+                }
+                if (Test-Path -LiteralPath $item.FullName) { $failed.Add($item.FullName) }
             }
         }
     }
-    if ($failed -gt 0) { Write-WSLog "Lixeira: $failed item(ns) não puderam ser apagados (sem permissão ou em uso)." -Level WARN }
+    if ($failed.Count -gt 0) {
+        Write-WSLog "Lixeira: $($failed.Count) item(ns) não puderam ser apagados (em uso, sem permissão ou disco com erro). Exemplos:" -Level WARN
+        foreach ($f in ($failed | Select-Object -First 5)) { Write-WSLog "  $f" -Level WARN }
+    }
+    $left = Get-WSRecycleBinSize -PerDrive
+    foreach ($k in $left.Keys) { Write-WSLog ("Lixeira em {0}: ainda {1}" -f $k, (Format-WSSize $left[$k])) -Level WARN }
 }
 
 function Measure-WSCleanup {
