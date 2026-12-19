@@ -635,7 +635,8 @@ function New-WSCloneWindowsCard {
 }
 
 function Update-WSCloneEstimate {
-    Start-WSJob -Background -Name "Calculando o tamanho do clone" -ScriptBlock { Get-WSCloneEstimate } -OnComplete {
+    try { $mod = Get-WSModuleText -Name clone } catch { Show-WSMessage -Message $_.Exception.Message -Title "Clonar meu Windows" -Icon Warning | Out-Null; return }
+    Start-WSJob -Background -Name "Calculando o tamanho do clone" -Arguments @{ Modulo = $mod } -ScriptBlock { param($Modulo) . ([scriptblock]::Create($Modulo)); Get-WSCloneEstimate } -OnComplete {
         $e = @($args[0] | Where-Object { $_.PSObject.Properties['Need'] })[0]
         if (-not $e) { return }
         $sync.CloneEstimate = $e
@@ -670,10 +671,12 @@ function Start-WSCloneBuild {
         if ((Show-WSMessage -Message $msg -Title "Apagar o pendrive" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
         $args_.Disk = [int]$disk.Number
     }
+    try { $args_.Modulo = Get-WSModuleText -Name clone } catch { Show-WSMessage -Message $_.Exception.Message -Title "Clonar meu Windows" -Icon Warning | Out-Null; return }
     $msg = "O WINSPEED vai copiar o Windows deste PC para um instalador. Leva de 30 a 90 minutos e o PC pode ficar lento. Feche programas abertos para o clone sair consistente.`n`nNada é apagado deste computador.`n`nComeçar?"
     if ((Show-WSMessage -Message $msg -Title "Clonar meu Windows" -Buttons YesNo -Icon Question) -ne 'Yes') { return }
     Start-WSJob -Name "Clonando o Windows para uma nova instalação" -Arguments $args_ -ScriptBlock {
-        param($Drive, $IsoPath, $WorkDir, $Output, $Disk, $Scheme, $PortableStorage, $Bypass)
+        param($Drive, $IsoPath, $WorkDir, $Output, $Disk, $Scheme, $PortableStorage, $Bypass, $Modulo)
+        . ([scriptblock]::Create($Modulo))
         $r = New-WSCloneIso -Drive $Drive -IsoPath $IsoPath -WorkDir $WorkDir -PortableStorage:$PortableStorage -Bypass:$Bypass
         $sync.IsoInfo = $null
         if ($Output) { $f = Export-WSIsoFile -Folder $r.Folder -Output $Output; return "Clone pronto:`n$f`n`nPara instalar em outro disco ou PC, inicie por ele e escolha o disco de destino. Se o instalador recusar a imagem, use RESTAURAR-CLONE.cmd (instruções no LEIA-ME-WINSPEED.txt)." }

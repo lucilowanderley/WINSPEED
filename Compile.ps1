@@ -128,4 +128,13 @@ if ($errors -and $errors.Count) { throw "O script gerado tem erros de sintaxe: $
 $size = [Math]::Round((Get-Item 'winspeed.ps1').Length / 1KB)
 Write-Host "winspeed.ps1 gerado (versao $Version, $size KB)." -ForegroundColor Green
 
+# 6. Modulos opcionais (baixados so quando usados; ficam fora do winspeed.ps1)
+New-Item -Path (Join-Path $PSScriptRoot 'modulos') -ItemType Directory -Force | Out-Null
+foreach ($file in @(Get-ChildItem 'src/modules' -Filter *.ps1 -File)) {
+    $m = (ConvertTo-AsciiScript (Read-Utf8 $file.FullName) "src/modules/$($file.Name)") -replace "(?<!`r)`n", "`r`n"
+    if ($m -match '[^\x00-\x7F]') { throw "Modulo $($file.Name) com caracteres nao ASCII." }
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot "modulos\$($file.Name)"), $m, (New-Object System.Text.ASCIIEncoding))
+    Write-Host "modulos/$($file.Name) gerado." -ForegroundColor Green
+}
+
 if ($Run) { & (Join-Path $PSScriptRoot 'winspeed.ps1') }

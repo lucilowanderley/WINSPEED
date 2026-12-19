@@ -62,6 +62,8 @@ $sync = [Hashtable]::Synchronized(@{})
 $sync.version = $WSVersion
 $sync.configs = @{}
 $sync.dir = Join-Path $env:LOCALAPPDATA 'WINSPEED'
+$sync.ScriptDir = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { $null }
+$sync.Url = $WSUrl
 $sync.logDir = Join-Path $sync.dir 'logs'
 $sync.logFile = Join-Path $sync.logDir ("winspeed-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
 $sync.LogQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
@@ -1343,6 +1345,34 @@ function Test-WSLaptop {
         $type = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).PCSystemType
         return ($type -eq 2)
     } catch { return $false }
+}
+
+
+function Get-WSModuleText {
+    <#
+    .SYNOPSIS
+        Devolve o codigo de um modulo opcional (pasta modulos/ ao lado do script ou baixado do GitHub).
+        Usado em jobs com: . ([scriptblock]::Create($Modulo))
+    #>
+    param([Parameter(Mandatory)][ValidateSet('clone')][string]$Name)
+    if (-not $sync.Modules) { $sync.Modules = @{} }
+    if ($sync.Modules[$Name]) { return $sync.Modules[$Name] }
+    $local = @()
+    if ($sync.ScriptDir) { $local += Join-Path $sync.ScriptDir "modulos\$Name.ps1" }
+    $text = $null
+    foreach ($f in $local) { if (Test-Path -LiteralPath $f) { $text = [IO.File]::ReadAllText($f); break } }
+    if (-not $text) {
+        $url = $(if ($sync.Url) { $sync.Url } else { $WSUrl }) -replace 'winspeed\.ps1$', "modulos/$Name.ps1"
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $wc = New-Object System.Net.WebClient
+            $wc.Encoding = [Text.Encoding]::UTF8
+            $text = $wc.DownloadString($url)
+        } catch { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel baixar o m$([char]0x00F3)dulo '$Name' ($url). Se o antiv$([char]0x00ED)rus bloqueou, adicione o endere$([char]0x00E7)o como confi$([char]0x00E1)vel. Detalhe: $($_.Exception.Message)" }
+    }
+    if ($text -notmatch 'WINSPEED') { throw "O m$([char]0x00F3)dulo '$Name' baixado n$([char]0x00E3)o $([char]0x00E9) v$([char]0x00E1)lido (o antiv$([char]0x00ED)rus ou a rede devolveu outra p$([char]0x00E1)gina)." }
+    $sync.Modules[$Name] = $text
+    return $text
 }
 
 #endregion
@@ -3780,246 +3810,6 @@ function Write-WSIsoUsb {
     if ($Scheme -eq 'MBR') { [void](Set-WSUsbBootCode -Folder $Folder -Drive $usb) }
     Write-WSLog "Pendrive pronto ($usb). Para instalar, inicie o computador por ele (menu de boot: F8, F11, F12 ou Esc)." -Level OK
     return $usb
-}
-
-# ------------------------------------------------- Clonar este Windows ----
-function Get-WSCloneCaptureConfig {
-    <#
-    .SYNOPSIS
-        Lista de exclusao do DISM (WimScript.ini): arquivos temporarios e de paginacao.
-    #>
-    @'
-[ExclusionList]
-\$ntfs.log
-\hiberfil.sys
-\pagefile.sys
-\swapfile.sys
-\DumpStack.log
-\DumpStack.log.tmp
-\System Volume Information
-\RECYCLER
-\$Recycle.Bin
-\Windows\CSC
-\Windows\Temp\*
-\Windows\SoftwareDistribution\Download\*
-\Windows\Memory.dmp
-\Windows\Minidump\*
-\ProgramData\Microsoft\Windows Defender\Scans\*
-\Users\*\AppData\Local\Temp\*
-\Users\*\AppData\Local\Microsoft\Windows\INetCache\*
-\WINSPEED-Clone\*
-
-[CompressionExclusionList]
-*.mp3
-*.zip
-*.cab
-*.7z
-*.rar
-*.mp4
-*.jpg
-\WINDOWS\inf\*.pnf
-'@
-}
-
-function Get-WSCloneEstimate {
-    <#
-    .SYNOPSIS
-        Estima o tamanho da imagem do Windows atual (usado em C: menos arquivos excluidos).
-    #>
-    $sys = $env:SystemDrive
-    $vol = Get-Volume -DriveLetter $sys.Substring(0, 1) -ErrorAction SilentlyContinue
-    $used = if ($vol) { [int64]($vol.Size - $vol.SizeRemaining) } else { 0 }
-    $skip = 0
-    foreach ($f in 'pagefile.sys', 'hiberfil.sys', 'swapfile.sys') {
-        $i = Get-Item -LiteralPath "$sys\$f" -Force -ErrorAction SilentlyContinue
-        if ($i) { $skip += $i.Length }
-    }
-    $data = [Math]::Max([int64]0, [int64]($used - $skip))
-    $edition = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue)
-    $domain = $false
-    try { $domain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch {}
-    $bl = $null
-    try { $bl = (Get-BitLockerVolume -MountPoint $sys -ErrorAction Stop).ProtectionStatus } catch {}
-    [pscustomobject]@{
-        Used      = $data
-        Wim       = [int64]($data * 0.55)
-        Need      = [int64]($data * 0.55 * 2 + 2GB)
-        EditionId = [string]$edition.EditionID
-        Name      = [string]$edition.ProductName
-        Build     = [string]$edition.CurrentBuild
-        Domain    = $domain
-        BitLocker = [string]$bl
-    }
-}
-
-function Enable-WSGenericStorageBoot {
-    <#
-    .SYNOPSIS
-        Liga na inicializacao os drivers genericos de disco da Microsoft (AHCI, NVMe, IDE, RAID Intel),
-        para o clone iniciar em outra placa-mae sem tela azul INACCESSIBLE_BOOT_DEVICE.
-        Sao drivers do proprio Windows; sem o hardware, eles simplesmente nao carregam.
-    #>
-    $changed = @()
-    foreach ($svc in 'storahci', 'stornvme', 'msahci', 'pciide', 'intelide', 'iaStorV', 'iaStorAVC') {
-        $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
-        if (-not (Test-Path $k)) { continue }
-        $start = (Get-ItemProperty $k -ErrorAction SilentlyContinue).Start
-        if ($null -ne $start -and $start -ne 0) {
-            Set-ItemProperty -Path $k -Name Start -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            $sub = "$k\StartOverride"
-            if (Test-Path $sub) { Remove-Item $sub -Recurse -Force -ErrorAction SilentlyContinue }
-            $changed += $svc
-        }
-    }
-    if ($changed.Count) { Write-WSLog ("Drivers gen$([char]0x00E9)ricos de disco ligados na inicializa$([char]0x00E7)$([char]0x00E3)o: {0}" -f ($changed -join ', ')) -Level OK }
-    return $changed
-}
-
-function New-WSShadowCopy {
-    <#
-    .SYNOPSIS
-        Cria uma copia de sombra (VSS) do disco do sistema e devolve Id e caminho de acesso.
-    #>
-    param([string]$Volume = "$env:SystemDrive\", [Parameter(Mandatory)][string]$Link)
-    $r = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $Volume; Context = 'ClientAccessible' } -ErrorAction Stop
-    if ($r.ReturnValue -ne 0) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel criar a c$([char]0x00F3)pia de sombra do disco (c$([char]0x00F3)digo $($r.ReturnValue)). Verifique se o servi$([char]0x00E7)o C$([char]0x00F3)pias de Sombra de Volume est$([char]0x00E1) ativo." }
-    $sc = Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $r.ShadowID }
-    if (Test-Path $Link) { cmd /d /c "rmdir `"$Link`"" 2>&1 | Out-Null }
-    cmd /d /c "mklink /d `"$Link`" `"$($sc.DeviceObject)\`"" 2>&1 | Out-Null
-    if (-not (Test-Path $Link)) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel abrir a c$([char]0x00F3)pia de sombra." }
-    return [pscustomobject]@{ Id = $r.ShadowID; Device = $sc.DeviceObject; Path = $Link }
-}
-
-function Remove-WSShadowCopy {
-    param($Shadow)
-    if (-not $Shadow) { return }
-    if ($Shadow.Path -and (Test-Path $Shadow.Path)) { cmd /d /c "rmdir `"$($Shadow.Path)`"" 2>&1 | Out-Null }
-    Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $Shadow.Id } | Remove-CimInstance -ErrorAction SilentlyContinue
-}
-
-function Get-WSCloneRestoreCmd {
-    <#
-    .SYNOPSIS
-        Script de restauracao manual (roda no prompt do instalador, Shift+F10). Detecta BIOS/UEFI.
-    #>
-    @'
-@echo off
-setlocal enabledelayedexpansion
-title WINSPEED - restaurar clone do Windows
-set SRC=
-for %%L in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%L:\RESTAURAR-CLONE.cmd set "SRC=%%L:"
-if "%SRC%"=="" ( echo Midia do WINSPEED nao encontrada. & pause & exit /b 1 )
-set IMG=%SRC%\sources\install.wim
-set SWM=
-if not exist "%IMG%" set "IMG=%SRC%\sources\install.swm"
-if not exist "%SRC%\sources\install.wim" set "SWM=/SWMFile:%SRC%\sources\install*.swm"
-wpeutil UpdateBootInfo >nul 2>&1
-set FW=1
-for /f "tokens=3" %%A in ('reg query HKLM\System\CurrentControlSet\Control /v PEFirmwareType 2^>nul ^| find "PEFirmwareType"') do set FW=%%A
-if "%FW%"=="0x2" ( set MODO=UEFI-GPT ) else ( set MODO=BIOS-MBR )
-echo.
-echo Clone em %IMG%   Modo de inicio detectado: %MODO%
-echo.
-echo list disk > %TEMP%\ws-l.txt
-diskpart /s %TEMP%\ws-l.txt
-echo.
-set /p N=Numero do disco que vai RECEBER o Windows (sera APAGADO): 
-if "%N%"=="" exit /b 1
-set /p OK=Digite APAGAR para apagar o disco %N% e continuar: 
-if /i not "%OK%"=="APAGAR" ( echo Cancelado. & pause & exit /b 1 )
-if "%MODO%"=="UEFI-GPT" (
-  ( echo select disk %N%& echo clean& echo convert gpt& echo create partition efi size=300& echo format quick fs=fat32 label=System& echo assign letter=S& echo create partition msr size=16& echo create partition primary& echo format quick fs=ntfs label=Windows& echo assign letter=W ) > %TEMP%\ws-d.txt
-) else (
-  ( echo select disk %N%& echo clean& echo convert mbr& echo create partition primary size=500& echo format quick fs=ntfs label=System& echo active& echo assign letter=S& echo create partition primary& echo format quick fs=ntfs label=Windows& echo assign letter=W ) > %TEMP%\ws-d.txt
-)
-diskpart /s %TEMP%\ws-d.txt || ( echo Erro no diskpart. & pause & exit /b 1 )
-dism /Apply-Image /ImageFile:%IMG% %SWM% /Index:1 /ApplyDir:W:\ || ( echo Erro ao aplicar a imagem. & pause & exit /b 1 )
-if "%MODO%"=="UEFI-GPT" ( bcdboot W:\Windows /s S: /f UEFI ) else ( bcdboot W:\Windows /s S: /f BIOS & bootsect /nt60 S: /mbr >nul 2>&1 )
-echo.
-echo Pronto. Retire o pendrive e reinicie (digite: wpeutil reboot).
-pause
-'@
-}
-
-function New-WSCloneIso {
-    <#
-    .SYNOPSIS
-        Captura o Windows deste computador (programas, configuracoes, usuarios e arquivos do C:)
-        para um install.wim e monta os arquivos de um instalador usando a ISO oficial so para o boot.
-        O sistema atual nao e alterado (a captura vem de uma copia de sombra), exceto os drivers
-        genericos de disco quando -PortableStorage for usado.
-    #>
-    param(
-        [Parameter(Mandatory)][string]$Drive,
-        [Parameter(Mandatory)][string]$WorkDir,
-        [string]$IsoPath,
-        [switch]$PortableStorage,
-        [switch]$Bypass
-    )
-    $ErrorActionPreference = 'Continue'
-    $est = Get-WSCloneEstimate
-    $root = [IO.Path]::GetPathRoot($WorkDir)
-    $free = (Get-PSDrive -Name $root.Substring(0, 1)).Free
-    if ($free -lt $est.Need) { throw ("Espa$([char]0x00E7)o livre insuficiente em {0}: a c$([char]0x00F3)pia precisa de cerca de {1} (h$([char]0x00E1) {2}). Use outro disco como pasta de trabalho." -f $root, (Format-WSSize $est.Need), (Format-WSSize $free)) }
-    $iso = Join-Path $WorkDir 'iso'
-    $link = Join-Path $env:SystemDrive 'WINSPEED-Clone\sombra'
-    $shadow = $null
-    try {
-        if (Test-Path $WorkDir) { Remove-Item $WorkDir -Recurse -Force -ErrorAction Stop }
-        New-Item -Path $iso -ItemType Directory -Force | Out-Null
-        New-Item -Path (Split-Path $link) -ItemType Directory -Force | Out-Null
-
-        Set-WSStatus -Text "Clone 1/4: copiando os arquivos de boot da ISO" -Percent 5
-        Invoke-WSRobocopy -Source "$Drive\" -Destination $iso -Extra @('/XF', 'install.wim', 'install.esd', 'install.swm', 'ei.cfg', 'pid.txt')
-        & attrib.exe -r "$iso\*" /s /d 2>&1 | Out-Null
-        if ($IsoPath) { Dismount-WSIso -IsoPath $IsoPath }
-
-        if ($PortableStorage) { [void](Enable-WSGenericStorageBoot) }
-
-        Set-WSStatus -Text "Clone 2/4: congelando uma c$([char]0x00F3)pia do disco $env:SystemDrive" -Percent 12
-        $shadow = New-WSShadowCopy -Link $link
-        Write-WSLog "C$([char]0x00F3)pia de sombra criada: $($shadow.Device)"
-
-        Set-WSStatus -Text ("Clone 3/4: capturando o Windows (cerca de {0}, pode levar de 30 a 90 minutos)" -f (Format-WSSize $est.Used)) -Percent 20
-        $cfg = Join-Path $WorkDir 'WimScript.ini'
-        [IO.File]::WriteAllText($cfg, (Get-WSCloneCaptureConfig), (New-Object System.Text.UnicodeEncoding($false, $true)))
-        $wim = Join-Path $iso 'sources\install.wim'
-        $name = "Meu Windows ($env:COMPUTERNAME) " + (Get-Date -Format 'yyyy-MM-dd')
-        $flags = if ($est.EditionId) { $est.EditionId } else { 'Professional' }
-        $dargs = @('/Capture-Image', "/ImageFile:`"$wim`"", "/CaptureDir:`"$($shadow.Path)`"", "/Name:`"$name`"", "/Description:`"Clone do Windows criado pelo WINSPEED`"", "/Compress:max", "/ConfigFile:`"$cfg`"", "/Flags:$flags", '/CheckIntegrity')
-        Write-WSLog "dism $($dargs -join ' ')"
-        $p = Start-Process -FilePath dism.exe -ArgumentList $dargs -NoNewWindow -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "O DISM n$([char]0x00E3)o conseguiu capturar o Windows (c$([char]0x00F3)digo $($p.ExitCode)). Veja C:\Windows\Logs\DISM\dism.log." }
-        Remove-WSShadowCopy -Shadow $shadow; $shadow = $null
-
-        Set-WSStatus -Text "Clone 4/4: preparando o instalador" -Percent 90
-        if ($Bypass) {
-            $xml = New-WSAutounattend -Options @{ Bypass = $true } -Arch 'amd64'
-            [IO.File]::WriteAllText((Join-Path $iso 'autounattend.xml'), $xml, (New-Object System.Text.UTF8Encoding($false)))
-        } else { Remove-Item (Join-Path $iso 'autounattend.xml') -Force -ErrorAction SilentlyContinue }
-        [IO.File]::WriteAllText((Join-Path $iso 'RESTAURAR-CLONE.cmd'), (Get-WSCloneRestoreCmd), [Text.Encoding]::ASCII)
-        Set-Content -Path (Join-Path $iso 'LEIA-ME-WINSPEED.txt') -Encoding UTF8 -Value @(
-            "Clone do Windows de $env:COMPUTERNAME criado em $(Get-Date -Format 'dd/MM/yyyy HH:mm')"
-            "Edi$([char]0x00E7)$([char]0x00E3)o: $($est.Name) (build $($est.Build))"
-            ""
-            "Na instala$([char]0x00E7)$([char]0x00E3)o, escolha o disco de destino. Depois da c$([char]0x00F3)pia o Windows inicia j$([char]0x00E1) com seus"
-            "programas, usu$([char]0x00E1)rios e arquivos do disco C:. Outros discos (D:, E:...) n$([char]0x00E3)o fazem parte do clone."
-            "Em outro computador, a ativa$([char]0x00E7)$([char]0x00E3)o pode pedir a chave ou a conta Microsoft."
-            ""
-            "Se o instalador recusar a imagem: na primeira tela aperte Shift+F10 e digite"
-            "  D:\RESTAURAR-CLONE.cmd   (troque D: pela letra do pendrive ou do DVD)"
-            "O script lista os discos, pede confirma$([char]0x00E7)$([char]0x00E3)o digitada e aplica o clone (BIOS Legacy ou UEFI)."
-        )
-        Set-WSStatus -Percent 100
-        $size = (Get-Item $wim).Length
-        Write-WSLog ("Clone capturado: {0}" -f (Format-WSSize $size)) -Level OK
-        return [pscustomobject]@{ Folder = $iso; Size = $size; Edition = $name }
-    } finally {
-        Remove-WSShadowCopy -Shadow $shadow
-        # nunca -Recurse aqui: no PS 5.1 isso seguiria o link e entraria na copia de sombra
-        if (Test-Path $link) { cmd /d /c "rmdir `"$link`"" 2>&1 | Out-Null }
-        Remove-Item (Split-Path $link) -Force -ErrorAction SilentlyContinue
-    }
 }
 
 #endregion
@@ -8995,7 +8785,8 @@ function New-WSCloneWindowsCard {
 }
 
 function Update-WSCloneEstimate {
-    Start-WSJob -Background -Name "Calculando o tamanho do clone" -ScriptBlock { Get-WSCloneEstimate } -OnComplete {
+    try { $mod = Get-WSModuleText -Name clone } catch { Show-WSMessage -Message $_.Exception.Message -Title "Clonar meu Windows" -Icon Warning | Out-Null; return }
+    Start-WSJob -Background -Name "Calculando o tamanho do clone" -Arguments @{ Modulo = $mod } -ScriptBlock { param($Modulo) . ([scriptblock]::Create($Modulo)); Get-WSCloneEstimate } -OnComplete {
         $e = @($args[0] | Where-Object { $_.PSObject.Properties['Need'] })[0]
         if (-not $e) { return }
         $sync.CloneEstimate = $e
@@ -9030,10 +8821,12 @@ function Start-WSCloneBuild {
         if ((Show-WSMessage -Message $msg -Title "Apagar o pendrive" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
         $args_.Disk = [int]$disk.Number
     }
+    try { $args_.Modulo = Get-WSModuleText -Name clone } catch { Show-WSMessage -Message $_.Exception.Message -Title "Clonar meu Windows" -Icon Warning | Out-Null; return }
     $msg = "O WINSPEED vai copiar o Windows deste PC para um instalador. Leva de 30 a 90 minutos e o PC pode ficar lento. Feche programas abertos para o clone sair consistente.`n`nNada $([char]0x00E9) apagado deste computador.`n`nCome$([char]0x00E7)ar?"
     if ((Show-WSMessage -Message $msg -Title "Clonar meu Windows" -Buttons YesNo -Icon Question) -ne 'Yes') { return }
     Start-WSJob -Name "Clonando o Windows para uma nova instala$([char]0x00E7)$([char]0x00E3)o" -Arguments $args_ -ScriptBlock {
-        param($Drive, $IsoPath, $WorkDir, $Output, $Disk, $Scheme, $PortableStorage, $Bypass)
+        param($Drive, $IsoPath, $WorkDir, $Output, $Disk, $Scheme, $PortableStorage, $Bypass, $Modulo)
+        . ([scriptblock]::Create($Modulo))
         $r = New-WSCloneIso -Drive $Drive -IsoPath $IsoPath -WorkDir $WorkDir -PortableStorage:$PortableStorage -Bypass:$Bypass
         $sync.IsoInfo = $null
         if ($Output) { $f = Export-WSIsoFile -Folder $r.Folder -Output $Output; return "Clone pronto:`n$f`n`nPara instalar em outro disco ou PC, inicie por ele e escolha o disco de destino. Se o instalador recusar a imagem, use RESTAURAR-CLONE.cmd (instru$([char]0x00E7)$([char]0x00F5)es no LEIA-ME-WINSPEED.txt)." }

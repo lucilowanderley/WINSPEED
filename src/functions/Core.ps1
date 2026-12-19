@@ -265,3 +265,31 @@ function Test-WSLaptop {
         return ($type -eq 2)
     } catch { return $false }
 }
+
+
+function Get-WSModuleText {
+    <#
+    .SYNOPSIS
+        Devolve o codigo de um modulo opcional (pasta modulos/ ao lado do script ou baixado do GitHub).
+        Usado em jobs com: . ([scriptblock]::Create($Modulo))
+    #>
+    param([Parameter(Mandatory)][ValidateSet('clone')][string]$Name)
+    if (-not $sync.Modules) { $sync.Modules = @{} }
+    if ($sync.Modules[$Name]) { return $sync.Modules[$Name] }
+    $local = @()
+    if ($sync.ScriptDir) { $local += Join-Path $sync.ScriptDir "modulos\$Name.ps1" }
+    $text = $null
+    foreach ($f in $local) { if (Test-Path -LiteralPath $f) { $text = [IO.File]::ReadAllText($f); break } }
+    if (-not $text) {
+        $url = $(if ($sync.Url) { $sync.Url } else { $WSUrl }) -replace 'winspeed\.ps1$', "modulos/$Name.ps1"
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $wc = New-Object System.Net.WebClient
+            $wc.Encoding = [Text.Encoding]::UTF8
+            $text = $wc.DownloadString($url)
+        } catch { throw "Não foi possível baixar o módulo '$Name' ($url). Se o antivírus bloqueou, adicione o endereço como confiável. Detalhe: $($_.Exception.Message)" }
+    }
+    if ($text -notmatch 'WINSPEED') { throw "O módulo '$Name' baixado não é válido (o antivírus ou a rede devolveu outra página)." }
+    $sync.Modules[$Name] = $text
+    return $text
+}

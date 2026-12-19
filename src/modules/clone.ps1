@@ -1,3 +1,8 @@
+<#
+    Modulo "Clonar meu Windows" do WINSPEED.
+    Fica fora do winspeed.ps1 e so e baixado quando a funcao e usada
+    (copia de sombra, captura DISM e script de restauracao).
+#>
 # ------------------------------------------------- Clonar este Windows ----
 function Get-WSCloneCaptureConfig {
     <#
@@ -87,7 +92,7 @@ function Enable-WSGenericStorageBoot {
             $changed += $svc
         }
     }
-    if ($changed.Count) { Write-WSLog ("Drivers gen$([char]0x00E9)ricos de disco ligados na inicializa$([char]0x00E7)$([char]0x00E3)o: {0}" -f ($changed -join ', ')) -Level OK }
+    if ($changed.Count) { Write-WSLog ("Drivers genéricos de disco ligados na inicialização: {0}" -f ($changed -join ', ')) -Level OK }
     return $changed
 }
 
@@ -98,11 +103,11 @@ function New-WSShadowCopy {
     #>
     param([string]$Volume = "$env:SystemDrive\", [Parameter(Mandatory)][string]$Link)
     $r = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $Volume; Context = 'ClientAccessible' } -ErrorAction Stop
-    if ($r.ReturnValue -ne 0) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel criar a c$([char]0x00F3)pia de sombra do disco (c$([char]0x00F3)digo $($r.ReturnValue)). Verifique se o servi$([char]0x00E7)o C$([char]0x00F3)pias de Sombra de Volume est$([char]0x00E1) ativo." }
+    if ($r.ReturnValue -ne 0) { throw "Não foi possível criar a cópia de sombra do disco (código $($r.ReturnValue)). Verifique se o serviço Cópias de Sombra de Volume está ativo." }
     $sc = Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $r.ShadowID }
     if (Test-Path $Link) { cmd /d /c "rmdir `"$Link`"" 2>&1 | Out-Null }
     cmd /d /c "mklink /d `"$Link`" `"$($sc.DeviceObject)\`"" 2>&1 | Out-Null
-    if (-not (Test-Path $Link)) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel abrir a c$([char]0x00F3)pia de sombra." }
+    if (-not (Test-Path $Link)) { throw "Não foi possível abrir a cópia de sombra." }
     return [pscustomobject]@{ Id = $r.ShadowID; Device = $sc.DeviceObject; Path = $Link }
 }
 
@@ -176,7 +181,7 @@ function New-WSCloneIso {
     $est = Get-WSCloneEstimate
     $root = [IO.Path]::GetPathRoot($WorkDir)
     $free = (Get-PSDrive -Name $root.Substring(0, 1)).Free
-    if ($free -lt $est.Need) { throw ("Espa$([char]0x00E7)o livre insuficiente em {0}: a c$([char]0x00F3)pia precisa de cerca de {1} (h$([char]0x00E1) {2}). Use outro disco como pasta de trabalho." -f $root, (Format-WSSize $est.Need), (Format-WSSize $free)) }
+    if ($free -lt $est.Need) { throw ("Espaço livre insuficiente em {0}: a cópia precisa de cerca de {1} (há {2}). Use outro disco como pasta de trabalho." -f $root, (Format-WSSize $est.Need), (Format-WSSize $free)) }
     $iso = Join-Path $WorkDir 'iso'
     $link = Join-Path $env:SystemDrive 'WINSPEED-Clone\sombra'
     $shadow = $null
@@ -192,9 +197,9 @@ function New-WSCloneIso {
 
         if ($PortableStorage) { [void](Enable-WSGenericStorageBoot) }
 
-        Set-WSStatus -Text "Clone 2/4: congelando uma c$([char]0x00F3)pia do disco $env:SystemDrive" -Percent 12
+        Set-WSStatus -Text "Clone 2/4: congelando uma cópia do disco $env:SystemDrive" -Percent 12
         $shadow = New-WSShadowCopy -Link $link
-        Write-WSLog "C$([char]0x00F3)pia de sombra criada: $($shadow.Device)"
+        Write-WSLog "Cópia de sombra criada: $($shadow.Device)"
 
         Set-WSStatus -Text ("Clone 3/4: capturando o Windows (cerca de {0}, pode levar de 30 a 90 minutos)" -f (Format-WSSize $est.Used)) -Percent 20
         $cfg = Join-Path $WorkDir 'WimScript.ini'
@@ -205,7 +210,7 @@ function New-WSCloneIso {
         $dargs = @('/Capture-Image', "/ImageFile:`"$wim`"", "/CaptureDir:`"$($shadow.Path)`"", "/Name:`"$name`"", "/Description:`"Clone do Windows criado pelo WINSPEED`"", "/Compress:max", "/ConfigFile:`"$cfg`"", "/Flags:$flags", '/CheckIntegrity')
         Write-WSLog "dism $($dargs -join ' ')"
         $p = Start-Process -FilePath dism.exe -ArgumentList $dargs -NoNewWindow -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "O DISM n$([char]0x00E3)o conseguiu capturar o Windows (c$([char]0x00F3)digo $($p.ExitCode)). Veja C:\Windows\Logs\DISM\dism.log." }
+        if ($p.ExitCode -ne 0) { throw "O DISM não conseguiu capturar o Windows (código $($p.ExitCode)). Veja C:\Windows\Logs\DISM\dism.log." }
         Remove-WSShadowCopy -Shadow $shadow; $shadow = $null
 
         Set-WSStatus -Text "Clone 4/4: preparando o instalador" -Percent 90
@@ -216,15 +221,15 @@ function New-WSCloneIso {
         [IO.File]::WriteAllText((Join-Path $iso 'RESTAURAR-CLONE.cmd'), (Get-WSCloneRestoreCmd), [Text.Encoding]::ASCII)
         Set-Content -Path (Join-Path $iso 'LEIA-ME-WINSPEED.txt') -Encoding UTF8 -Value @(
             "Clone do Windows de $env:COMPUTERNAME criado em $(Get-Date -Format 'dd/MM/yyyy HH:mm')"
-            "Edi$([char]0x00E7)$([char]0x00E3)o: $($est.Name) (build $($est.Build))"
+            "Edição: $($est.Name) (build $($est.Build))"
             ""
-            "Na instala$([char]0x00E7)$([char]0x00E3)o, escolha o disco de destino. Depois da c$([char]0x00F3)pia o Windows inicia j$([char]0x00E1) com seus"
-            "programas, usu$([char]0x00E1)rios e arquivos do disco C:. Outros discos (D:, E:...) n$([char]0x00E3)o fazem parte do clone."
-            "Em outro computador, a ativa$([char]0x00E7)$([char]0x00E3)o pode pedir a chave ou a conta Microsoft."
+            "Na instalação, escolha o disco de destino. Depois da cópia o Windows inicia já com seus"
+            "programas, usuários e arquivos do disco C:. Outros discos (D:, E:...) não fazem parte do clone."
+            "Em outro computador, a ativação pode pedir a chave ou a conta Microsoft."
             ""
             "Se o instalador recusar a imagem: na primeira tela aperte Shift+F10 e digite"
             "  D:\RESTAURAR-CLONE.cmd   (troque D: pela letra do pendrive ou do DVD)"
-            "O script lista os discos, pede confirma$([char]0x00E7)$([char]0x00E3)o digitada e aplica o clone (BIOS Legacy ou UEFI)."
+            "O script lista os discos, pede confirmação digitada e aplica o clone (BIOS Legacy ou UEFI)."
         )
         Set-WSStatus -Percent 100
         $size = (Get-Item $wim).Length

@@ -138,6 +138,9 @@ $sync.UI.IsoFirstPanel.BringIntoView()
 Wait-UI 300
 Save-Shot '46-Iso-primeiro-login'
 if ((Get-WSIsoUsbScheme) -ne 'MBR') { $failures.Add('Pendrive deveria ser MBR por padrao') }
+$sync.ScriptDir = $root
+. ([scriptblock]::Create((Get-WSModuleText -Name clone)))
+if ((Get-Content (Join-Path $root 'winspeed.ps1') -Raw) -match 'Win32_ShadowCopy|PEFirmwareType') { $failures.Add('Codigo do clone voltou para o winspeed.ps1') }
 $cmdTxt = Get-WSCloneRestoreCmd
 if ($cmdTxt -match '[^\x00-\x7F]' -or $cmdTxt -notmatch 'PEFirmwareType' -or $cmdTxt -notmatch 'APAGAR') { $failures.Add('Script RESTAURAR-CLONE invalido') }
 $est = Get-WSCloneEstimate
