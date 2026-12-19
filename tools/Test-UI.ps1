@@ -128,6 +128,8 @@ $fakeDisk = [pscustomobject]@{ Volumes = [string[]]@('E:'); IsSystem = $false; T
 $sync.UI.HwDisks.Children.Clear()
 $fg = New-WSUniformGrid -Columns 2 -MinItemWidth 380
 [void]$fg.Children.Add((New-WSDiskCard -Disk $fakeDisk))
+$noLetter = $fakeDisk.PSObject.Copy(); $noLetter.Volumes = [string[]]@(); $noLetter | Add-Member -NotePropertyName MountNote -NotePropertyValue 'A partição existe, mas está sem letra de unidade.' -Force
+[void]$fg.Children.Add((New-WSDiskCard -Disk $noLetter))
 [void]$sync.UI.HwDisks.Children.Add($fg)
 Save-Shot '36-Disco-risco'
 $sync.UI.NavHome.IsChecked = $true
@@ -169,6 +171,15 @@ foreach ($check in @(
         @{ N = 'Get-WSNetAdapters'; S = { @(Get-WSNetAdapters) } },
         @{ N = 'Invoke-WSDiskCheck Scan'; S = { $r = Invoke-WSDiskCheck -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Mode Scan; if (-not $r.Results) { throw 'sem resultado' }; $r.Results -join ' ; ' } },
         @{ N = 'Backup-WSDiskFiles (mesmo disco)'; S = { try { Backup-WSDiskFiles -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Destination "$env:SystemDrive\ws_bk"; throw 'aceitou destino no mesmo disco' } catch { if ($_.Exception.Message -match 'aceitou') { throw }; 'recusou o mesmo disco' } } },
+        @{ N = 'Get-WSDiskLetters'; S = {
+                $n = [int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber
+                $l = @(Get-WSDiskLetters -Number $n); if ($l -notcontains $env:SystemDrive) { throw "nao achou $env:SystemDrive no disco $n" }
+                # caminho alternativo pelo WMI (o usado em gavetas USB)
+                $dd = Get-CimInstance Win32_DiskDrive | Where-Object Index -eq $n
+                $w = @(foreach ($p in (Get-CimAssociatedInstance -InputObject $dd -ResultClassName Win32_DiskPartition)) { (Get-CimAssociatedInstance -InputObject $p -ResultClassName Win32_LogicalDisk).DeviceID })
+                if ($w -notcontains $env:SystemDrive) { throw 'WMI nao associou a unidade' }
+                "$($l -join ',') / WMI: $($w -join ',') / $(Get-WSDiskMountState -Number $n)"
+            } },
         @{ N = 'Get-WSDiskHealth volumes'; S = { @(Get-WSDiskHealth) | ForEach-Object { "$($_.Name): $($_.Volumes -join ',') sistema=$($_.IsSystem) erros=$($_.Errors) $($_.Trend)" } } },
         @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) | ForEach-Object { "$($_.Name): $($_.Identity.Summary)" } } },
         @{ N = 'Get-WSDeviceIdentity'; S = {

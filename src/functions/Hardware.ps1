@@ -32,7 +32,8 @@ function Get-WSDiskHealth {
         if ($errors -gt 0 -and $state -eq 'ok') { $state = 'warn'; $reasons += "$errors erro(s) de leitura/gravação não corrigidos" }
         if ($temp -and $temp -ge 70) { if ($state -eq 'ok') { $state = 'warn' }; $reasons += "temperatura alta" }
         # Letras das particoes deste disco (para as acoes de correcao)
-        $vols = @(Get-Partition -DiskNumber ([int]$d.DeviceId) -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+        $vols = @(Get-WSDiskLetters -Number ([int]$d.DeviceId) -FriendlyName ([string]$d.FriendlyName) -Serial ([string]$d.SerialNumber))
+        $diskInfo = Get-WSDiskMountState -Number ([int]$d.DeviceId)
         $isSystem = $vols -contains $env:SystemDrive
         # Historico do contador de erros: o SMART nunca zera, o que importa e se continua subindo
         $trend = $null
@@ -56,6 +57,7 @@ function Get-WSDiskHealth {
         } catch { }
         [pscustomobject]@{
             Volumes   = [string[]]$vols
+            MountNote = $(if ($vols.Count -eq 0) { $diskInfo } else { $null })
             IsSystem  = $isSystem
             Trend     = $trend
             Number    = [int]$d.DeviceId
@@ -245,6 +247,68 @@ function Start-WSDiskScan {
 #  Acoes de correcao por disco
 # ---------------------------------------------------------------------------
 
+function Get-WSDiskLetters {
+    <#
+    .SYNOPSIS
+        Letras das unidades de um disco fisico. Usa o Storage (Get-Partition) e, se ele nao
+        achar nada (comum em gavetas USB), as associacoes do WMI Win32_DiskDrive -> particao -> unidade.
+    #>
+    param([int]$Number, [string]$FriendlyName, [string]$Serial)
+    $letters = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+    if ($letters.Count) { return $letters }
+    $drives = @(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)
+    $dd = $drives | Where-Object { $_.Index -eq $Number } | Select-Object -First 1
+    if (-not $dd -and $Serial) { $dd = $drives | Where-Object { "$($_.SerialNumber)".Trim() -eq $Serial.Trim() } | Select-Object -First 1 }
+    if (-not $dd -and $FriendlyName) { $dd = $drives | Where-Object { "$($_.Model)".Trim() -eq $FriendlyName.Trim() } | Select-Object -First 1 }
+    if (-not $dd) { return @() }
+    $out = @()
+    foreach ($part in (Get-CimAssociatedInstance -InputObject $dd -ResultClassName Win32_DiskPartition -ErrorAction SilentlyContinue)) {
+        foreach ($ld in (Get-CimAssociatedInstance -InputObject $part -ResultClassName Win32_LogicalDisk -ErrorAction SilentlyContinue)) { if ($ld.DeviceID) { $out += [string]$ld.DeviceID } }
+    }
+    return @($out | Select-Object -Unique)
+}
+
+function Get-WSDiskMountState {
+    <#
+    .SYNOPSIS
+        Explica por que um disco nao tem letra (offline, somente leitura, sem particao, particao RAW...).
+    #>
+    param([int]$Number)
+    $disk = Get-Disk -Number $Number -ErrorAction SilentlyContinue
+    if (-not $disk) { return "O Windows não informou as partições deste disco." }
+    if ($disk.IsOffline) { return "O disco está offline no Windows." }
+    $parts = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.Size -gt 100MB -and $_.Type -notin 'Reserved', 'System', 'Recovery' -and -not $_.IsSystem })
+    if ($parts.Count -eq 0) { return "O disco não tem partições de dados (pode estar vazio ou com a tabela de partições danificada)." }
+    $raw = @($parts | Where-Object { -not (Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemType -or "$((Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemType)" -match 'Unknown|RAW' })
+    if ($raw.Count -eq $parts.Count) { return "A partição está sem sistema de arquivos reconhecido (RAW). Pode ser dano no disco: não formate se quiser recuperar os dados." }
+    return "A partição existe, mas está sem letra de unidade."
+}
+
+function Mount-WSDisk {
+    <#
+    .SYNOPSIS
+        Coloca o disco online e da letra as particoes de dados que estao sem letra.
+    #>
+    param([Parameter(Mandatory)][int]$Number)
+    $ErrorActionPreference = 'Continue'
+    $done = New-Object System.Collections.Generic.List[string]
+    $disk = Get-Disk -Number $Number -ErrorAction SilentlyContinue
+    if (-not $disk) { throw "Disco $Number não encontrado." }
+    if ($disk.IsOffline) { Set-Disk -Number $Number -IsOffline $false -ErrorAction SilentlyContinue; $done.Add("Disco colocado online.") }
+    if ($disk.IsReadOnly) { Set-Disk -Number $Number -IsReadOnly $false -ErrorAction SilentlyContinue; $done.Add("Proteção contra gravação removida.") }
+    Start-Sleep -Seconds 2
+    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.Size -gt 100MB -and $_.Type -notin 'Reserved', 'System', 'Recovery' -and -not $_.IsSystem -and -not ($_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$') })) {
+        try {
+            Add-PartitionAccessPath -DiskNumber $Number -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction Stop
+            $done.Add("Partição $($p.PartitionNumber) recebeu letra.")
+        } catch { $done.Add("Partição $($p.PartitionNumber): não foi possível dar letra ($($_.Exception.Message)).") }
+    }
+    $letters = @(Get-WSDiskLetters -Number $Number)
+    if ($letters.Count) { $done.Add("Unidades disponíveis: " + ($letters -join ', ')); Write-WSLog "Disco $Number montado: $($letters -join ', ')" -Level OK }
+    else { $done.Add((Get-WSDiskMountState -Number $Number)) }
+    return [pscustomobject]@{ Results = [string[]]$done; Letters = [string[]]$letters }
+}
+
 function Get-WSChkdskSummary {
     param($Output)
     $keep = @($Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^\d+ (por cento|percent)|percent complete|^Progress|^Est.gio|^Stage' })
@@ -262,7 +326,7 @@ function Invoke-WSDiskCheck {
     #>
     param([Parameter(Mandatory)][int]$Number, [ValidateSet('Scan', 'Fix', 'Surface')][string]$Mode = 'Scan')
     $ErrorActionPreference = 'Continue'
-    $vols = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+    $vols = @(Get-WSDiskLetters -Number $Number)
     $results = New-Object System.Collections.Generic.List[string]
     $reboot = $false
     if ($vols.Count -eq 0) { $results.Add("O disco $Number não tem partições com letra para verificar."); return [pscustomobject]@{ Results = [string[]]$results; Reboot = $false; Problems = $false } }
@@ -317,9 +381,9 @@ function Optimize-WSDisk {
     $disk = Get-PhysicalDisk | Where-Object { [int]$_.DeviceId -eq $Number } | Select-Object -First 1
     $ssd = [string]$disk.MediaType -in '4', 'SSD' -or [string]$disk.BusType -in '17', 'NVMe'
     $results = New-Object System.Collections.Generic.List[string]
-    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' })) {
-        $v = "$($p.DriveLetter):"
-        $fs = (Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue).FileSystemType
+    foreach ($v in (Get-WSDiskLetters -Number $Number)) {
+        $p = [pscustomobject]@{ DriveLetter = $v[0] }
+        $fs = (Get-Volume -DriveLetter $v[0] -ErrorAction SilentlyContinue).FileSystemType
         if ("$fs" -notmatch 'NTFS|ReFS') { $results.Add("${v}: sistema de arquivos $fs não precisa de otimização."); continue }
         Set-WSStatus -Text $(if ($ssd) { "TRIM em $v" } else { "Desfragmentando $v (pode demorar)" }) -Percent -1
         try {
@@ -349,7 +413,7 @@ function Backup-WSDiskFiles {
     if ($destDisk -eq $Number) { throw "O destino está no mesmo disco. Escolha uma pasta em outro disco." }
     $stamp = Get-Date -Format 'yyyy-MM-dd_HHmm'
     $copied = New-Object System.Collections.Generic.List[string]
-    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' })) {
+    foreach ($p in (Get-WSDiskLetters -Number $Number | ForEach-Object { [pscustomobject]@{ DriveLetter = $_[0] } })) {
         $src = if ("$($p.DriveLetter):" -eq $env:SystemDrive) { "$env:SystemDrive\Users" } else { "$($p.DriveLetter):\" }
         $dst = Join-Path $Destination ("Backup_{0}_{1}" -f $p.DriveLetter, $stamp)
         Set-WSStatus -Text "Copiando $src para $dst" -Percent -1

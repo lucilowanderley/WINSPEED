@@ -642,12 +642,28 @@ function New-WSDiskCard {
     $label = switch ($Disk.State) { 'bad' { "Problema" } 'warn' { "Atenção" } default { "Saudável" } }
     $card = New-WSCard -Padding '18,16' -Margin '0,0,12,12'
     $s = New-WSStack
+    $top = New-Object System.Windows.Controls.Grid
+    $tc0 = New-Object System.Windows.Controls.ColumnDefinition; $tc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $tc1 = New-Object System.Windows.Controls.ColumnDefinition; $tc1.Width = [System.Windows.GridLength]::Auto
+    [void]$top.ColumnDefinitions.Add($tc0); [void]$top.ColumnDefinitions.Add($tc1)
+    $left = New-WSStack
     $head = New-WSWrap -Margin '0,0,0,4'
     [void]$head.Children.Add((New-WSIcon -Code 0xEDA2 -Size 18 -Brush $brush -Margin '0,0,10,0'))
     [void]$head.Children.Add((New-WSText -Text $Disk.Name -Size 15 -Weight SemiBold))
     [void]$head.Children.Add((New-WSBadge -Text $label -Brush $brush))
-    [void]$s.Children.Add($head)
-    [void]$s.Children.Add((New-WSText -Text ("{0}  |  {1}  |  {2} GB  |  disco {3}" -f $Disk.Media, $Disk.Bus, $Disk.SizeGB, $Disk.Number) -Size 12 -Brush SubTextBrush -Margin '28,0,0,10'))
+    [void]$left.Children.Add($head)
+    [void]$left.Children.Add((New-WSText -Text ("{0}  |  {1}  |  {2} GB  |  disco {3}" -f $Disk.Media, $Disk.Bus, $Disk.SizeGB, $Disk.Number) -Size 12 -Brush SubTextBrush -Margin '28,0,0,10'))
+    [void]$top.Children.Add($left)
+    # Letra(s) da unidade em destaque
+    $lt = if (@($Disk.Volumes).Count) { (@($Disk.Volumes) -join ' ') } else { "sem letra" }
+    $letterBox = New-Object System.Windows.Controls.Border
+    $letterBox.CornerRadius = 8; $letterBox.Padding = '12,4'; $letterBox.BorderThickness = 1; $letterBox.VerticalAlignment = 'Top'; $letterBox.Margin = '10,0,0,0'
+    $letterBox.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $(if (@($Disk.Volumes).Count) { 'AccentBrush' } else { 'WarningBrush' }))
+    $letterBox.Child = (New-WSText -Text $lt -Size $(if (@($Disk.Volumes).Count) { 20 } else { 12.5 }) -Weight Bold -Brush $(if (@($Disk.Volumes).Count) { 'AccentBrush' } else { 'WarningBrush' }))
+    $letterBox.ToolTip = "Letra da unidade no Windows (Explorador de Arquivos)"
+    [System.Windows.Controls.Grid]::SetColumn($letterBox, 1)
+    [void]$top.Children.Add($letterBox)
+    [void]$s.Children.Add($top)
     if ($Disk.Reasons) { [void]$s.Children.Add((New-WSText -Text ("Motivo: " + $Disk.Reasons) -Size 12 -Brush $brush -Wrap -Margin '0,0,0,8')) }
     if ($null -ne $Disk.Life) {
         $lr = New-WSWrap
@@ -703,17 +719,19 @@ function New-WSDiskCard {
         param($Text, $Icon, $Mode, $Tip, $Kind)
         $b = New-WSButton -Text $Text -Icon $Icon -Kind $Kind -Tag @{ Disk = $Disk; Mode = $Mode } -Margin '0,0,8,8' -ToolTip $Tip -OnClick { Start-WSDiskAction -Disk $this.Tag.Disk -Mode $this.Tag.Mode }
         $b.Padding = '10,6'
-        if ($vols.Count -eq 0) { $b.IsEnabled = $false; $b.ToolTip = "Este disco não tem partições com letra" }
         $b
     }
     $risk = $Disk.State -ne 'ok'
+    if ($vols.Count -eq 0) {
+        [void]$s.Children.Add((New-WSText -Text ("Sem letra de unidade: " + $(if ($Disk.MountNote) { $Disk.MountNote } else { "o Windows não montou nenhuma partição deste disco." }) + " Use Dar letra à unidade para o Windows montar as partições.") -Size 12 -Brush WarningBrush -Wrap -Margin '0,10,0,0'))
+        [void]$acts.Children.Add((& $mk "Dar letra à unidade" 0xE710 'Mount' "Coloca o disco online e dá letra às partições de dados" 'Primary'))
+    }
     if ($risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco, pulando o que não der para ler" 'Primary')) }
     [void]$acts.Children.Add((& $mk "Verificar erros" 0xE9D9 'Scan' "chkdsk /scan: só leitura, rápido e sem desmontar" 'Secondary'))
     [void]$acts.Children.Add((& $mk "Corrigir erros" 0xE90F 'Fix' "chkdsk /f: corrige o sistema de arquivos" 'Secondary'))
     [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados legíveis (demora horas em HDs grandes)" 'Secondary'))
     [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimização do Windows: TRIM no SSD, desfragmentação no HD" 'Secondary'))
     if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
-    if ($vols.Count) { [void]$s.Children.Add((New-WSText -Text ("Partições: " + ($vols -join ', ')) -Size 11.5 -Brush SubTextBrush -Margin '0,10,0,0')) }
     [void]$s.Children.Add($acts)
     $card.Child = $s
     return $card
@@ -723,7 +741,18 @@ function Start-WSDiskAction {
     param($Disk, [string]$Mode)
     $vols = (@($Disk.Volumes) -join ', ')
     $name = "$($Disk.Name) ($vols)"
+    if (@($Disk.Volumes).Count -eq 0 -and $Mode -ne 'Mount') {
+        if (-not (Confirm-WSAction -Message "Este disco está sem letra de unidade, então o Windows não consegue verificá-lo nem copiar os arquivos.`n`nQuer que o WINSPEED dê uma letra às partições agora? Depois é só clicar de novo." -Title $Disk.Name)) { return }
+        $Mode = 'Mount'
+    }
     switch ($Mode) {
+        'Mount' {
+            Start-WSJob -Name "Montando $($Disk.Name)" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Mount-WSDisk -Number $N } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Letters'] })[-1]
+                if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Dar letra à unidade" | Out-Null }
+                Update-WSHardwarePage
+            } | Out-Null
+        }
         'Scan' {
             Start-WSJob -Name "Verificando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Invoke-WSDiskCheck -Number $N -Mode Scan } -OnComplete {
                 $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]

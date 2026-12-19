@@ -1595,7 +1595,8 @@ function Get-WSDiskHealth {
         if ($errors -gt 0 -and $state -eq 'ok') { $state = 'warn'; $reasons += "$errors erro(s) de leitura/grava$([char]0x00E7)$([char]0x00E3)o n$([char]0x00E3)o corrigidos" }
         if ($temp -and $temp -ge 70) { if ($state -eq 'ok') { $state = 'warn' }; $reasons += "temperatura alta" }
         # Letras das particoes deste disco (para as acoes de correcao)
-        $vols = @(Get-Partition -DiskNumber ([int]$d.DeviceId) -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+        $vols = @(Get-WSDiskLetters -Number ([int]$d.DeviceId) -FriendlyName ([string]$d.FriendlyName) -Serial ([string]$d.SerialNumber))
+        $diskInfo = Get-WSDiskMountState -Number ([int]$d.DeviceId)
         $isSystem = $vols -contains $env:SystemDrive
         # Historico do contador de erros: o SMART nunca zera, o que importa e se continua subindo
         $trend = $null
@@ -1619,6 +1620,7 @@ function Get-WSDiskHealth {
         } catch { }
         [pscustomobject]@{
             Volumes   = [string[]]$vols
+            MountNote = $(if ($vols.Count -eq 0) { $diskInfo } else { $null })
             IsSystem  = $isSystem
             Trend     = $trend
             Number    = [int]$d.DeviceId
@@ -1808,6 +1810,68 @@ function Start-WSDiskScan {
 #  Acoes de correcao por disco
 # ---------------------------------------------------------------------------
 
+function Get-WSDiskLetters {
+    <#
+    .SYNOPSIS
+        Letras das unidades de um disco fisico. Usa o Storage (Get-Partition) e, se ele nao
+        achar nada (comum em gavetas USB), as associacoes do WMI Win32_DiskDrive -> particao -> unidade.
+    #>
+    param([int]$Number, [string]$FriendlyName, [string]$Serial)
+    $letters = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+    if ($letters.Count) { return $letters }
+    $drives = @(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)
+    $dd = $drives | Where-Object { $_.Index -eq $Number } | Select-Object -First 1
+    if (-not $dd -and $Serial) { $dd = $drives | Where-Object { "$($_.SerialNumber)".Trim() -eq $Serial.Trim() } | Select-Object -First 1 }
+    if (-not $dd -and $FriendlyName) { $dd = $drives | Where-Object { "$($_.Model)".Trim() -eq $FriendlyName.Trim() } | Select-Object -First 1 }
+    if (-not $dd) { return @() }
+    $out = @()
+    foreach ($part in (Get-CimAssociatedInstance -InputObject $dd -ResultClassName Win32_DiskPartition -ErrorAction SilentlyContinue)) {
+        foreach ($ld in (Get-CimAssociatedInstance -InputObject $part -ResultClassName Win32_LogicalDisk -ErrorAction SilentlyContinue)) { if ($ld.DeviceID) { $out += [string]$ld.DeviceID } }
+    }
+    return @($out | Select-Object -Unique)
+}
+
+function Get-WSDiskMountState {
+    <#
+    .SYNOPSIS
+        Explica por que um disco nao tem letra (offline, somente leitura, sem particao, particao RAW...).
+    #>
+    param([int]$Number)
+    $disk = Get-Disk -Number $Number -ErrorAction SilentlyContinue
+    if (-not $disk) { return "O Windows n$([char]0x00E3)o informou as parti$([char]0x00E7)$([char]0x00F5)es deste disco." }
+    if ($disk.IsOffline) { return "O disco est$([char]0x00E1) offline no Windows." }
+    $parts = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.Size -gt 100MB -and $_.Type -notin 'Reserved', 'System', 'Recovery' -and -not $_.IsSystem })
+    if ($parts.Count -eq 0) { return "O disco n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es de dados (pode estar vazio ou com a tabela de parti$([char]0x00E7)$([char]0x00F5)es danificada)." }
+    $raw = @($parts | Where-Object { -not (Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemType -or "$((Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemType)" -match 'Unknown|RAW' })
+    if ($raw.Count -eq $parts.Count) { return "A parti$([char]0x00E7)$([char]0x00E3)o est$([char]0x00E1) sem sistema de arquivos reconhecido (RAW). Pode ser dano no disco: n$([char]0x00E3)o formate se quiser recuperar os dados." }
+    return "A parti$([char]0x00E7)$([char]0x00E3)o existe, mas est$([char]0x00E1) sem letra de unidade."
+}
+
+function Mount-WSDisk {
+    <#
+    .SYNOPSIS
+        Coloca o disco online e da letra as particoes de dados que estao sem letra.
+    #>
+    param([Parameter(Mandatory)][int]$Number)
+    $ErrorActionPreference = 'Continue'
+    $done = New-Object System.Collections.Generic.List[string]
+    $disk = Get-Disk -Number $Number -ErrorAction SilentlyContinue
+    if (-not $disk) { throw "Disco $Number n$([char]0x00E3)o encontrado." }
+    if ($disk.IsOffline) { Set-Disk -Number $Number -IsOffline $false -ErrorAction SilentlyContinue; $done.Add("Disco colocado online.") }
+    if ($disk.IsReadOnly) { Set-Disk -Number $Number -IsReadOnly $false -ErrorAction SilentlyContinue; $done.Add("Prote$([char]0x00E7)$([char]0x00E3)o contra grava$([char]0x00E7)$([char]0x00E3)o removida.") }
+    Start-Sleep -Seconds 2
+    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.Size -gt 100MB -and $_.Type -notin 'Reserved', 'System', 'Recovery' -and -not $_.IsSystem -and -not ($_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$') })) {
+        try {
+            Add-PartitionAccessPath -DiskNumber $Number -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction Stop
+            $done.Add("Parti$([char]0x00E7)$([char]0x00E3)o $($p.PartitionNumber) recebeu letra.")
+        } catch { $done.Add("Parti$([char]0x00E7)$([char]0x00E3)o $($p.PartitionNumber): n$([char]0x00E3)o foi poss$([char]0x00ED)vel dar letra ($($_.Exception.Message)).") }
+    }
+    $letters = @(Get-WSDiskLetters -Number $Number)
+    if ($letters.Count) { $done.Add("Unidades dispon$([char]0x00ED)veis: " + ($letters -join ', ')); Write-WSLog "Disco $Number montado: $($letters -join ', ')" -Level OK }
+    else { $done.Add((Get-WSDiskMountState -Number $Number)) }
+    return [pscustomobject]@{ Results = [string[]]$done; Letters = [string[]]$letters }
+}
+
 function Get-WSChkdskSummary {
     param($Output)
     $keep = @($Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^\d+ (por cento|percent)|percent complete|^Progress|^Est.gio|^Stage' })
@@ -1825,7 +1889,7 @@ function Invoke-WSDiskCheck {
     #>
     param([Parameter(Mandatory)][int]$Number, [ValidateSet('Scan', 'Fix', 'Surface')][string]$Mode = 'Scan')
     $ErrorActionPreference = 'Continue'
-    $vols = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+    $vols = @(Get-WSDiskLetters -Number $Number)
     $results = New-Object System.Collections.Generic.List[string]
     $reboot = $false
     if ($vols.Count -eq 0) { $results.Add("O disco $Number n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es com letra para verificar."); return [pscustomobject]@{ Results = [string[]]$results; Reboot = $false; Problems = $false } }
@@ -1880,9 +1944,9 @@ function Optimize-WSDisk {
     $disk = Get-PhysicalDisk | Where-Object { [int]$_.DeviceId -eq $Number } | Select-Object -First 1
     $ssd = [string]$disk.MediaType -in '4', 'SSD' -or [string]$disk.BusType -in '17', 'NVMe'
     $results = New-Object System.Collections.Generic.List[string]
-    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' })) {
-        $v = "$($p.DriveLetter):"
-        $fs = (Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue).FileSystemType
+    foreach ($v in (Get-WSDiskLetters -Number $Number)) {
+        $p = [pscustomobject]@{ DriveLetter = $v[0] }
+        $fs = (Get-Volume -DriveLetter $v[0] -ErrorAction SilentlyContinue).FileSystemType
         if ("$fs" -notmatch 'NTFS|ReFS') { $results.Add("${v}: sistema de arquivos $fs n$([char]0x00E3)o precisa de otimiza$([char]0x00E7)$([char]0x00E3)o."); continue }
         Set-WSStatus -Text $(if ($ssd) { "TRIM em $v" } else { "Desfragmentando $v (pode demorar)" }) -Percent -1
         try {
@@ -1912,7 +1976,7 @@ function Backup-WSDiskFiles {
     if ($destDisk -eq $Number) { throw "O destino est$([char]0x00E1) no mesmo disco. Escolha uma pasta em outro disco." }
     $stamp = Get-Date -Format 'yyyy-MM-dd_HHmm'
     $copied = New-Object System.Collections.Generic.List[string]
-    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' })) {
+    foreach ($p in (Get-WSDiskLetters -Number $Number | ForEach-Object { [pscustomobject]@{ DriveLetter = $_[0] } })) {
         $src = if ("$($p.DriveLetter):" -eq $env:SystemDrive) { "$env:SystemDrive\Users" } else { "$($p.DriveLetter):\" }
         $dst = Join-Path $Destination ("Backup_{0}_{1}" -f $p.DriveLetter, $stamp)
         Set-WSStatus -Text "Copiando $src para $dst" -Percent -1
@@ -6115,12 +6179,28 @@ function New-WSDiskCard {
     $label = switch ($Disk.State) { 'bad' { "Problema" } 'warn' { "Aten$([char]0x00E7)$([char]0x00E3)o" } default { "Saud$([char]0x00E1)vel" } }
     $card = New-WSCard -Padding '18,16' -Margin '0,0,12,12'
     $s = New-WSStack
+    $top = New-Object System.Windows.Controls.Grid
+    $tc0 = New-Object System.Windows.Controls.ColumnDefinition; $tc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $tc1 = New-Object System.Windows.Controls.ColumnDefinition; $tc1.Width = [System.Windows.GridLength]::Auto
+    [void]$top.ColumnDefinitions.Add($tc0); [void]$top.ColumnDefinitions.Add($tc1)
+    $left = New-WSStack
     $head = New-WSWrap -Margin '0,0,0,4'
     [void]$head.Children.Add((New-WSIcon -Code 0xEDA2 -Size 18 -Brush $brush -Margin '0,0,10,0'))
     [void]$head.Children.Add((New-WSText -Text $Disk.Name -Size 15 -Weight SemiBold))
     [void]$head.Children.Add((New-WSBadge -Text $label -Brush $brush))
-    [void]$s.Children.Add($head)
-    [void]$s.Children.Add((New-WSText -Text ("{0}  |  {1}  |  {2} GB  |  disco {3}" -f $Disk.Media, $Disk.Bus, $Disk.SizeGB, $Disk.Number) -Size 12 -Brush SubTextBrush -Margin '28,0,0,10'))
+    [void]$left.Children.Add($head)
+    [void]$left.Children.Add((New-WSText -Text ("{0}  |  {1}  |  {2} GB  |  disco {3}" -f $Disk.Media, $Disk.Bus, $Disk.SizeGB, $Disk.Number) -Size 12 -Brush SubTextBrush -Margin '28,0,0,10'))
+    [void]$top.Children.Add($left)
+    # Letra(s) da unidade em destaque
+    $lt = if (@($Disk.Volumes).Count) { (@($Disk.Volumes) -join ' ') } else { "sem letra" }
+    $letterBox = New-Object System.Windows.Controls.Border
+    $letterBox.CornerRadius = 8; $letterBox.Padding = '12,4'; $letterBox.BorderThickness = 1; $letterBox.VerticalAlignment = 'Top'; $letterBox.Margin = '10,0,0,0'
+    $letterBox.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $(if (@($Disk.Volumes).Count) { 'AccentBrush' } else { 'WarningBrush' }))
+    $letterBox.Child = (New-WSText -Text $lt -Size $(if (@($Disk.Volumes).Count) { 20 } else { 12.5 }) -Weight Bold -Brush $(if (@($Disk.Volumes).Count) { 'AccentBrush' } else { 'WarningBrush' }))
+    $letterBox.ToolTip = "Letra da unidade no Windows (Explorador de Arquivos)"
+    [System.Windows.Controls.Grid]::SetColumn($letterBox, 1)
+    [void]$top.Children.Add($letterBox)
+    [void]$s.Children.Add($top)
     if ($Disk.Reasons) { [void]$s.Children.Add((New-WSText -Text ("Motivo: " + $Disk.Reasons) -Size 12 -Brush $brush -Wrap -Margin '0,0,0,8')) }
     if ($null -ne $Disk.Life) {
         $lr = New-WSWrap
@@ -6176,17 +6256,19 @@ function New-WSDiskCard {
         param($Text, $Icon, $Mode, $Tip, $Kind)
         $b = New-WSButton -Text $Text -Icon $Icon -Kind $Kind -Tag @{ Disk = $Disk; Mode = $Mode } -Margin '0,0,8,8' -ToolTip $Tip -OnClick { Start-WSDiskAction -Disk $this.Tag.Disk -Mode $this.Tag.Mode }
         $b.Padding = '10,6'
-        if ($vols.Count -eq 0) { $b.IsEnabled = $false; $b.ToolTip = "Este disco n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es com letra" }
         $b
     }
     $risk = $Disk.State -ne 'ok'
+    if ($vols.Count -eq 0) {
+        [void]$s.Children.Add((New-WSText -Text ("Sem letra de unidade: " + $(if ($Disk.MountNote) { $Disk.MountNote } else { "o Windows n$([char]0x00E3)o montou nenhuma parti$([char]0x00E7)$([char]0x00E3)o deste disco." }) + " Use Dar letra $([char]0x00E0) unidade para o Windows montar as parti$([char]0x00E7)$([char]0x00F5)es.") -Size 12 -Brush WarningBrush -Wrap -Margin '0,10,0,0'))
+        [void]$acts.Children.Add((& $mk "Dar letra $([char]0x00E0) unidade" 0xE710 'Mount' "Coloca o disco online e d$([char]0x00E1) letra $([char]0x00E0)s parti$([char]0x00E7)$([char]0x00F5)es de dados" 'Primary'))
+    }
     if ($risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco, pulando o que n$([char]0x00E3)o der para ler" 'Primary')) }
     [void]$acts.Children.Add((& $mk "Verificar erros" 0xE9D9 'Scan' "chkdsk /scan: s$([char]0x00F3) leitura, r$([char]0x00E1)pido e sem desmontar" 'Secondary'))
     [void]$acts.Children.Add((& $mk "Corrigir erros" 0xE90F 'Fix' "chkdsk /f: corrige o sistema de arquivos" 'Secondary'))
     [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados leg$([char]0x00ED)veis (demora horas em HDs grandes)" 'Secondary'))
     [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimiza$([char]0x00E7)$([char]0x00E3)o do Windows: TRIM no SSD, desfragmenta$([char]0x00E7)$([char]0x00E3)o no HD" 'Secondary'))
     if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
-    if ($vols.Count) { [void]$s.Children.Add((New-WSText -Text ("Parti$([char]0x00E7)$([char]0x00F5)es: " + ($vols -join ', ')) -Size 11.5 -Brush SubTextBrush -Margin '0,10,0,0')) }
     [void]$s.Children.Add($acts)
     $card.Child = $s
     return $card
@@ -6196,7 +6278,18 @@ function Start-WSDiskAction {
     param($Disk, [string]$Mode)
     $vols = (@($Disk.Volumes) -join ', ')
     $name = "$($Disk.Name) ($vols)"
+    if (@($Disk.Volumes).Count -eq 0 -and $Mode -ne 'Mount') {
+        if (-not (Confirm-WSAction -Message "Este disco est$([char]0x00E1) sem letra de unidade, ent$([char]0x00E3)o o Windows n$([char]0x00E3)o consegue verific$([char]0x00E1)-lo nem copiar os arquivos.`n`nQuer que o WINSPEED d$([char]0x00EA) uma letra $([char]0x00E0)s parti$([char]0x00E7)$([char]0x00F5)es agora? Depois $([char]0x00E9) s$([char]0x00F3) clicar de novo." -Title $Disk.Name)) { return }
+        $Mode = 'Mount'
+    }
     switch ($Mode) {
+        'Mount' {
+            Start-WSJob -Name "Montando $($Disk.Name)" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Mount-WSDisk -Number $N } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Letters'] })[-1]
+                if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Dar letra $([char]0x00E0) unidade" | Out-Null }
+                Update-WSHardwarePage
+            } | Out-Null
+        }
         'Scan' {
             Start-WSJob -Name "Verificando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Invoke-WSDiskCheck -Number $N -Mode Scan } -OnComplete {
                 $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
