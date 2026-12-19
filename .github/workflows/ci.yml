@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Sonda
+        run: bash tools/probe.sh || true
       - name: Validar configuracoes e scripts
         shell: pwsh
         run: ./tools/Test-Config.ps1
