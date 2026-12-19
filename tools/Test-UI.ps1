@@ -171,6 +171,13 @@ foreach ($check in @(
         @{ N = 'Get-WSNetAdapters'; S = { @(Get-WSNetAdapters) } },
         @{ N = 'Invoke-WSDiskCheck Scan'; S = { $r = Invoke-WSDiskCheck -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Mode Scan; if (-not $r.Results) { throw 'sem resultado' }; $r.Results -join ' ; ' } },
         @{ N = 'Backup-WSDiskFiles (mesmo disco)'; S = { try { Backup-WSDiskFiles -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Destination "$env:SystemDrive\ws_bk"; throw 'aceitou destino no mesmo disco' } catch { if ($_.Exception.Message -match 'aceitou') { throw }; 'recusou o mesmo disco' } } },
+        @{ N = 'Get-WSWindowsReleases'; S = {
+                $r11 = @(Get-WSWindowsReleases -Product 11); $r10 = @(Get-WSWindowsReleases -Product 10)
+                if ($r11.Count -lt 2 -or $r10.Count -lt 1) { throw "tabela da Microsoft nao lida (11: $($r11.Count), 10: $($r10.Count))" }
+                (($r11 + $r10) | ForEach-Object { "$($_.Version)=$($_.LatestBuild) ($($_.Available))" }) -join ' ; '
+            } },
+        @{ N = 'Get-WSWindowsUpgradeStatus'; S = { $u = Get-WSWindowsUpgradeStatus; "$($u.State): $($u.Summary)" } },
+        @{ N = 'Test-WSWindows11Ready'; S = { $t = Test-WSWindows11Ready; "pronto=$($t.Ready) veredito=$($t.Verdict) $($t.Issues -join '; ') livre=$($t.FreeGB)GB" } },
         @{ N = 'Get-WSDiskLetters'; S = {
                 $n = [int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber
                 $l = @(Get-WSDiskLetters -Number $n); if ($l -notcontains $env:SystemDrive) { throw "nao achou $env:SystemDrive no disco $n" }

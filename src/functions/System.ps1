@@ -384,8 +384,11 @@ function Get-WSSystemInfo {
         $info.CPUDetail = "$($cpu.NumberOfCores) núcleos / $($cpu.NumberOfLogicalProcessors) threads"
     } catch { }
     try {
-        $gpu = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } | Select-Object -First 1
-        if (-not $gpu) { $gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1 }
+        # Ignora adaptadores virtuais (monitor indireto "MS Idd", acesso remoto, espelhamento)
+        $all = @(Get-CimInstance Win32_VideoController)
+        $real = @($all | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta|Idd|Indirect|Mirror|DisplayLink|Citrix|VNC|spacedesk|Splashtop|Duet|Sunshine|Hyper-V' })
+        $gpu = $real | Sort-Object @{ Expression = { if ($_.Name -match 'NVIDIA|AMD|Radeon|Intel|Arc') { 0 } else { 1 } } }, @{ Expression = { -[double]$_.AdapterRAM } } | Select-Object -First 1
+        if (-not $gpu) { $gpu = $all | Select-Object -First 1 }
         $info.GPU = $gpu.Name
         $info.GPUDetail = "Driver $($gpu.DriverVersion)"
     } catch { }

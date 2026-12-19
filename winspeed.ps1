@@ -3456,8 +3456,11 @@ function Get-WSSystemInfo {
         $info.CPUDetail = "$($cpu.NumberOfCores) n$([char]0x00FA)cleos / $($cpu.NumberOfLogicalProcessors) threads"
     } catch { }
     try {
-        $gpu = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } | Select-Object -First 1
-        if (-not $gpu) { $gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1 }
+        # Ignora adaptadores virtuais (monitor indireto "MS Idd", acesso remoto, espelhamento)
+        $all = @(Get-CimInstance Win32_VideoController)
+        $real = @($all | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta|Idd|Indirect|Mirror|DisplayLink|Citrix|VNC|spacedesk|Splashtop|Duet|Sunshine|Hyper-V' })
+        $gpu = $real | Sort-Object @{ Expression = { if ($_.Name -match 'NVIDIA|AMD|Radeon|Intel|Arc') { 0 } else { 1 } } }, @{ Expression = { -[double]$_.AdapterRAM } } | Select-Object -First 1
+        if (-not $gpu) { $gpu = $all | Select-Object -First 1 }
         $info.GPU = $gpu.Name
         $info.GPUDetail = "Driver $($gpu.DriverVersion)"
     } catch { }
@@ -3799,6 +3802,169 @@ function Set-WSStoreSearch {
             Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel bloquear $path : $($_.Exception.Message)" -Level WARN
         }
     }
+}
+
+#endregion
+
+#region WindowsUpgrade.ps1
+# ============================================================================
+#  Versao do Windows: compara com a ultima publicada pela Microsoft e atualiza
+# ============================================================================
+
+function Get-WSWindowsReleases {
+    <#
+    .SYNOPSIS
+        Le a tabela oficial "Windows release health" (versoes, data e ultima build).
+    #>
+    param([ValidateSet('11', '10')][string]$Product = '11')
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $url = if ($Product -eq '11') { 'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information' } else { 'https://learn.microsoft.com/en-us/windows/release-health/release-information' }
+    $html = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 40 -ErrorAction Stop).Content
+    $t0 = $html.IndexOf('<table'); $t1 = $html.IndexOf('</table>', $t0)
+    if ($t0 -lt 0 -or $t1 -lt 0) { throw "P$([char]0x00E1)gina da Microsoft mudou de formato" }
+    $table = $html.Substring($t0, $t1 - $t0)
+    foreach ($row in [regex]::Matches($table, '<tr[^>]*>(.*?)</tr>', 'Singleline')) {
+        $cells = @([regex]::Matches($row.Groups[1].Value, '<td[^>]*>(.*?)</td>', 'Singleline') | ForEach-Object { ([regex]::Replace($_.Groups[1].Value, '<[^>]+>', '')).Trim() })
+        if ($cells.Count -lt 8) { continue }
+        $build = $cells[7]
+        if ($build -notmatch '^(\d+)\.(\d+)$') { continue }
+        $o = New-Object PSObject
+        $o | Add-Member -NotePropertyName Version -NotePropertyValue $cells[0]
+        $o | Add-Member -NotePropertyName Available -NotePropertyValue $cells[2]
+        $o | Add-Member -NotePropertyName EndHome -NotePropertyValue $cells[3]
+        $o | Add-Member -NotePropertyName Build -NotePropertyValue ([int]$Matches[1])
+        $o | Add-Member -NotePropertyName Revision -NotePropertyValue ([int]$Matches[2])
+        $o | Add-Member -NotePropertyName LatestBuild -NotePropertyValue $build
+        $o
+    }
+}
+
+function Test-WSWindows11Ready {
+    <#
+    .SYNOPSIS
+        Confere os requisitos do Windows 11. Usa primeiro o veredito do proprio Windows
+        (avaliador de compatibilidade) e completa com TPM, UEFI/Secure Boot, RAM e disco.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $issues = New-Object System.Collections.Generic.List[string]
+    $verdict = $null
+    try {
+        $base = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators'
+        $k = Get-ChildItem $base -ErrorAction Stop | Sort-Object PSChildName | Select-Object -Last 1
+        $p = Get-ItemProperty $k.PSPath
+        if ($p.UpgEx) { $verdict = [string]$p.UpgEx }
+        if ($p.RedReason -and $p.RedReason -ne 'None') {
+            foreach ($r in ([string]$p.RedReason -split '\s+')) {
+                $txt = switch ($r) { 'TPM' { "TPM 2.0 ausente ou desativado" } 'CpuFms' { "Processador fora da lista do Windows 11" } 'CpuModel' { "Processador fora da lista do Windows 11" } 'UefiSecureBoot' { "Inicializa$([char]0x00E7)$([char]0x00E3)o segura (Secure Boot) ou UEFI desligados" } 'Memory' { "Menos de 4 GB de RAM" } 'SystemDriveSize' { "Disco do sistema menor que 64 GB" } 'SSE42' { "Processador sem SSE4.2" } 'PopCnt' { "Processador sem POPCNT" } default { $r } }
+                if ($txt -and -not $issues.Contains($txt)) { $issues.Add($txt) }
+            }
+        }
+    } catch { }
+    try {
+        $tpm = Get-CimInstance -Namespace root\cimv2\security\microsofttpm -ClassName Win32_Tpm -ErrorAction Stop
+        if (-not $tpm -or "$($tpm.SpecVersion)" -notmatch '^2\.0') { if (-not $issues.Contains("TPM 2.0 ausente ou desativado")) { $issues.Add("TPM 2.0 ausente ou desativado") } }
+    } catch { }
+    if ($env:firmware_type -and $env:firmware_type -ne 'UEFI') { $issues.Add("O PC inicia no modo Legacy/BIOS (precisa de UEFI)") }
+    $ram = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+    if ($ram -lt 3.8GB) { $issues.Add("Menos de 4 GB de RAM") }
+    $free = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'").FreeSpace
+    $space = $free -ge 20GB
+    return [pscustomobject]@{ Ready = ($issues.Count -eq 0 -and $verdict -ne 'Red'); Verdict = $verdict; Issues = [string[]]$issues; FreeGB = [Math]::Round($free / 1GB); EnoughSpace = $space }
+}
+
+function Get-WSWindowsUpgradeStatus {
+    <#
+    .SYNOPSIS
+        Diz se ha build (atualizacao mensal) ou versao (ex.: 25H2 -> 26H2) mais nova para este PC.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $build = [int]$cv.CurrentBuildNumber; $ubr = [int]$cv.UBR
+    $isWin11 = $build -ge 22000
+    $r = New-Object PSObject
+    foreach ($n in 'Product', 'Version', 'Build', 'Current', 'Latest', 'NewVersion', 'NewVersionBuild', 'NewRevision', 'EndOfSupport', 'Ready', 'Issues', 'EnoughSpace', 'FreeGB', 'Error', 'State', 'Summary') { $r | Add-Member -NotePropertyName $n -NotePropertyValue $null }
+    $r.Product = if ($isWin11) { '11' } else { '10' }
+    $r.Version = [string]$cv.DisplayVersion
+    $r.Build = $build
+    $r.Current = "$build.$ubr"
+    if ([string]$cv.EditionID -match 'LTSC|EnterpriseS|IoT') { $r.State = 'ltsc'; $r.Summary = "Edi$([char]0x00E7)$([char]0x00E3)o LTSC: s$([char]0x00F3) recebe atualiza$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a, sem vers$([char]0x00F5)es novas."; return $r }
+    try { $rel = @(Get-WSWindowsReleases -Product $r.Product) } catch { $r.Error = $_.Exception.Message; $r.State = 'error'; $r.Summary = "N$([char]0x00E3)o foi poss$([char]0x00ED)vel consultar a Microsoft agora."; return $r }
+    $mine = $rel | Where-Object { $_.Build -eq $build } | Select-Object -First 1
+    if ($mine) {
+        $r.Latest = $mine.LatestBuild
+        if ($mine.Revision -gt $ubr) { $r.NewRevision = $mine.LatestBuild }
+        $r.EndOfSupport = $mine.EndHome
+    }
+    $myDate = if ($mine) { $mine.Available } else { '0000' }
+    $newer = @($rel | Where-Object { $_.Available -gt $myDate -and $_.Build -ne $build } | Sort-Object Available -Descending)
+    $ready = $null
+    if ($newer.Count) {
+        $r.NewVersion = $newer[0].Version
+        $r.NewVersionBuild = $newer[0].LatestBuild
+    }
+    if (-not $isWin11) {
+        $ready = Test-WSWindows11Ready
+        $r.NewVersion = "Windows 11"
+        $r.NewVersionBuild = $null
+    } elseif ($r.NewVersion) { $ready = Test-WSWindows11Ready }
+    if ($ready) { $r.Ready = $ready.Ready; $r.Issues = $ready.Issues; $r.EnoughSpace = $ready.EnoughSpace; $r.FreeGB = $ready.FreeGB }
+    if ($r.NewVersion -and $r.Ready) { $r.State = 'feature'; $r.Summary = "Nova vers$([char]0x00E3)o dispon$([char]0x00ED)vel: $($r.NewVersion)" + $(if ($r.NewVersionBuild) { " (build $($r.NewVersionBuild))" }) }
+    elseif ($r.NewVersion) { $r.State = 'incompatible'; $r.Summary = "$($r.NewVersion) dispon$([char]0x00ED)vel, mas este PC n$([char]0x00E3)o atende: " + ($r.Issues -join '; ') }
+    elseif ($r.NewRevision) { $r.State = 'cumulative'; $r.Summary = "Atualiza$([char]0x00E7)$([char]0x00E3)o dispon$([char]0x00ED)vel: build $($r.NewRevision)" }
+    else { $r.State = 'current'; $r.Summary = "Atualizado: $([char]0x00FA)ltima build da $($r.Version) ($($r.Latest))" }
+    if ($r.State -eq 'incompatible' -and $r.NewRevision) { $r.Summary += ". Atualiza$([char]0x00E7)$([char]0x00E3)o mensal dispon$([char]0x00ED)vel: build $($r.NewRevision)" }
+    return $r
+}
+
+function Install-WSWindowsUpdates {
+    <#
+    .SYNOPSIS
+        Baixa e instala as atualizacoes de software pendentes do Windows Update
+        (atualizacao cumulativa mensal, .NET, Defender), sem drivers e sem as opcionais de visualizacao.
+    #>
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    Set-WSStatus -Text "Procurando atualiza$([char]0x00E7)$([char]0x00F5)es do Windows" -Percent -1
+    Write-WSLog "Procurando atualiza$([char]0x00E7)$([char]0x00F5)es do Windows..."
+    $res = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
+    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $res.Updates) {
+        if ($u.BrowseOnly) { continue }
+        if (-not $u.EulaAccepted) { $u.AcceptEula() }
+        [void]$coll.Add($u); Write-WSLog "  $($u.Title)"
+    }
+    if ($coll.Count -eq 0) { Write-WSLog "Nenhuma atualiza$([char]0x00E7)$([char]0x00E3)o pendente no Windows Update." -Level OK; return [pscustomobject]@{ Installed = 0; Total = 0; Reboot = $false; Titles = @() } }
+    Set-WSStatus -Text "Baixando $($coll.Count) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es)" -Percent -1
+    $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
+    Set-WSStatus -Text "Instalando $($coll.Count) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es)" -Percent -1
+    $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
+    $out = $inst.Install()
+    $ok = 0; $titles = @()
+    for ($i = 0; $i -lt $coll.Count; $i++) { if ($out.GetUpdateResult($i).ResultCode -in 2, 3) { $ok++; $titles += $coll.Item($i).Title } }
+    if ($out.RebootRequired) { $sync.RestartNeeded = $true }
+    Write-WSLog "$ok de $($coll.Count) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es) instaladas." -Level OK
+    return [pscustomobject]@{ Installed = $ok; Total = $coll.Count; Reboot = [bool]$out.RebootRequired; Titles = [string[]]$titles }
+}
+
+function Start-WSWindowsUpgradeAssistant {
+    <#
+    .SYNOPSIS
+        Baixa o Assistente de Instalacao do Windows 11 (oficial da Microsoft) e abre.
+        Ele instala a versao mais nova mantendo arquivos e programas.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $file = Join-Path $sync.dir 'Windows11InstallationAssistant.exe'
+    Write-WSLog "Baixando o Assistente de Instala$([char]0x00E7)$([char]0x00E3)o do Windows 11 (Microsoft)..."
+    Save-WSDownload -Url 'https://go.microsoft.com/fwlink/?linkid=2171764' -Path $file
+    $sig = Get-AuthenticodeSignature -FilePath $file
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
+        Remove-Item $file -Force -ErrorAction SilentlyContinue
+        throw "A assinatura digital do assistente n$([char]0x00E3)o confere. Download descartado."
+    }
+    Start-Process -FilePath $file
+    Write-WSLog "Assistente aberto. Siga as telas dele: a instala$([char]0x00E7)$([char]0x00E3)o mant$([char]0x00E9)m arquivos e programas e reinicia o PC algumas vezes." -Level OK
+    return $true
 }
 
 #endregion
@@ -4231,6 +4397,7 @@ function New-WSStatCard {
     [void]$stack.Children.Add($detail)
     $sync.Home["$Key.Value"] = $value
     $sync.Home["$Key.Detail"] = $detail
+    $sync.Home["$Key.Stack"] = $stack
     if ($WithBar) {
         $bar = New-Object System.Windows.Controls.ProgressBar
         $bar.Margin = '0,8,0,0'; $bar.Height = 6; $bar.Maximum = 100
@@ -4330,6 +4497,7 @@ function Build-WSHomePage {
             }))
     [void]$body.Children.Add($wrap)
     Update-WSHomeInfoAsync
+    Update-WSWindowsUpgradeAsync
     Update-WSHealthAsync
 }
 
@@ -4535,6 +4703,61 @@ function Update-WSHomeInfoAsync {
         $h['PC.Value'].ToolTip = $h['PC.Value'].Text
         $h['PC.Detail'].Text = "Ligado h$([char]0x00E1) $($info.Uptime)"
         if ($info.PowerPlan) { $h['PC.Detail'].Text += " - energia: $($info.PowerPlan)" }
+    } | Out-Null
+}
+
+function Update-WSWindowsUpgradeAsync {
+    $st = $sync.Home['OS.Stack']
+    if (-not $st) { return }
+    if (-not $sync.Home['OS.Upgrade']) {
+        $box = New-WSStack -Margin '0,8,0,0'
+        [void]$st.Children.Add($box)
+        $sync.Home['OS.Upgrade'] = $box
+    }
+    $box = $sync.Home['OS.Upgrade']
+    $box.Children.Clear()
+    [void]$box.Children.Add((New-WSText -Text "Procurando vers$([char]0x00E3)o mais nova..." -Size 11.5 -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Verificando vers$([char]0x00E3)o do Windows" -ScriptBlock { Get-WSWindowsUpgradeStatus } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['State'] })[-1]
+        $box = $sync.Home['OS.Upgrade']
+        $box.Children.Clear()
+        if (-not $r) { return }
+        $sync.WindowsUpgrade = $r
+        $brush = switch ($r.State) { 'current' { 'SuccessBrush' } { $_ -in 'feature', 'cumulative' } { 'AccentBrush' } 'incompatible' { 'WarningBrush' } default { 'SubTextBrush' } }
+        [void]$box.Children.Add((New-WSText -Text $r.Summary -Size 11.5 -Brush $brush -Wrap))
+        if ($r.EndOfSupport -and $r.EndOfSupport -match '^\d{4}-\d{2}-\d{2}$') {
+            [void]$box.Children.Add((New-WSText -Text ("Esta vers$([char]0x00E3)o recebe atualiza$([char]0x00E7)$([char]0x00F5)es at$([char]0x00E9) " + ([datetime]$r.EndOfSupport).ToString('dd/MM/yyyy')) -Size 11 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'))
+        } elseif ($r.EndOfSupport -match 'End of') {
+            [void]$box.Children.Add((New-WSText -Text "Esta vers$([char]0x00E3)o n$([char]0x00E3)o recebe mais atualiza$([char]0x00E7)$([char]0x00F5)es nas edi$([char]0x00E7)$([char]0x00F5)es Home e Pro." -Size 11 -Brush WarningBrush -Wrap -Margin '0,2,0,0'))
+        }
+        if ($r.State -in 'feature', 'cumulative' -or ($r.State -eq 'incompatible' -and $r.NewRevision)) {
+            $txt = if ($r.State -eq 'feature') { "Atualizar para $($r.NewVersion)" } else { "Instalar atualiza$([char]0x00E7)$([char]0x00E3)o" }
+            $b = New-WSButton -Text $txt -Icon 0xE896 -Kind Primary -Margin '0,6,0,0' -OnClick { Start-WSWindowsUpgrade }
+            $b.Padding = '10,5'; $b.HorizontalAlignment = 'Left'
+            [void]$box.Children.Add($b)
+        }
+    } | Out-Null
+}
+
+function Start-WSWindowsUpgrade {
+    $r = $sync.WindowsUpgrade
+    if (-not $r) { return }
+    if ($r.State -eq 'feature') {
+        $msg = "Atualizar o Windows $($r.Product) $($r.Version) para $($r.NewVersion).`n`nO WINSPEED baixa o Assistente de Instala$([char]0x00E7)$([char]0x00E3)o oficial da Microsoft e abre. Ele mant$([char]0x00E9)m seus arquivos, programas e configura$([char]0x00E7)$([char]0x00F5)es, leva de 30 minutos a 2 horas e reinicia o PC algumas vezes.`n`nAntes: crie um ponto de restaura$([char]0x00E7)$([char]0x00E3)o (A$([char]0x00E7)$([char]0x00F5)es r$([char]0x00E1)pidas) e deixe o notebook na tomada."
+        if (-not $r.EnoughSpace) { $msg += "`n`nAten$([char]0x00E7)$([char]0x00E3)o: s$([char]0x00F3) h$([char]0x00E1) $($r.FreeGB) GB livres no $env:SystemDrive. A atualiza$([char]0x00E7)$([char]0x00E3)o precisa de uns 20 GB; fa$([char]0x00E7)a a Limpeza antes." }
+        if (-not (Confirm-WSAction -Message ($msg + "`n`nContinuar?") -Title "Atualizar o Windows")) { return }
+        Start-WSJob -Name "Baixando o Assistente de Instala$([char]0x00E7)$([char]0x00E3)o do Windows" -ScriptBlock { Start-WSWindowsUpgradeAssistant } -OnComplete {
+            Show-WSMessage -Message "O Assistente de Instala$([char]0x00E7)$([char]0x00E3)o do Windows foi aberto. Siga as telas dele; voc$([char]0x00EA) pode continuar usando o PC enquanto ele baixa." -Title "Atualizar o Windows" | Out-Null
+        } | Out-Null
+        return
+    }
+    if (-not (Confirm-WSAction -Message "Baixar e instalar as atualiza$([char]0x00E7)$([char]0x00F5)es pendentes do Windows Update (inclui a build $($r.NewRevision)). Pode levar alguns minutos e pedir para reiniciar.`n`nContinuar?" -Title "Atualizar o Windows")) { return }
+    Start-WSJob -Name "Instalando atualiza$([char]0x00E7)$([char]0x00F5)es do Windows" -ScriptBlock { Install-WSWindowsUpdates } -OnComplete {
+        $u = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Installed'] })[-1]
+        if (-not $u) { return }
+        $msg = if ($u.Total -eq 0) { "O Windows Update ainda n$([char]0x00E3)o liberou a atualiza$([char]0x00E7)$([char]0x00E3)o para este PC (a Microsoft libera aos poucos). Tente de novo mais tarde." } else { "$($u.Installed) de $($u.Total) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es) instaladas." + $(if ($u.Reboot) { "`n`nReinicie o computador para concluir." }) }
+        Show-WSMessage -Message $msg -Title "Atualizar o Windows" | Out-Null
+        Update-WSWindowsUpgradeAsync
     } | Out-Null
 }
 

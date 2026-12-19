@@ -25,6 +25,7 @@ function New-WSStatCard {
     [void]$stack.Children.Add($detail)
     $sync.Home["$Key.Value"] = $value
     $sync.Home["$Key.Detail"] = $detail
+    $sync.Home["$Key.Stack"] = $stack
     if ($WithBar) {
         $bar = New-Object System.Windows.Controls.ProgressBar
         $bar.Margin = '0,8,0,0'; $bar.Height = 6; $bar.Maximum = 100
@@ -124,6 +125,7 @@ function Build-WSHomePage {
             }))
     [void]$body.Children.Add($wrap)
     Update-WSHomeInfoAsync
+    Update-WSWindowsUpgradeAsync
     Update-WSHealthAsync
 }
 
@@ -329,6 +331,61 @@ function Update-WSHomeInfoAsync {
         $h['PC.Value'].ToolTip = $h['PC.Value'].Text
         $h['PC.Detail'].Text = "Ligado há $($info.Uptime)"
         if ($info.PowerPlan) { $h['PC.Detail'].Text += " - energia: $($info.PowerPlan)" }
+    } | Out-Null
+}
+
+function Update-WSWindowsUpgradeAsync {
+    $st = $sync.Home['OS.Stack']
+    if (-not $st) { return }
+    if (-not $sync.Home['OS.Upgrade']) {
+        $box = New-WSStack -Margin '0,8,0,0'
+        [void]$st.Children.Add($box)
+        $sync.Home['OS.Upgrade'] = $box
+    }
+    $box = $sync.Home['OS.Upgrade']
+    $box.Children.Clear()
+    [void]$box.Children.Add((New-WSText -Text "Procurando versão mais nova..." -Size 11.5 -Brush SubTextBrush))
+    Start-WSJob -Background -Name "Verificando versão do Windows" -ScriptBlock { Get-WSWindowsUpgradeStatus } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['State'] })[-1]
+        $box = $sync.Home['OS.Upgrade']
+        $box.Children.Clear()
+        if (-not $r) { return }
+        $sync.WindowsUpgrade = $r
+        $brush = switch ($r.State) { 'current' { 'SuccessBrush' } { $_ -in 'feature', 'cumulative' } { 'AccentBrush' } 'incompatible' { 'WarningBrush' } default { 'SubTextBrush' } }
+        [void]$box.Children.Add((New-WSText -Text $r.Summary -Size 11.5 -Brush $brush -Wrap))
+        if ($r.EndOfSupport -and $r.EndOfSupport -match '^\d{4}-\d{2}-\d{2}$') {
+            [void]$box.Children.Add((New-WSText -Text ("Esta versão recebe atualizações até " + ([datetime]$r.EndOfSupport).ToString('dd/MM/yyyy')) -Size 11 -Brush SubTextBrush -Wrap -Margin '0,2,0,0'))
+        } elseif ($r.EndOfSupport -match 'End of') {
+            [void]$box.Children.Add((New-WSText -Text "Esta versão não recebe mais atualizações nas edições Home e Pro." -Size 11 -Brush WarningBrush -Wrap -Margin '0,2,0,0'))
+        }
+        if ($r.State -in 'feature', 'cumulative' -or ($r.State -eq 'incompatible' -and $r.NewRevision)) {
+            $txt = if ($r.State -eq 'feature') { "Atualizar para $($r.NewVersion)" } else { "Instalar atualização" }
+            $b = New-WSButton -Text $txt -Icon 0xE896 -Kind Primary -Margin '0,6,0,0' -OnClick { Start-WSWindowsUpgrade }
+            $b.Padding = '10,5'; $b.HorizontalAlignment = 'Left'
+            [void]$box.Children.Add($b)
+        }
+    } | Out-Null
+}
+
+function Start-WSWindowsUpgrade {
+    $r = $sync.WindowsUpgrade
+    if (-not $r) { return }
+    if ($r.State -eq 'feature') {
+        $msg = "Atualizar o Windows $($r.Product) $($r.Version) para $($r.NewVersion).`n`nO WINSPEED baixa o Assistente de Instalação oficial da Microsoft e abre. Ele mantém seus arquivos, programas e configurações, leva de 30 minutos a 2 horas e reinicia o PC algumas vezes.`n`nAntes: crie um ponto de restauração (Ações rápidas) e deixe o notebook na tomada."
+        if (-not $r.EnoughSpace) { $msg += "`n`nAtenção: só há $($r.FreeGB) GB livres no $env:SystemDrive. A atualização precisa de uns 20 GB; faça a Limpeza antes." }
+        if (-not (Confirm-WSAction -Message ($msg + "`n`nContinuar?") -Title "Atualizar o Windows")) { return }
+        Start-WSJob -Name "Baixando o Assistente de Instalação do Windows" -ScriptBlock { Start-WSWindowsUpgradeAssistant } -OnComplete {
+            Show-WSMessage -Message "O Assistente de Instalação do Windows foi aberto. Siga as telas dele; você pode continuar usando o PC enquanto ele baixa." -Title "Atualizar o Windows" | Out-Null
+        } | Out-Null
+        return
+    }
+    if (-not (Confirm-WSAction -Message "Baixar e instalar as atualizações pendentes do Windows Update (inclui a build $($r.NewRevision)). Pode levar alguns minutos e pedir para reiniciar.`n`nContinuar?" -Title "Atualizar o Windows")) { return }
+    Start-WSJob -Name "Instalando atualizações do Windows" -ScriptBlock { Install-WSWindowsUpdates } -OnComplete {
+        $u = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Installed'] })[-1]
+        if (-not $u) { return }
+        $msg = if ($u.Total -eq 0) { "O Windows Update ainda não liberou a atualização para este PC (a Microsoft libera aos poucos). Tente de novo mais tarde." } else { "$($u.Installed) de $($u.Total) atualização(ões) instaladas." + $(if ($u.Reboot) { "`n`nReinicie o computador para concluir." }) }
+        Show-WSMessage -Message $msg -Title "Atualizar o Windows" | Out-Null
+        Update-WSWindowsUpgradeAsync
     } | Out-Null
 }
 
