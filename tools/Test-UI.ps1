@@ -411,6 +411,17 @@ finally {
     Remove-Item $cloneDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Robocopy com barra no final (raiz de unidade, como G:\ da ISO montada)
+$rcS = Join-Path $env:TEMP 'ws-rc-origem'; $rcD = Join-Path $env:TEMP 'ws-rc-destino'
+New-Item -Path "$rcS\sources" -ItemType Directory -Force | Out-Null
+Set-Content "$rcS\sources\a.txt" 'x'; Set-Content "$rcS\sources\install.wim" 'y'
+try {
+    Invoke-WSRobocopy -Source "$rcS\" -Destination $rcD -Extra @('/XF', 'install.wim')
+    if (-not (Test-Path "$rcD\sources\a.txt") -or (Test-Path "$rcD\sources\install.wim")) { $failures.Add('Robocopy com barra final copiou errado') }
+    if ((ConvertTo-WSRobocopyPath 'G:\') -ne 'G:\.') { $failures.Add('Caminho de raiz para robocopy') }
+} catch { $failures.Add("Robocopy com barra final: $($_.Exception.Message)") }
+Remove-Item $rcS, $rcD -Recurse -Force -ErrorAction SilentlyContinue
+
 # Upgrade: o Assistente exige o app Verificacao de Integridade do PC
 try {
     $pc = Install-WSPcHealthCheck; $okPc = Test-WSPcHealthCheck

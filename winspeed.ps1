@@ -3373,12 +3373,26 @@ function Get-WSOscdimg {
     return $exe
 }
 
+function ConvertTo-WSRobocopyPath {
+    # "G:\" entre aspas vira G:" para o robocopy (a barra escapa a aspa) e ele sai com codigo 16.
+    param([string]$Path)
+    $p = $Path.TrimEnd('\')
+    if ($p -match '^[A-Za-z]:$') { $p += '\.' }
+    return $p
+}
+
 function Invoke-WSRobocopy {
     param([string]$Source, [string]$Destination, [string[]]$Extra = @())
     $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
-    $args_ = @("`"$Source`"", "`"$Destination`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
-    $p = Start-Process -FilePath robocopy.exe -ArgumentList $args_ -NoNewWindow -Wait -PassThru
-    if ($p.ExitCode -ge 8) { throw "Falha ao copiar arquivos (robocopy c$([char]0x00F3)digo $($p.ExitCode))." }
+    $src = ConvertTo-WSRobocopyPath $Source
+    $dst = ConvertTo-WSRobocopyPath $Destination
+    $args_ = @("`"$src`"", "`"$dst`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
+    $out = & robocopy.exe @args_ 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    if ($code -ge 8) {
+        $detail = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 4) -join ' | '
+        throw "Falha ao copiar $Source para $Destination (robocopy c$([char]0x00F3)digo $code). $detail"
+    }
 }
 
 function Set-WSOfflineReg {
