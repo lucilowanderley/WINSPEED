@@ -142,6 +142,25 @@ Wait-Jobs -TimeoutSeconds 300
 Save-Shot '37-Atualizacoes-pendentes'
 $sync.UI.NavHome.IsChecked = $true
 
+# Selecao salva automaticamente e restaurada
+$sync.UI.NavTweaks.IsChecked = $true
+Wait-UI 2500
+$tw = $sync.Controls['tweaks']
+$k1 = @($tw.Keys | Where-Object { $_ -ne 'TweakRestorePoint' } | Sort-Object)[0]
+foreach ($k in $tw.Keys) { $tw[$k].IsChecked = $false }
+$tw[$k1].IsChecked = $true
+$sync.LastSelSave = $null
+Wait-UI 2500
+$sync.LastSelSave = $null
+Wait-UI 500
+$saved = Read-WSAutoSelection
+if (-not $saved -or @($saved.tweaks) -notcontains $k1) { $failures.Add("Selecao nao foi salva automaticamente ($k1)") } else { Write-Host "Selecao salva: $(@($saved.tweaks) -join ',')" }
+$tw[$k1].IsChecked = $false
+Restore-WSPageSelection -Name Tweaks
+if (-not $tw[$k1].IsChecked) { $failures.Add('Selecao salva nao foi restaurada') }
+Save-Shot '38-Ajustes-salvar'
+$sync.UI.NavHome.IsChecked = $true
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true
@@ -188,6 +207,7 @@ foreach ($check in @(
         @{ N = 'Test-WSWindows11Ready'; S = { $t = Test-WSWindows11Ready; "pronto=$($t.Ready) veredito=$($t.Verdict) $($t.Issues -join '; ') livre=$($t.FreeGB)GB" } },
         @{ N = 'Get-WSUpdateKbTypes'; S = { $t = Get-WSUpdateKbTypes -Product 11; $oob = @($t.Keys | Where-Object { $t[$_] -eq 'OOB' }); if ($t.Count -lt 5) { throw "historico nao lido ($($t.Count))" }; "$($t.Count) KBs, OOB: $($oob -join ',')" } },
         @{ N = 'Get-WSPendingUpdates (informativo)'; S = { (@(Get-WSPendingUpdates) | ForEach-Object { "$($_.KB) [$($_.Kind)] $($_.Title)" }) -join ' ; ' } },
+        @{ N = 'Get-WSScriptCopy'; S = { $f = Join-Path $env:TEMP 'ws_copy.ps1'; Get-WSScriptCopy -Destination $f; $len = (Get-Item $f).Length; if ($len -lt 100KB) { throw "arquivo pequeno demais ($len)" }; "$len bytes" } },
         @{ N = 'Get-WSDiskLetters'; S = {
                 $n = [int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber
                 $l = @(Get-WSDiskLetters -Number $n); if ($l -notcontains $env:SystemDrive) { throw "nao achou $env:SystemDrive no disco $n" }
@@ -258,7 +278,7 @@ foreach ($check in @(
                 $x.OuterXml.Length
             } },
         @{ N = 'Get-WSFirstLogonScript'; S = {
-                $code = Get-WSFirstLogonScript -Options @{ RemoveBloat = $true; AppxList = @('Microsoft.BingNews'); RemoveOneDrive = $true; Privacy = $true; Shortcut = $true }
+                $code = Get-WSFirstLogonScript -Options @{ RemoveBloat = $true; AppxList = @('Microsoft.BingNews'); RemoveOneDrive = $true; Privacy = $true; Shortcut = $true; MySelection = $true }
                 $errs = $null; [void][System.Management.Automation.PSParser]::Tokenize($code, [ref]$errs)
                 if ($errs.Count) { throw "Script de primeiro login invalido: $($errs[0].Message)" }
                 $code.Length

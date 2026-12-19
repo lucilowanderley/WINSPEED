@@ -315,6 +315,10 @@ function Get-WSFirstLogonScript {
         $lines.Add('$lnk.Description = ''WINSPEED - otimizador do Windows''')
         $lines.Add('$lnk.Save()')
     }
+    if ($Options.MySelection) {
+        # Aplica a selecao salva com o proprio WINSPEED (modo automatico, sem interface)
+        $lines.Add('if (Test-Path C:\Windows\Setup\Scripts\winspeed.ps1) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\winspeed.ps1 -Config C:\Windows\Setup\Scripts\winspeed-selecao.json -Run }')
+    }
     $lines.Add('Stop-Process -Name explorer -Force')
     $lines.Add('Stop-Transcript | Out-Null')
     return ($lines -join "`r`n")
@@ -382,6 +386,17 @@ function New-WSCustomIso {
         Edit-WSOfflineRegistry -MountDir $mount -Options $Options
         $scripts = Join-Path $mount 'Windows\Setup\Scripts'
         New-Item -Path $scripts -ItemType Directory -Force | Out-Null
+        if ($Options.MySelection -and $Options.SelectionJson) {
+            Set-WSStatus -Text "ISO 4/6: gravando seus ajustes do WINSPEED" -Percent 57
+            try {
+                Get-WSScriptCopy -Destination (Join-Path $scripts 'winspeed.ps1')
+                [IO.File]::WriteAllText((Join-Path $scripts 'winspeed-selecao.json'), $Options.SelectionJson, (New-Object System.Text.UTF8Encoding($false)))
+                Write-WSLog "Seus ajustes do WINSPEED vão ser aplicados no primeiro login." -Level OK
+            } catch {
+                Write-WSLog "Não foi possível gravar o WINSPEED na ISO ($($_.Exception.Message)). Os ajustes não serão aplicados." -Level WARN
+                $Options.MySelection = $false
+            }
+        }
         [IO.File]::WriteAllText((Join-Path $scripts 'WINSPEED-PrimeiroLogon.ps1'), (Get-WSFirstLogonScript -Options $Options), (New-Object System.Text.UTF8Encoding($true)))
 
         if ($Options.Drivers) {

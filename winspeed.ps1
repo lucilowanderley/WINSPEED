@@ -2492,6 +2492,10 @@ function Get-WSFirstLogonScript {
         $lines.Add('$lnk.Description = ''WINSPEED - otimizador do Windows''')
         $lines.Add('$lnk.Save()')
     }
+    if ($Options.MySelection) {
+        # Aplica a selecao salva com o proprio WINSPEED (modo automatico, sem interface)
+        $lines.Add('if (Test-Path C:\Windows\Setup\Scripts\winspeed.ps1) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\winspeed.ps1 -Config C:\Windows\Setup\Scripts\winspeed-selecao.json -Run }')
+    }
     $lines.Add('Stop-Process -Name explorer -Force')
     $lines.Add('Stop-Transcript | Out-Null')
     return ($lines -join "`r`n")
@@ -2559,6 +2563,17 @@ function New-WSCustomIso {
         Edit-WSOfflineRegistry -MountDir $mount -Options $Options
         $scripts = Join-Path $mount 'Windows\Setup\Scripts'
         New-Item -Path $scripts -ItemType Directory -Force | Out-Null
+        if ($Options.MySelection -and $Options.SelectionJson) {
+            Set-WSStatus -Text "ISO 4/6: gravando seus ajustes do WINSPEED" -Percent 57
+            try {
+                Get-WSScriptCopy -Destination (Join-Path $scripts 'winspeed.ps1')
+                [IO.File]::WriteAllText((Join-Path $scripts 'winspeed-selecao.json'), $Options.SelectionJson, (New-Object System.Text.UTF8Encoding($false)))
+                Write-WSLog "Seus ajustes do WINSPEED v$([char]0x00E3)o ser aplicados no primeiro login." -Level OK
+            } catch {
+                Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel gravar o WINSPEED na ISO ($($_.Exception.Message)). Os ajustes n$([char]0x00E3)o ser$([char]0x00E3)o aplicados." -Level WARN
+                $Options.MySelection = $false
+            }
+        }
         [IO.File]::WriteAllText((Join-Path $scripts 'WINSPEED-PrimeiroLogon.ps1'), (Get-WSFirstLogonScript -Options $Options), (New-Object System.Text.UTF8Encoding($true)))
 
         if ($Options.Drivers) {
@@ -3065,6 +3080,104 @@ function Invoke-WSAutoRun {
         Invoke-WSApps -Keys $cfg.apps -Action install -Manager $manager | Out-Null
     }
     Write-WSLog "Execu$([char]0x00E7)$([char]0x00E3)o autom$([char]0x00E1)tica finalizada." -Level OK
+}
+
+# ---------------------------------------------------------------------------
+#  Selecao do usuario salva automaticamente (minha-selecao.json)
+# ---------------------------------------------------------------------------
+
+$WSSelectionPageGroups = @{ Apps = 'apps'; Tweaks = 'tweaks'; Bloat = 'appx'; Repair = 'features' }
+
+function Get-WSAutoSelectionPath { Join-Path $sync.dir 'minha-selecao.json' }
+
+function Read-WSAutoSelection {
+    $p = Get-WSAutoSelectionPath
+    if (-not (Test-Path $p)) { return $null }
+    try { return (Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+function Get-WSMergedSelection {
+    <#
+    .SYNOPSIS
+        Selecao atual das telas ja abertas; as que ainda nao foram abertas vem do arquivo salvo.
+    #>
+    $saved = Read-WSAutoSelection
+    $sel = Get-WSSelection
+    foreach ($g in 'apps', 'tweaks', 'features', 'appx') {
+        if (-not $sync.Controls[$g] -and $saved -and $saved.PSObject.Properties[$g]) { $sel[$g] = @($saved.$g) }
+    }
+    if (-not $sync.TogglesLoaded) {
+        if ($saved -and $saved.toggles) { $sel.toggles = $saved.toggles } else { $sel.Remove('toggles') }
+    }
+    $sel.packageManager = $sync.PackageManager
+    $sel.winspeed = $sync.version
+    $sel.salvoEm = (Get-Date).ToString('dd/MM/yyyy HH:mm')
+    return $sel
+}
+
+function Save-WSAutoSelection {
+    <#
+    .SYNOPSIS
+        Grava a selecao quando ela muda (chamado pelo relogio da interface).
+    #>
+    if (-not $sync.SelectionRestored) { return }
+    $sig = (@('apps', 'tweaks', 'features', 'appx') | ForEach-Object {
+            $b = $sync.Controls[$_]
+            if ($b) { "$_=" + ((@($b.Keys | Where-Object { $b[$_].IsChecked } | Sort-Object)) -join ',') }
+        }) -join '|'
+    if ($sig -eq $sync.SelectionSignature) { return }
+    $first = -not $sync.SelectionSignature
+    $sync.SelectionSignature = $sig
+    if ($first) { return }   # primeira leitura: nada mudou ainda
+    try {
+        New-Item -Path $sync.dir -ItemType Directory -Force | Out-Null
+        Get-WSMergedSelection | ConvertTo-Json -Depth 5 | Set-Content -Path (Get-WSAutoSelectionPath) -Encoding UTF8
+        if ($sync.UI.TweaksSavedInfo) { $sync.UI.TweaksSavedInfo.Text = "Sua sele$([char]0x00E7)$([char]0x00E3)o $([char]0x00E9) salva automaticamente (" + (Get-Date).ToString('HH:mm') + ")" }
+    } catch { }
+}
+
+function Restore-WSPageSelection {
+    <#
+    .SYNOPSIS
+        Ao abrir uma tela com caixas de selecao, marca o que o usuario tinha escolhido da ultima vez.
+    #>
+    param([string]$Name)
+    $g = $WSSelectionPageGroups[$Name]
+    if (-not $g) { return }
+    $sync.SelectionRestored = $true
+    $sync.SelectionSignature = $null
+    $saved = Read-WSAutoSelection
+    if (-not $saved -or -not $saved.PSObject.Properties[$g]) { return }
+    $boxes = $sync.Controls[$g]
+    if (-not $boxes) { return }
+    $wanted = @($saved.$g)
+    foreach ($k in $boxes.Keys) { $boxes[$k].IsChecked = ($wanted -contains $k) }
+    if ($g -eq 'apps' -and (Get-Command Update-WSAppCount -ErrorAction SilentlyContinue)) { Update-WSAppCount }
+    if ($g -eq 'tweaks' -and (Get-Command Update-WSTweakCount -ErrorAction SilentlyContinue)) { Update-WSTweakCount }
+    Write-WSLog "Sele$([char]0x00E7)$([char]0x00E3)o anterior restaurada em ${Name}: $($wanted.Count) item(ns)."
+}
+
+function Get-WSScriptCopy {
+    <#
+    .SYNOPSIS
+        Copia do winspeed.ps1 oficial (ultima release, SHA-256 conferido) para gravar na ISO.
+    #>
+    param([Parameter(Mandatory)][string]$Destination)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $headers = @{ 'User-Agent' = 'WINSPEED' }
+    $url = 'https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/winspeed.ps1'; $hash = $null
+    try {
+        $rel = Invoke-RestMethod 'https://api.github.com/repos/lucilowanderley/WINSPEED/releases/latest' -Headers $headers -TimeoutSec 30
+        $a = $rel.assets | Where-Object { $_.name -eq 'winspeed.ps1' } | Select-Object -First 1
+        $h = $rel.assets | Where-Object { $_.name -eq 'winspeed.ps1.sha256' } | Select-Object -First 1
+        if ($a) { $url = $a.browser_download_url }
+        if ($h) { $hash = (([string](Invoke-RestMethod $h.browser_download_url -Headers $headers)).Trim() -split '\s+')[0].ToUpper() }
+    } catch { }
+    Save-WSDownload -Url $url -Path $Destination
+    if ($hash -and (Get-FileHash $Destination -Algorithm SHA256).Hash -ne $hash) {
+        Remove-Item $Destination -Force
+        throw "O winspeed.ps1 baixado n$([char]0x00E3)o confere com o SHA-256 oficial."
+    }
 }
 
 #endregion
@@ -5096,7 +5209,14 @@ function Build-WSTweaksPage {
                 if (-not (Confirm-WSAction -Message "Restaurar o padr$([char]0x00E3)o do Windows para $($keys.Count) ajuste(s)?" -Title "Desfazer ajustes")) { return }
                 Start-WSJob -Name "Desfazendo $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys -Undo } | Out-Null
             }))
+    [void]$actions.Children.Add((New-WSButton -Text "Salvar meus ajustes" -Icon 0xE74E -ToolTip "Salva num arquivo .json os ajustes, apps, bloatware e personaliza$([char]0x00E7)$([char]0x00F5)es escolhidos. Serve para outro PC e para a ISO personalizada." -OnClick { Export-WSSelectionDialog }))
+    [void]$actions.Children.Add((New-WSButton -Text "Importar ajustes" -Icon 0xE8E5 -ToolTip "Marca as op$([char]0x00E7)$([char]0x00F5)es de um arquivo .json salvo pelo WINSPEED" -OnClick {
+                $f = Select-WSOpenFile -Filter "Configura$([char]0x00E7)$([char]0x00E3)o do WINSPEED (*.json)|*.json" -Title "Importar ajustes"
+                if ($f) { Import-WSSelection -Path $f }
+            }))
     [void]$Page.Toolbar.Children.Add($actions)
+    $sync.UI.TweaksSavedInfo = New-WSText -Text "Sua sele$([char]0x00E7)$([char]0x00E3)o $([char]0x00E9) salva automaticamente e volta marcada na pr$([char]0x00F3)xima vez que voc$([char]0x00EA) abrir o WINSPEED." -Size 11.5 -Brush SubTextBrush -Margin '0,2,0,4'
+    [void]$Page.Toolbar.Children.Add($sync.UI.TweaksSavedInfo)
 
     $sections = @(
         @{ Id = 'essencial'; Title = "Essenciais"; Sub = "Seguros para qualquer computador. Recomendados para todos."; Icon = 0xE73E; Brush = 'SuccessBrush' },
@@ -5834,10 +5954,7 @@ function Export-WSSelectionDialog {
     $dialog.Filter = "Configura$([char]0x00E7)$([char]0x00E3)o do WINSPEED (*.json)|*.json"
     $dialog.FileName = "winspeed-$env:COMPUTERNAME.json"
     if (-not $dialog.ShowDialog($sync.Form)) { return }
-    $sel = Get-WSSelection
-    if (-not $sync.TogglesLoaded) { $sel.Remove('toggles') }
-    $sel.packageManager = $sync.PackageManager
-    $sel.winspeed = $sync.version
+    $sel = Get-WSMergedSelection
     $sel | ConvertTo-Json -Depth 5 | Set-Content -Path $dialog.FileName -Encoding UTF8
     Write-WSLog "Sele$([char]0x00E7)$([char]0x00E3)o exportada para $($dialog.FileName)" -Level OK
     Show-WSMessage -Message "Sele$([char]0x00E7)$([char]0x00E3)o salva em:`n$($dialog.FileName)`n`nUse 'Importar' em outro computador para repetir as mesmas escolhas." -Title "Exportar" | Out-Null
@@ -6300,7 +6417,24 @@ function Get-WSIsoOptions {
     $opt.Index = $ed.Index
     $opt.Arch = $ed.Arch
     $opt.WorkDir = $sync.UI.IsoWorkDir.Text.Trim()
+    if ($opt.MySelection) { $opt.SelectionJson = Get-WSIsoSelectionJson }
     return $opt
+}
+
+function Update-WSIsoSelectionInfo {
+    if (-not $sync.UI.IsoSelInfo) { return }
+    if ($sync.IsoSelectionFile) {
+        $sync.UI.IsoSelInfo.Text = "Ajustes da ISO: arquivo $([IO.Path]::GetFileName($sync.IsoSelectionFile))"
+        return
+    }
+    $sel = Get-WSMergedSelection
+    $n = @($sel.tweaks).Count; $a = @($sel.apps).Count; $b = @($sel.appx).Count
+    $sync.UI.IsoSelInfo.Text = "Ajustes da ISO: sua sele$([char]0x00E7)$([char]0x00E3)o atual ($n ajustes, $a apps, $b bloatware)"
+}
+
+function Get-WSIsoSelectionJson {
+    if ($sync.IsoSelectionFile) { return (Get-Content -LiteralPath $sync.IsoSelectionFile -Raw -Encoding UTF8) }
+    return (Get-WSMergedSelection | ConvertTo-Json -Depth 5)
 }
 
 function Test-WSIsoReady {
@@ -6451,12 +6585,24 @@ function Build-WSIsoPage {
             @{ K = 'TaskbarLeft'; T = "Menu Iniciar $([char]0x00E0) esquerda"; D = "Barra de tarefas alinhada como no Windows 10."; On = $false },
             @{ K = 'ClassicMenu'; T = "Menu de contexto cl$([char]0x00E1)ssico"; D = "Bot$([char]0x00E3)o direito completo, sem o `"Mostrar mais op$([char]0x00E7)$([char]0x00F5)es`"."; On = $false },
             @{ K = 'Shortcut'; T = "Atalho do WINSPEED na $([char]0x00E1)rea de trabalho"; D = "Depois da instala$([char]0x00E7)$([char]0x00E3)o, o WINSPEED fica a um clique para otimizar o PC novo."; On = $true },
+            @{ K = 'MySelection'; T = "Aplicar meus ajustes do WINSPEED"; D = "No primeiro login, aplica a sua sele$([char]0x00E7)$([char]0x00E3)o salva (ajustes, personaliza$([char]0x00E7)$([char]0x00F5)es, bloatware e apps; os apps precisam de internet)."; On = $false; B = "Novo" },
             @{ K = 'Drivers'; T = "Incluir os drivers deste PC"; D = "Ideal para reinstalar neste mesmo computador: Wi-Fi, rede e SSD funcionam na hora."; On = $false })) {
         $row = New-WSCheckRow -Group iso -Key $o.K -Title $o.T -Description $o.D -Badge $o.B -BadgeBrush SuccessBrush
         $sync.Controls['iso'][$o.K].IsChecked = $o.On
         [void]$grid.Children.Add($row)
     }
     [void]$s2.Content.Children.Add($grid)
+    # De onde vem a selecao aplicada na ISO
+    $selRow = New-WSWrap -Margin '0,0,0,10'
+    $sync.UI.IsoSelInfo = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,8,12,0'
+    [void]$selRow.Children.Add($sync.UI.IsoSelInfo)
+    [void]$selRow.Children.Add((New-WSButton -Text "Usar outro arquivo de ajustes" -Icon 0xE8E5 -OnClick {
+                $f = Select-WSOpenFile -Filter "Configura$([char]0x00E7)$([char]0x00E3)o do WINSPEED (*.json)|*.json" -Title "Ajustes para a ISO"
+                if ($f) { $sync.IsoSelectionFile = $f; $sync.Controls['iso']['MySelection'].IsChecked = $true; Update-WSIsoSelectionInfo }
+            }))
+    [void]$s2.Content.Children.Add($selRow)
+    $sync.Controls['iso']['MySelection'].Add_Click({ Update-WSIsoSelectionInfo })
+    Update-WSIsoSelectionInfo
 
     # Escolha dos apps que saem da imagem
     $bloat = New-WSCard -Padding '16,14' -Margin '0,2,10,12'
@@ -6939,6 +7085,7 @@ function Initialize-WSPage {
         Write-WSLog "Erro ao montar a p$([char]0x00E1)gina ${Name}: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" -Level ERROR
     }
     Write-WSLog ("P$([char]0x00E1)gina {0} carregada em {1} ms" -f $Name, $sw.ElapsedMilliseconds)
+    try { Restore-WSPageSelection -Name $Name } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel restaurar a sele$([char]0x00E7)$([char]0x00E3)o: $($_.Exception.Message)" -Level WARN }
     return $page
 }
 
@@ -7024,6 +7171,8 @@ function Update-WSUi {
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
     if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
+    # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
+    if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----

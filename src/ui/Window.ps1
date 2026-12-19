@@ -84,6 +84,7 @@ function Initialize-WSPage {
         Write-WSLog "Erro ao montar a página ${Name}: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" -Level ERROR
     }
     Write-WSLog ("Página {0} carregada em {1} ms" -f $Name, $sw.ElapsedMilliseconds)
+    try { Restore-WSPageSelection -Name $Name } catch { Write-WSLog "Não foi possível restaurar a seleção: $($_.Exception.Message)" -Level WARN }
     return $page
 }
 
@@ -169,6 +170,8 @@ function Update-WSUi {
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
     if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
+    # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
+    if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----

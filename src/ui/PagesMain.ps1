@@ -594,7 +594,14 @@ function Build-WSTweaksPage {
                 if (-not (Confirm-WSAction -Message "Restaurar o padrão do Windows para $($keys.Count) ajuste(s)?" -Title "Desfazer ajustes")) { return }
                 Start-WSJob -Name "Desfazendo $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys -Undo } | Out-Null
             }))
+    [void]$actions.Children.Add((New-WSButton -Text "Salvar meus ajustes" -Icon 0xE74E -ToolTip "Salva num arquivo .json os ajustes, apps, bloatware e personalizações escolhidos. Serve para outro PC e para a ISO personalizada." -OnClick { Export-WSSelectionDialog }))
+    [void]$actions.Children.Add((New-WSButton -Text "Importar ajustes" -Icon 0xE8E5 -ToolTip "Marca as opções de um arquivo .json salvo pelo WINSPEED" -OnClick {
+                $f = Select-WSOpenFile -Filter "Configuração do WINSPEED (*.json)|*.json" -Title "Importar ajustes"
+                if ($f) { Import-WSSelection -Path $f }
+            }))
     [void]$Page.Toolbar.Children.Add($actions)
+    $sync.UI.TweaksSavedInfo = New-WSText -Text "Sua seleção é salva automaticamente e volta marcada na próxima vez que você abrir o WINSPEED." -Size 11.5 -Brush SubTextBrush -Margin '0,2,0,4'
+    [void]$Page.Toolbar.Children.Add($sync.UI.TweaksSavedInfo)
 
     $sections = @(
         @{ Id = 'essencial'; Title = "Essenciais"; Sub = "Seguros para qualquer computador. Recomendados para todos."; Icon = 0xE73E; Brush = 'SuccessBrush' },

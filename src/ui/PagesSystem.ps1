@@ -631,10 +631,7 @@ function Export-WSSelectionDialog {
     $dialog.Filter = "Configuração do WINSPEED (*.json)|*.json"
     $dialog.FileName = "winspeed-$env:COMPUTERNAME.json"
     if (-not $dialog.ShowDialog($sync.Form)) { return }
-    $sel = Get-WSSelection
-    if (-not $sync.TogglesLoaded) { $sel.Remove('toggles') }
-    $sel.packageManager = $sync.PackageManager
-    $sel.winspeed = $sync.version
+    $sel = Get-WSMergedSelection
     $sel | ConvertTo-Json -Depth 5 | Set-Content -Path $dialog.FileName -Encoding UTF8
     Write-WSLog "Seleção exportada para $($dialog.FileName)" -Level OK
     Show-WSMessage -Message "Seleção salva em:`n$($dialog.FileName)`n`nUse 'Importar' em outro computador para repetir as mesmas escolhas." -Title "Exportar" | Out-Null

@@ -338,7 +338,24 @@ function Get-WSIsoOptions {
     $opt.Index = $ed.Index
     $opt.Arch = $ed.Arch
     $opt.WorkDir = $sync.UI.IsoWorkDir.Text.Trim()
+    if ($opt.MySelection) { $opt.SelectionJson = Get-WSIsoSelectionJson }
     return $opt
+}
+
+function Update-WSIsoSelectionInfo {
+    if (-not $sync.UI.IsoSelInfo) { return }
+    if ($sync.IsoSelectionFile) {
+        $sync.UI.IsoSelInfo.Text = "Ajustes da ISO: arquivo $([IO.Path]::GetFileName($sync.IsoSelectionFile))"
+        return
+    }
+    $sel = Get-WSMergedSelection
+    $n = @($sel.tweaks).Count; $a = @($sel.apps).Count; $b = @($sel.appx).Count
+    $sync.UI.IsoSelInfo.Text = "Ajustes da ISO: sua seleção atual ($n ajustes, $a apps, $b bloatware)"
+}
+
+function Get-WSIsoSelectionJson {
+    if ($sync.IsoSelectionFile) { return (Get-Content -LiteralPath $sync.IsoSelectionFile -Raw -Encoding UTF8) }
+    return (Get-WSMergedSelection | ConvertTo-Json -Depth 5)
 }
 
 function Test-WSIsoReady {
@@ -489,12 +506,24 @@ function Build-WSIsoPage {
             @{ K = 'TaskbarLeft'; T = "Menu Iniciar à esquerda"; D = "Barra de tarefas alinhada como no Windows 10."; On = $false },
             @{ K = 'ClassicMenu'; T = "Menu de contexto clássico"; D = "Botão direito completo, sem o `"Mostrar mais opções`"."; On = $false },
             @{ K = 'Shortcut'; T = "Atalho do WINSPEED na área de trabalho"; D = "Depois da instalação, o WINSPEED fica a um clique para otimizar o PC novo."; On = $true },
+            @{ K = 'MySelection'; T = "Aplicar meus ajustes do WINSPEED"; D = "No primeiro login, aplica a sua seleção salva (ajustes, personalizações, bloatware e apps; os apps precisam de internet)."; On = $false; B = "Novo" },
             @{ K = 'Drivers'; T = "Incluir os drivers deste PC"; D = "Ideal para reinstalar neste mesmo computador: Wi-Fi, rede e SSD funcionam na hora."; On = $false })) {
         $row = New-WSCheckRow -Group iso -Key $o.K -Title $o.T -Description $o.D -Badge $o.B -BadgeBrush SuccessBrush
         $sync.Controls['iso'][$o.K].IsChecked = $o.On
         [void]$grid.Children.Add($row)
     }
     [void]$s2.Content.Children.Add($grid)
+    # De onde vem a selecao aplicada na ISO
+    $selRow = New-WSWrap -Margin '0,0,0,10'
+    $sync.UI.IsoSelInfo = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,8,12,0'
+    [void]$selRow.Children.Add($sync.UI.IsoSelInfo)
+    [void]$selRow.Children.Add((New-WSButton -Text "Usar outro arquivo de ajustes" -Icon 0xE8E5 -OnClick {
+                $f = Select-WSOpenFile -Filter "Configuração do WINSPEED (*.json)|*.json" -Title "Ajustes para a ISO"
+                if ($f) { $sync.IsoSelectionFile = $f; $sync.Controls['iso']['MySelection'].IsChecked = $true; Update-WSIsoSelectionInfo }
+            }))
+    [void]$s2.Content.Children.Add($selRow)
+    $sync.Controls['iso']['MySelection'].Add_Click({ Update-WSIsoSelectionInfo })
+    Update-WSIsoSelectionInfo
 
     # Escolha dos apps que saem da imagem
     $bloat = New-WSCard -Padding '16,14' -Margin '0,2,10,12'
