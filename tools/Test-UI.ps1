@@ -142,6 +142,18 @@ Wait-Jobs -TimeoutSeconds 300
 Save-Shot '37-Atualizacoes-pendentes'
 $sync.UI.NavHome.IsChecked = $true
 
+# Remover bloatware pelo mesmo caminho da interface (diagnostico)
+$sync.UI.NavBloat.IsChecked = $true
+Wait-Jobs
+$ak = @($sync.Controls['appx'].Keys | Sort-Object | Select-Object -First 3)
+$before = $sync.UI.LogBox.Text.Length
+Start-WSJob -Name "Teste remover appx" -Arguments @{ Keys = [string[]]$ak } -ScriptBlock { param($Keys) Remove-WSAppxList -Keys $Keys } | Out-Null
+Wait-Jobs
+$tail = $sync.UI.LogBox.Text.Substring([Math]::Min($before, $sync.UI.LogBox.Text.Length))
+Write-Host "LOG REMOVER APPX ($($ak -join ',')):"; Write-Host $tail
+if ($tail -notmatch 'Removendo') { $failures.Add('Remover bloatware nao executou a remocao') }
+$sync.UI.NavHome.IsChecked = $true
+
 # Selecao salva automaticamente e restaurada
 $sync.UI.NavTweaks.IsChecked = $true
 Wait-UI 2500
