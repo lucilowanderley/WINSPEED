@@ -153,11 +153,10 @@ function Update-WSProfileList {
         $btns = New-WSStack -Orientation Horizontal
         [void]$btns.Children.Add((New-WSButton -Text "Carregar" -Icon 0xE8E5 -Kind Primary -Tag $p.Path -Margin '0,0,8,0' -OnClick { Import-WSSelection -Path ([string]$this.Tag) }))
         [void]$btns.Children.Add((New-WSButton -Text "Usar na ISO" -Icon 0xE958 -Tag $p.Path -Margin '0,0,8,0' -ToolTip "Usa este perfil na ISO personalizada" -OnClick {
-                    $sync.IsoSelectionFile = [string]$this.Tag
+                    $f = [string]$this.Tag
                     $sync.UI.NavIso.IsChecked = $true
                     Initialize-WSPage -Name Iso
-                    $sync.Controls['iso']['MySelection'].IsChecked = $true
-                    Update-WSIsoSelectionInfo
+                    Import-WSIsoProfile -Path $f
                 }))
         [void]$btns.Children.Add((New-WSButton -Text "Excluir" -Icon 0xE74D -Tag $p.Path -Margin '0' -OnClick {
                     $f = [string]$this.Tag

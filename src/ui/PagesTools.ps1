@@ -377,19 +377,147 @@ function Get-WSIsoOptions {
 }
 
 function Update-WSIsoSelectionInfo {
-    if (-not $sync.UI.IsoSelInfo) { return }
-    if ($sync.IsoSelectionFile) {
-        $sync.UI.IsoSelInfo.Text = "Ajustes da ISO: arquivo $([IO.Path]::GetFileName($sync.IsoSelectionFile))"
-        return
+    if (-not $sync.UI.IsoSelInfo -or -not $sync.Controls['isotweaks']) { return }
+    $c = { param($g) @($sync.Controls[$g].Values | Where-Object { $_.IsChecked }).Count }
+    $tg = if ($sync.UI.IsoTogglesOn.IsChecked) { "$($sync.Controls['isotoggles'].Count) personalizações" } else { "sem personalizações" }
+    $src = if ($sync.IsoProfileName) { "Perfil: $($sync.IsoProfileName). " } else { '' }
+    $sync.UI.IsoSelInfo.Text = $src + ("No primeiro login: {0} ajustes, {1}, {2} apps para instalar, {3} apps removidos." -f (& $c 'isotweaks'), $tg, (& $c 'isoapps'), (& $c 'isoappx'))
+}
+
+function New-WSIsoGroup {
+    <#
+    .SYNOPSIS
+        Secao recolhivel da ISO com caixas compactas (so o nome) para um grupo.
+    #>
+    param([string]$Title, [string]$Group, $Items, [int]$Columns = 3)
+    $wrap = New-WSStack -Margin '0,6,0,6'
+    $head = New-WSButton -Text $Title -Icon 0xE70D -Margin '0,0,0,6'
+    $head.HorizontalAlignment = 'Left'
+    $grid = New-WSUniformGrid -Columns $Columns -MinItemWidth 230
+    $grid.Visibility = 'Collapsed'
+    $head.Tag = $grid
+    $head.Add_Click({ $this.Tag.Visibility = if ($this.Tag.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' } })
+    $sync.Controls[$Group] = @{}
+    foreach ($it in $Items) {
+        $cb = New-Object System.Windows.Controls.CheckBox
+        $cb.Content = $it.Name
+        $cb.Tag = $it.Key
+        $cb.Margin = '0,3,10,3'
+        $cb.ToolTip = $it.Tip
+        $cb.Add_Click({ Update-WSIsoSelectionInfo })
+        $cb.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')
+        $sync.Controls[$Group][$it.Key] = $cb
+        [void]$grid.Children.Add($cb)
     }
-    $sel = Get-WSMergedSelection
-    $n = @($sel.tweaks).Count; $a = @($sel.apps).Count; $b = @($sel.appx).Count
-    $sync.UI.IsoSelInfo.Text = "Ajustes da ISO: sua seleção atual ($n ajustes, $a apps, $b bloatware)"
+    [void]$wrap.Children.Add($head)
+    [void]$wrap.Children.Add($grid)
+    return $wrap
+}
+
+function New-WSIsoFirstLogonPanel {
+    $card = New-WSCard -Padding '16,14' -Margin '0,2,10,12'
+    $st = New-WSStack
+    $h = New-WSWrap
+    [void]$h.Children.Add((New-WSText -Text "Primeiro login: ajustes, personalizações e apps" -Size 14 -Weight SemiBold -Margin '0,4,16,8'))
+    $imp = New-WSButton -Text "Importar meu perfil" -Icon 0xE8E5 -Kind Primary -Margin '0,0,8,8' -OnClick { Select-WSIsoProfile }
+    [void]$h.Children.Add($imp)
+    $cur = New-WSButton -Text "Usar minha seleção atual" -Icon 0xE73A -Margin '0,0,8,8' -OnClick { $sync.IsoProfileName = $null; Import-WSIsoSelection -Data (Get-WSMergedSelection) }
+    $cur.Padding = '12,6'; $cur.FontWeight = 'Normal'
+    [void]$h.Children.Add($cur)
+    [void]$st.Children.Add($h)
+    $sync.UI.IsoSelInfo = New-WSText -Text "" -Size 12 -Brush AccentBrush -Wrap -Margin '0,0,0,6'
+    [void]$st.Children.Add($sync.UI.IsoSelInfo)
+    [void]$st.Children.Add((New-WSText -Text "Aplicado no primeiro login do Windows instalado pela ISO. Os apps precisam de internet. Clique em cada grupo para ver e mudar." -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,0,0,6'))
+    $tw = @(Get-WSItems $sync.configs.tweaks | Where-Object { $_.Key -ne 'TweakRestorePoint' } | ForEach-Object { [pscustomobject]@{ Key = $_.Key; Name = $_.Value.name; Tip = $_.Value.description } })
+    [void]$st.Children.Add((New-WSIsoGroup -Title "Ajustes" -Group isotweaks -Items $tw))
+    $sync.UI.IsoTogglesOn = New-Object System.Windows.Controls.CheckBox
+    $sync.UI.IsoTogglesOn.Content = "Aplicar as personalizações abaixo (marcado = ligado, desmarcado = desligado)"
+    $sync.UI.IsoTogglesOn.Margin = '0,6,0,0'
+    $sync.UI.IsoTogglesOn.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')
+    $sync.UI.IsoTogglesOn.Add_Click({ Update-WSIsoSelectionInfo })
+    [void]$st.Children.Add($sync.UI.IsoTogglesOn)
+    $tg = @(Get-WSItems $sync.configs.toggles | Where-Object { $_.Value.type -ne 'combo' } | ForEach-Object { [pscustomobject]@{ Key = $_.Key; Name = $_.Value.name; Tip = $_.Value.description } })
+    [void]$st.Children.Add((New-WSIsoGroup -Title "Personalizações" -Group isotoggles -Items $tg))
+    $ap = @(Get-WSItems $sync.configs.apps | Sort-Object { $_.Value.name } | ForEach-Object { [pscustomobject]@{ Key = $_.Key; Name = $_.Value.name; Tip = $_.Value.description } })
+    [void]$st.Children.Add((New-WSIsoGroup -Title "Apps para instalar" -Group isoapps -Items $ap -Columns 4))
+    $card.Child = $st
+    $card.Visibility = if ($sync.Controls['iso']['MySelection'].IsChecked) { 'Visible' } else { 'Collapsed' }
+    $sync.UI.IsoFirstPanel = $card
+    return $card
+}
+
+function Import-WSIsoSelection {
+    <#
+    .SYNOPSIS
+        Preenche bloatware, ajustes, personalizacoes e apps da ISO a partir de um perfil/selecao.
+    #>
+    param($Data, [switch]$Quiet)
+    if (-not $Data -or -not $sync.Controls['isotweaks']) { return }
+    $get = { param($n) if ($Data -is [System.Collections.IDictionary]) { $Data[$n] } else { $Data.$n } }
+    $tw = @(& $get 'tweaks' | Where-Object { $_ }); $ap = @(& $get 'apps' | Where-Object { $_ }); $ax = @(& $get 'appx' | Where-Object { $_ }); $tg = & $get 'toggles'
+    foreach ($k in $sync.Controls['isotweaks'].Keys) { $sync.Controls['isotweaks'][$k].IsChecked = ($tw -contains $k) }
+    foreach ($k in $sync.Controls['isoapps'].Keys) { $sync.Controls['isoapps'][$k].IsChecked = ($ap -contains $k) }
+    if ($ax.Count) {
+        foreach ($k in $sync.Controls['isoappx'].Keys) { $sync.Controls['isoappx'][$k].IsChecked = ($ax -contains $k) }
+        $sync.Controls['iso']['RemoveBloat'].IsChecked = $true
+        $sync.UI.IsoAppxPanel.Visibility = 'Visible'
+        Update-WSIsoAppxCount
+    }
+    $sync.IsoCombos = @{}
+    $has = $false
+    if ($tg) {
+        $props = if ($tg -is [System.Collections.IDictionary]) { $tg.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Name = $_.Key; Value = $_.Value } } } else { $tg.PSObject.Properties }
+        foreach ($p in $props) {
+            $has = $true
+            if ($sync.Controls['isotoggles'].ContainsKey($p.Name)) { $sync.Controls['isotoggles'][$p.Name].IsChecked = [bool]$p.Value }
+            elseif ($p.Value -is [string]) { $sync.IsoCombos[$p.Name] = $p.Value }
+        }
+    }
+    $sync.UI.IsoTogglesOn.IsChecked = $has
+    $sync.IsoFeatures = @(& $get 'features' | Where-Object { $_ })
+    $sync.IsoTheme = & $get 'tema'
+    if (-not $Quiet) {
+        $sync.Controls['iso']['MySelection'].IsChecked = $true
+        $sync.UI.IsoFirstPanel.Visibility = 'Visible'
+    }
+    Update-WSIsoSelectionInfo
+}
+
+function Select-WSIsoProfile {
+    $profiles = @(Get-WSProfiles)
+    $items = @($profiles | ForEach-Object { "$($_.Name)  ($($_.Saved), $($_.Counts))" }) + @("Outro arquivo...")
+    $pick = Select-WSListItem -Title "Importar meu perfil" -Message "Escolha o perfil que vai preencher a ISO (bloatware, ajustes, personalizações e apps). Perfis são criados em Configurações > Escanear o PC e perfis." -Items $items
+    if ($null -eq $pick) { return }
+    $path = if ($pick -lt $profiles.Count) { $profiles[$pick].Path } else { Select-WSOpenFile -Filter "Perfil do WINSPEED (*.json)|*.json" -Title "Importar perfil" }
+    if ($path) { Import-WSIsoProfile -Path $path }
+}
+
+function Import-WSIsoProfile {
+    param([Parameter(Mandatory)][string]$Path)
+    $d = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $sync.IsoProfileName = if ($d.perfil) { [string]$d.perfil } else { [IO.Path]::GetFileNameWithoutExtension($Path) }
+    Import-WSIsoSelection -Data $d
+    Write-WSLog "Perfil '$($sync.IsoProfileName)' carregado na ISO personalizada." -Level OK
 }
 
 function Get-WSIsoSelectionJson {
-    if ($sync.IsoSelectionFile) { return (Get-Content -LiteralPath $sync.IsoSelectionFile -Raw -Encoding UTF8) }
-    return (Get-WSMergedSelection | ConvertTo-Json -Depth 5)
+    $pick = { param($g) @($sync.Controls[$g].Keys | Where-Object { $sync.Controls[$g][$_].IsChecked } | Sort-Object) }
+    $sel = [ordered]@{
+        tweaks         = & $pick 'isotweaks'
+        apps           = & $pick 'isoapps'
+        appx           = & $pick 'isoappx'
+        features       = @($sync.IsoFeatures | Where-Object { $_ })
+        packageManager = 'winget'
+    }
+    if ($sync.UI.IsoTogglesOn.IsChecked) {
+        $t = [ordered]@{}
+        foreach ($k in ($sync.Controls['isotoggles'].Keys | Sort-Object)) { $t[$k] = [bool]$sync.Controls['isotoggles'][$k].IsChecked }
+        foreach ($k in @($sync.IsoCombos.Keys)) { $t[$k] = $sync.IsoCombos[$k] }
+        $sel.toggles = $t
+    }
+    if ($sync.IsoTheme) { $sel.tema = $sync.IsoTheme }
+    if ($sync.IsoProfileName) { $sel.perfil = $sync.IsoProfileName }
+    return ($sel | ConvertTo-Json -Depth 5)
 }
 
 function Test-WSIsoReady {
@@ -429,7 +557,7 @@ function Start-WSIsoBuild {
     param([ValidateSet('Iso', 'Usb')][string]$Target)
     if (-not (Test-WSIsoReady)) { return }
     $opt = Get-WSIsoOptions
-    $args_ = @{ Options = $opt; Output = $null; Disk = -1; Reuse = $null }
+    $args_ = @{ Options = $opt; Output = $null; Disk = -1; Reuse = $null; Scheme = (Get-WSIsoUsbScheme) }
     if ($Target -eq 'Iso') {
         $name = "Windows_WINSPEED_{0}.iso" -f (Get-Date -Format 'yyyy-MM-dd')
         $out = Select-WSSaveFile -Filter "Imagem ISO (*.iso)|*.iso" -Title "Salvar a ISO personalizada" -FileName $name -Folder ([Environment]::GetFolderPath('Desktop'))
@@ -450,7 +578,7 @@ function Start-WSIsoBuild {
         if ($answer -eq 'Yes') { $args_.Reuse = $sync.IsoBuilt }
     }
     Start-WSJob -Name "Criando a instalação personalizada do Windows" -Arguments $args_ -ScriptBlock {
-        param($Options, $Output, $Disk, $Reuse)
+        param($Options, $Output, $Disk, $Reuse, $Scheme)
         $folder = $Reuse
         if (-not $folder) {
             $r = New-WSCustomIso -Options $Options
@@ -459,7 +587,7 @@ function Start-WSIsoBuild {
             $sync.IsoInfo = $null
         }
         if ($Output) { $result = Export-WSIsoFile -Folder $folder -Output $Output; return "ISO criada com sucesso:`n$result" }
-        if ($Disk -ge 0) { $usb = Write-WSIsoUsb -Folder $folder -DiskNumber $Disk; return "Pendrive pronto ($usb).`n`nPara instalar, ligue o computador pelo pendrive (menu de boot: F8, F11, F12 ou Esc, depende do fabricante)." }
+        if ($Disk -ge 0) { $usb = Write-WSIsoUsb -Folder $folder -DiskNumber $Disk -Scheme $Scheme; return "Pendrive pronto ($usb).`n`nPara instalar, ligue o computador pelo pendrive (menu de boot: F8, F11, F12 ou Esc, depende do fabricante)." }
     } -OnComplete {
         $msg = @($args[0] | Where-Object { $_ -is [string] })[-1]
         if (-not $sync.IsoInfo) {
@@ -467,6 +595,96 @@ function Start-WSIsoBuild {
             $sync.UI.IsoEdition.Items.Clear()
         }
         if ($msg) { Show-WSMessage -Message $msg -Title "ISO personalizada" | Out-Null }
+    } | Out-Null
+}
+
+function Get-WSIsoUsbScheme {
+    if ($sync.UI.IsoUsbScheme -and $sync.UI.IsoUsbScheme.SelectedIndex -eq 1) { 'GPT' } else { 'MBR' }
+}
+
+function New-WSCloneWindowsCard {
+    $card = New-WSCard -Padding '18,16' -Margin '0,4,10,12'
+    $st = New-WSStack
+    $h = New-WSStack -Orientation Horizontal -Margin '0,0,0,6'
+    [void]$h.Children.Add((New-WSIcon -Code 0xE8C8 -Size 18 -Brush AccentBrush -Margin '0,0,10,0'))
+    [void]$h.Children.Add((New-WSText -Text "Clonar meu Windows para uma nova instalação" -Size 15 -Weight SemiBold))
+    [void]$st.Children.Add($h)
+    [void]$st.Children.Add((New-WSText -Text "Cria um instalador que coloca ESTE Windows, com seus programas, configurações, usuários e arquivos do disco do sistema, em outro disco ou outro PC. A captura vem de uma cópia congelada do disco, então nada muda neste computador. Usa a ISO da etapa 1 só para iniciar." -Size 12 -Brush SubTextBrush -Wrap -Margin '0,0,0,8'))
+    [void]$st.Children.Add((New-WSText -Text "Limites: só o disco do sistema entra (D:, E: não). Em outro PC a ativação pode pedir chave ou conta Microsoft. Computador no domínio da empresa precisa ser religado ao domínio. Hardware muito diferente pode exigir drivers novos." -Size 11.5 -Brush WarningBrush -Wrap -Margin '0,0,0,8'))
+    $sync.Controls['isoclone'] = @{}
+    $opts = New-WSWrap
+    foreach ($o in @(
+            @{ K = 'PortableStorage'; T = "Preparar para outra placa-mãe (liga os drivers genéricos de disco AHCI/NVMe)"; V = $true },
+            @{ K = 'Bypass'; T = "Pular TPM/Secure Boot/CPU no instalador"; V = $true })) {
+        $cb = New-Object System.Windows.Controls.CheckBox
+        $cb.Content = $o.T; $cb.IsChecked = $o.V; $cb.Margin = '0,2,18,8'
+        $cb.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')
+        $sync.Controls['isoclone'][$o.K] = $cb
+        [void]$opts.Children.Add($cb)
+    }
+    [void]$st.Children.Add($opts)
+    $sync.UI.CloneEstimate = New-WSText -Text "" -Size 12 -Brush AccentBrush -Wrap -Margin '0,0,0,8'
+    [void]$st.Children.Add($sync.UI.CloneEstimate)
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Clonar para arquivo ISO" -Icon 0xEDA2 -Kind Primary -OnClick { Start-WSCloneBuild -Target Iso }))
+    [void]$row.Children.Add((New-WSButton -Text "Clonar para o pendrive" -Icon 0xE88E -OnClick { Start-WSCloneBuild -Target Usb }))
+    [void]$row.Children.Add((New-WSButton -Text "Calcular tamanho" -Icon 0xE9D9 -OnClick { Update-WSCloneEstimate }))
+    [void]$st.Children.Add($row)
+    $card.Child = $st
+    return $card
+}
+
+function Update-WSCloneEstimate {
+    Start-WSJob -Background -Name "Calculando o tamanho do clone" -ScriptBlock { Get-WSCloneEstimate } -OnComplete {
+        $e = @($args[0] | Where-Object { $_.PSObject.Properties['Need'] })[0]
+        if (-not $e) { return }
+        $sync.CloneEstimate = $e
+        $extra = @()
+        if ($e.Domain) { $extra += "PC está em domínio" }
+        if ($e.BitLocker -eq 'On') { $extra += "BitLocker ligado: o clone sai sem criptografia" }
+        $sync.UI.CloneEstimate.Text = ("{0} (build {1}). Dados no disco do sistema: {2}. Clone estimado: {3}. Espaço livre necessário na pasta de trabalho: {4}. {5}" -f $e.Name, $e.Build, (Format-WSSize $e.Used), (Format-WSSize $e.Wim), (Format-WSSize $e.Need), ($extra -join '. ')).Trim()
+    } | Out-Null
+}
+
+function Start-WSCloneBuild {
+    param([ValidateSet('Iso', 'Usb')][string]$Target)
+    if (-not $sync.IsoInfo) { Show-WSMessage -Message "Escolha primeiro a ISO oficial do Windows (etapa 1). Ela é usada só para iniciar o instalador; a versão dela deve ser a mesma ou mais nova que a deste PC." -Title "Clonar meu Windows" -Icon Warning | Out-Null; return }
+    $work = $sync.UI.IsoWorkDir.Text.Trim()
+    if (-not $work) { Show-WSMessage -Message "Informe a pasta de trabalho (etapa 3). De preferência em outro disco, não no C:." -Icon Warning | Out-Null; return }
+    $args_ = @{ Drive = $sync.IsoInfo.Drive; IsoPath = $sync.IsoInfo.IsoPath; WorkDir = (Join-Path $work 'clone'); Output = $null; Disk = -1; Scheme = (Get-WSIsoUsbScheme)
+        PortableStorage = [bool]$sync.Controls['isoclone']['PortableStorage'].IsChecked; Bypass = [bool]$sync.Controls['isoclone']['Bypass'].IsChecked }
+    if ($Target -eq 'Iso') {
+        $out = Select-WSSaveFile -Filter "Imagem ISO (*.iso)|*.iso" -Title "Salvar o clone do Windows" -FileName ("Clone_{0}_{1}.iso" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+        if (-not $out) { return }
+        if ($out.Substring(0, 2) -ieq $env:SystemDrive) {
+            if ((Show-WSMessage -Message "Salvar o clone no próprio disco do sistema deixa o processo mais lento e ocupa muito espaço. Continuar mesmo assim?" -Title "Clonar meu Windows" -Buttons YesNo -Icon Question) -ne 'Yes') { return }
+        }
+        $args_.Output = $out
+    } else {
+        $idx = $sync.UI.IsoUsb.SelectedIndex
+        if (-not $sync.IsoUsbDisks -or $idx -lt 0 -or $idx -ge @($sync.IsoUsbDisks).Count) {
+            Show-WSMessage -Message "Conecte um pendrive (ou HD externo USB) grande o bastante e clique em Atualizar na etapa 3." -Title "Pendrive" -Icon Warning | Out-Null; return
+        }
+        $disk = @($sync.IsoUsbDisks)[$idx]
+        $msg = "TODOS os arquivos do disco USB serão APAGADOS:`n`nDisco $($disk.Number): $($disk.Name) ($($disk.SizeGB) GB)`n`nTem certeza?"
+        if ((Show-WSMessage -Message $msg -Title "Apagar o pendrive" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
+        $args_.Disk = [int]$disk.Number
+    }
+    $msg = "O WINSPEED vai copiar o Windows deste PC para um instalador. Leva de 30 a 90 minutos e o PC pode ficar lento. Feche programas abertos para o clone sair consistente.`n`nNada é apagado deste computador.`n`nComeçar?"
+    if ((Show-WSMessage -Message $msg -Title "Clonar meu Windows" -Buttons YesNo -Icon Question) -ne 'Yes') { return }
+    Start-WSJob -Name "Clonando o Windows para uma nova instalação" -Arguments $args_ -ScriptBlock {
+        param($Drive, $IsoPath, $WorkDir, $Output, $Disk, $Scheme, $PortableStorage, $Bypass)
+        $r = New-WSCloneIso -Drive $Drive -IsoPath $IsoPath -WorkDir $WorkDir -PortableStorage:$PortableStorage -Bypass:$Bypass
+        $sync.IsoInfo = $null
+        if ($Output) { $f = Export-WSIsoFile -Folder $r.Folder -Output $Output; return "Clone pronto:`n$f`n`nPara instalar em outro disco ou PC, inicie por ele e escolha o disco de destino. Se o instalador recusar a imagem, use RESTAURAR-CLONE.cmd (instruções no LEIA-ME-WINSPEED.txt)." }
+        if ($Disk -ge 0) { $usb = Write-WSIsoUsb -Folder $r.Folder -DiskNumber $Disk -Scheme $Scheme; return "Pendrive com o clone pronto ($usb).`n`nInicie o PC de destino por ele e escolha o disco. Se o instalador recusar a imagem, aperte Shift+F10 e rode $usb\RESTAURAR-CLONE.cmd." }
+    } -OnComplete {
+        $m = @($args[0] | Where-Object { $_ -is [string] })[-1]
+        if (-not $sync.IsoInfo) {
+            $sync.UI.IsoPath.Text = "A ISO original foi desmontada. Escolha de novo para criar outra versão."
+            $sync.UI.IsoEdition.Items.Clear()
+        }
+        if ($m) { Show-WSMessage -Message $m -Title "Clonar meu Windows" | Out-Null }
     } | Out-Null
 }
 
@@ -547,18 +765,6 @@ function Build-WSIsoPage {
         [void]$grid.Children.Add($row)
     }
     [void]$s2.Content.Children.Add($grid)
-    # De onde vem a selecao aplicada na ISO
-    $selRow = New-WSWrap -Margin '0,0,0,10'
-    $sync.UI.IsoSelInfo = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,8,12,0'
-    [void]$selRow.Children.Add($sync.UI.IsoSelInfo)
-    [void]$selRow.Children.Add((New-WSButton -Text "Usar outro arquivo de ajustes" -Icon 0xE8E5 -OnClick {
-                $f = Select-WSOpenFile -Filter "Configuração do WINSPEED (*.json)|*.json" -Title "Ajustes para a ISO"
-                if ($f) { $sync.IsoSelectionFile = $f; $sync.Controls['iso']['MySelection'].IsChecked = $true; Update-WSIsoSelectionInfo }
-            }))
-    [void]$s2.Content.Children.Add($selRow)
-    $sync.Controls['iso']['MySelection'].Add_Click({ Update-WSIsoSelectionInfo })
-    Update-WSIsoSelectionInfo
-
     # Escolha dos apps que saem da imagem
     $bloat = New-WSCard -Padding '16,14' -Margin '0,2,10,12'
     $bs = New-WSStack
@@ -597,6 +803,11 @@ function Build-WSIsoPage {
     [void]$s2.Content.Children.Add($bloat)
     $sync.Controls['iso']['RemoveBloat'].Add_Click({ $sync.UI.IsoAppxPanel.Visibility = if ($this.IsChecked) { 'Visible' } else { 'Collapsed' } })
     Update-WSIsoAppxCount
+
+    # Primeiro login: ajustes, personalizacoes e apps (editaveis aqui mesmo)
+    [void]$s2.Content.Children.Add((New-WSIsoFirstLogonPanel))
+    $sync.Controls['iso']['MySelection'].Add_Click({ $sync.UI.IsoFirstPanel.Visibility = if ($this.IsChecked) { 'Visible' } else { 'Collapsed' }; Update-WSIsoSelectionInfo })
+    Import-WSIsoSelection -Data (Get-WSMergedSelection) -Quiet
 
     $acc = New-WSWrap -Margin '0,6,0,0'
     $u = New-WSStack -Margin '0,0,16,8'
@@ -654,6 +865,15 @@ function Build-WSIsoPage {
     [void]$usbRow.Children.Add($sync.UI.IsoUsb)
     [void]$usbRow.Children.Add((New-WSButton -Text "Atualizar" -Icon 0xE72C -OnClick { Update-WSIsoUsbList }))
     [void]$uc.Children.Add($usbRow)
+    $sync.UI.IsoUsbScheme = New-Object System.Windows.Controls.ComboBox
+    $sync.UI.IsoUsbScheme.Width = 330
+    $sync.UI.IsoUsbScheme.Margin = '0,0,8,8'
+    $sync.UI.IsoUsbScheme.HorizontalAlignment = 'Left'
+    [void]$sync.UI.IsoUsbScheme.Items.Add("MBR: inicia em BIOS Legacy e em UEFI (recomendado)")
+    [void]$sync.UI.IsoUsbScheme.Items.Add("GPT: só UEFI")
+    $sync.UI.IsoUsbScheme.SelectedIndex = 0
+    $sync.UI.IsoUsbScheme.ToolTip = "MBR funciona nos dois modos de inicialização. O Windows instalado usa MBR se o PC iniciar em Legacy e GPT se iniciar em UEFI."
+    [void]$uc.Children.Add($sync.UI.IsoUsbScheme)
     $b2 = New-WSButton -Text "Gravar no pendrive" -Icon 0xE88E -Kind Primary -Margin '0' -OnClick { Start-WSIsoBuild -Target Usb }
     $b2.HorizontalAlignment = 'Left'
     [void]$uc.Children.Add($b2)
@@ -661,6 +881,7 @@ function Build-WSIsoPage {
     [void]$out.Children.Add($usbCard)
     [void]$s3.Content.Children.Add($out)
     [void]$body.Children.Add($s3.Card)
+    [void]$body.Children.Add((New-WSCloneWindowsCard))
 
     Update-WSIsoUsbList
 }

@@ -112,6 +112,39 @@ if ($sync.Controls['isoappx'].Count -lt 20 -or $nIsoAppx -lt 5) { $failures.Add(
 $sync.Pages['Iso'].Scroll.ScrollToVerticalOffset(560)
 Save-Shot '33-Iso-bloatware'
 
+# ISO: ajustes, personalizacoes e apps do primeiro login + importar perfil
+foreach ($g in 'isotweaks', 'isotoggles', 'isoapps') { if (-not $sync.Controls[$g] -or $sync.Controls[$g].Count -lt 5) { $failures.Add("ISO sem o grupo $g") } }
+$tmpProf = Join-Path $env:TEMP 'ws-perfil-iso.json'
+$tw2 = @($sync.Controls['isotweaks'].Keys | Select-Object -First 3)
+$ap2 = @($sync.Controls['isoapps'].Keys | Select-Object -First 2)
+$tg2 = @($sync.Controls['isotoggles'].Keys | Select-Object -First 1)[0]
+$ax2 = @($sync.Controls['isoappx'].Keys | Select-Object -First 4)
+$profObj = [ordered]@{ perfil = 'Teste ISO'; tweaks = $tw2; apps = $ap2; appx = $ax2; toggles = @{ $tg2 = $true }; tema = 'Light' }
+[IO.File]::WriteAllText($tmpProf, ($profObj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+Import-WSIsoProfile -Path $tmpProf
+$isoJson = Get-WSIsoSelectionJson | ConvertFrom-Json
+Write-Host "ISO selecao: $($sync.UI.IsoSelInfo.Text)"
+if (@($isoJson.tweaks).Count -ne 3 -or @($isoJson.apps).Count -ne 2 -or @($isoJson.appx).Count -ne 4) { $failures.Add("ISO perfil importado errado: $(@($isoJson.tweaks).Count)/$(@($isoJson.apps).Count)/$(@($isoJson.appx).Count)") }
+if (-not $isoJson.toggles -or -not $isoJson.toggles.$tg2) { $failures.Add('ISO: personalizacao do perfil nao veio') }
+if ($isoJson.perfil -ne 'Teste ISO' -or $isoJson.tema -ne 'Light') { $failures.Add('ISO: nome/tema do perfil') }
+if (-not $sync.Controls['iso']['MySelection'].IsChecked -or $sync.UI.IsoFirstPanel.Visibility -ne 'Visible') { $failures.Add('ISO: importar perfil nao ligou a opcao') }
+$sync.Controls['isoapps'][$ap2[0]].IsChecked = $false
+if (@((Get-WSIsoSelectionJson | ConvertFrom-Json).apps).Count -ne 1) { $failures.Add('ISO: desmarcar app nao refletiu') }
+foreach ($b in @($sync.UI.IsoFirstPanel.Child.Children | Where-Object { $_ -is [System.Windows.Controls.StackPanel] })) {
+    if ($b.Children.Count -eq 2 -and $b.Children[0] -is [System.Windows.Controls.Button] -and "$($b.Children[0].Tag)" -match 'UniformGrid') { $b.Children[0].Tag.Visibility = 'Visible' }
+}
+Wait-UI 300
+$sync.UI.IsoFirstPanel.BringIntoView()
+Wait-UI 300
+Save-Shot '46-Iso-primeiro-login'
+if ((Get-WSIsoUsbScheme) -ne 'MBR') { $failures.Add('Pendrive deveria ser MBR por padrao') }
+$cmdTxt = Get-WSCloneRestoreCmd
+if ($cmdTxt -match '[^\x00-\x7F]' -or $cmdTxt -notmatch 'PEFirmwareType' -or $cmdTxt -notmatch 'APAGAR') { $failures.Add('Script RESTAURAR-CLONE invalido') }
+$est = Get-WSCloneEstimate
+Write-Host ("Clone estimado: usado {0}, wim {1}, edicao {2}, dominio {3}" -f (Format-WSSize $est.Used), (Format-WSSize $est.Wim), $est.EditionId, $est.Domain)
+if ($est.Used -le 1GB) { $failures.Add('Estimativa do clone sem dados') }
+Remove-Item $tmpProf -Force -ErrorAction SilentlyContinue
+
 # Painel de reiniciar/desligar (so abre, nao executa nada)
 $sync.RestartNeeded = $true
 Wait-UI 300
@@ -355,6 +388,25 @@ try {
     Save-Shot '45-Apps-instalados'
 } catch { $failures.Add("Apps inventario: $($_.Exception.Message)") }
 $sync.UI.NavHome.IsChecked = $true
+
+# Clone: copia de sombra + captura DISM de uma pasta pequena
+$cloneDir = Join-Path $env:TEMP 'ws-clone-teste'
+$shadowT = $null
+try {
+    New-Item -Path $cloneDir -ItemType Directory -Force | Out-Null
+    $shadowT = New-WSShadowCopy -Link (Join-Path $cloneDir 'sombra')
+    $wimT = Join-Path $cloneDir 'teste.wim'
+    $cfgT = Join-Path $cloneDir 'WimScript.ini'
+    [IO.File]::WriteAllText($cfgT, (Get-WSCloneCaptureConfig), (New-Object System.Text.UnicodeEncoding($false, $true)))
+    $pT = Start-Process dism.exe -ArgumentList @('/Capture-Image', "/ImageFile:`"$wimT`"", "/CaptureDir:`"$($shadowT.Path)\Windows\Web`"", '/Name:teste', "/ConfigFile:`"$cfgT`"", '/Compress:fast') -NoNewWindow -Wait -PassThru
+    Write-Host "Clone: sombra $($shadowT.Device), dism $($pT.ExitCode), wim $((Get-Item $wimT -ErrorAction SilentlyContinue).Length) bytes"
+    if ($pT.ExitCode -ne 0 -or -not (Test-Path $wimT)) { $failures.Add("DISM nao capturou da copia de sombra ($($pT.ExitCode))") }
+} catch { $failures.Add("Copia de sombra: $($_.Exception.Message)") }
+finally {
+    Remove-WSShadowCopy -Shadow $shadowT
+    if (Test-Path (Join-Path $cloneDir 'sombra')) { $failures.Add('Link da copia de sombra ficou para tras') }
+    Remove-Item $cloneDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # DNS: Cloudflare + dominios internos (NRPT)
 try {
