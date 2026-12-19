@@ -134,6 +134,14 @@ $noLetter = $fakeDisk.PSObject.Copy(); $noLetter.Volumes = [string[]]@(); $noLet
 Save-Shot '36-Disco-risco'
 $sync.UI.NavHome.IsChecked = $true
 
+# Atualizacoes pendentes (lista real do executor)
+$sync.UI.NavUpdates.IsChecked = $true
+Wait-UI 300
+Update-WSPendingUpdateList
+Wait-Jobs -TimeoutSeconds 300
+Save-Shot '37-Atualizacoes-pendentes'
+$sync.UI.NavHome.IsChecked = $true
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true
@@ -178,6 +186,8 @@ foreach ($check in @(
             } },
         @{ N = 'Get-WSWindowsUpgradeStatus'; S = { $u = Get-WSWindowsUpgradeStatus; "$($u.State): $($u.Summary)" } },
         @{ N = 'Test-WSWindows11Ready'; S = { $t = Test-WSWindows11Ready; "pronto=$($t.Ready) veredito=$($t.Verdict) $($t.Issues -join '; ') livre=$($t.FreeGB)GB" } },
+        @{ N = 'Get-WSUpdateKbTypes'; S = { $t = Get-WSUpdateKbTypes -Product 11; $oob = @($t.Keys | Where-Object { $t[$_] -eq 'OOB' }); if ($t.Count -lt 5) { throw "historico nao lido ($($t.Count))" }; "$($t.Count) KBs, OOB: $($oob -join ',')" } },
+        @{ N = 'Get-WSPendingUpdates (informativo)'; S = { (@(Get-WSPendingUpdates) | ForEach-Object { "$($_.KB) [$($_.Kind)] $($_.Title)" }) -join ' ; ' } },
         @{ N = 'Get-WSDiskLetters'; S = {
                 $n = [int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber
                 $l = @(Get-WSDiskLetters -Number $n); if ($l -notcontains $env:SystemDrive) { throw "nao achou $env:SystemDrive no disco $n" }

@@ -379,14 +379,9 @@ function Start-WSWindowsUpgrade {
         } | Out-Null
         return
     }
-    if (-not (Confirm-WSAction -Message "Baixar e instalar as atualizações pendentes do Windows Update (inclui a build $($r.NewRevision)). Pode levar alguns minutos e pedir para reiniciar.`n`nContinuar?" -Title "Atualizar o Windows")) { return }
-    Start-WSJob -Name "Instalando atualizações do Windows" -ScriptBlock { Install-WSWindowsUpdates } -OnComplete {
-        $u = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Installed'] })[-1]
-        if (-not $u) { return }
-        $msg = if ($u.Total -eq 0) { "O Windows Update ainda não liberou a atualização para este PC (a Microsoft libera aos poucos). Tente de novo mais tarde." } else { "$($u.Installed) de $($u.Total) atualização(ões) instaladas." + $(if ($u.Reboot) { "`n`nReinicie o computador para concluir." }) }
-        Show-WSMessage -Message $msg -Title "Atualizar o Windows" | Out-Null
-        Update-WSWindowsUpgradeAsync
-    } | Out-Null
+    # Atualizacao mensal: abre a lista para escolher o que instalar (corretivas primeiro)
+    $sync.UI.NavUpdates.IsChecked = $true
+    Update-WSPendingUpdateList
 }
 
 function Invoke-WSQuickOptimize {

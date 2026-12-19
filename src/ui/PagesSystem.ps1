@@ -361,6 +361,18 @@ function Build-WSUpdatesPage {
     [void]$grid.Children.Add((New-WSChoiceCard -Title "Desativado" -Badge "Não recomendado" -BadgeBrush DangerBrush -Icon 0xE7BA -IconBrush DangerBrush -Button $b3 -Text "Desliga completamente o Windows Update. Use apenas em situações específicas, como máquinas offline. Seu PC deixa de receber correções de segurança."))
     [void]$body.Children.Add($grid)
 
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Atualizações pendentes" -Subtitle "Escolha o que instalar. Corretivas fora de banda (OOB), que a Microsoft solta para consertar problemas de atualizações anteriores, vêm primeiro e são instaladas antes das outras. Ocultar bloqueia a atualização: o Windows não instala sozinho." -Icon 0xE895))
+    $ub = New-WSWrap
+    [void]$ub.Children.Add((New-WSButton -Text "Procurar atualizações" -Icon 0xE72C -OnClick { Update-WSPendingUpdateList }))
+    $sync.UI.UpdInstall = New-WSButton -Text "Instalar selecionadas" -Icon 0xE896 -Kind Primary -OnClick { Start-WSInstallSelectedUpdates }
+    $sync.UI.UpdHide = New-WSButton -Text "Ocultar (bloquear) selecionadas" -Icon 0xE8F8 -OnClick { Start-WSHideUpdates -Hidden $true }
+    $sync.UI.UpdShow = New-WSButton -Text "Liberar ocultas selecionadas" -Icon 0xE7B3 -OnClick { Start-WSHideUpdates -Hidden $false }
+    foreach ($b in $sync.UI.UpdInstall, $sync.UI.UpdHide, $sync.UI.UpdShow) { $b.Visibility = 'Collapsed'; [void]$ub.Children.Add($b) }
+    [void]$body.Children.Add($ub)
+    $sync.UI.UpdList = New-WSStack -Margin '0,4,0,0'
+    [void]$sync.UI.UpdList.Children.Add((New-WSListRow -Icon 0xE895 -Title "Ainda não verificado" -Detail "Clique em Procurar atualizações. Leva de 1 a 3 minutos."))
+    [void]$body.Children.Add($sync.UI.UpdList)
+
     [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas" -Icon 0xE90F))
     $wrap = New-WSWrap
     [void]$wrap.Children.Add((New-WSActionTile -Title "Abrir o Windows Update" -Description "Verificar atualizações agora" -Icon 0xE895 -Width 300 -OnClick { Start-Process 'ms-settings:windowsupdate' }))
@@ -370,6 +382,71 @@ function Build-WSUpdatesPage {
                 Start-WSJob -Name "Atualizando todos os aplicativos" -Arguments @{ Manager = $sync.PackageManager } -ScriptBlock { param($Manager) Update-WSAllApps -Manager $Manager } | Out-Null
             }))
     [void]$body.Children.Add($wrap)
+}
+
+function Update-WSPendingUpdateList {
+    $h = $sync.UI.UpdList
+    $h.Children.Clear()
+    [void]$h.Children.Add((New-WSListRow -Icon 0xE895 -Title "Procurando no Windows Update..." -Detail "Isso costuma levar de 1 a 3 minutos."))
+    foreach ($b in $sync.UI.UpdInstall, $sync.UI.UpdHide, $sync.UI.UpdShow) { $b.Visibility = 'Collapsed' }
+    Start-WSJob -Background -Name "Procurando atualizações do Windows" -ScriptBlock { @(Get-WSPendingUpdates) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Kind'] })
+        $h = $sync.UI.UpdList
+        $h.Children.Clear()
+        $sync.Controls['winupd'] = @{}
+        $sync.WinUpdList = $list
+        if ($list.Count -eq 0) {
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhuma atualização pendente" -Detail "O Windows está em dia com o que a Microsoft liberou para este PC."))
+            return
+        }
+        foreach ($u in $list) {
+            $badge = switch ($u.Kind) { 'OOB' { "Corretiva (fora de banda)" } 'Security' { "Segurança / cumulativa" } 'Preview' { "Prévia opcional" } 'Definition' { "Antivírus" } default { "Outra" } }
+            $bb = switch ($u.Kind) { 'OOB' { 'SuccessBrush' } 'Security' { 'AccentBrush' } 'Preview' { 'WarningBrush' } default { 'SubTextBrush' } }
+            if ($u.Hidden) { $badge = "Oculta (bloqueada)"; $bb = 'DangerBrush' }
+            $desc = @($u.KB, $u.Date, $(if ($u.SizeMB) { "$($u.SizeMB) MB" }), $(if ($u.Reboot) { "pede reinício" }), $(if ($u.Kind -eq 'OOB') { "conserta problemas de atualizações anteriores: instale primeiro" }), $(if ($u.Kind -eq 'Preview') { "versão de teste do próximo mês: só instale se precisar de uma correção dela" })) | Where-Object { $_ }
+            $row = New-WSCheckRow -Group winupd -Key $u.Id -Title $u.Title -Description ($desc -join '  |  ') -Badge $badge -BadgeBrush $bb -Margin '0,0,0,8'
+            $sync.Controls['winupd'][$u.Id].IsChecked = (-not $u.Hidden) -and $u.Kind -in 'OOB', 'Security', 'Definition'
+            [void]$h.Children.Add($row)
+        }
+        foreach ($b in $sync.UI.UpdInstall, $sync.UI.UpdHide) { $b.Visibility = 'Visible' }
+        if (@($list | Where-Object Hidden).Count) { $sync.UI.UpdShow.Visibility = 'Visible' }
+    } | Out-Null
+}
+
+function Get-WSCheckedUpdates {
+    param([bool]$Hidden)
+    @($sync.WinUpdList | Where-Object { $_.Hidden -eq $Hidden -and $sync.Controls['winupd'][$_.Id].IsChecked })
+}
+
+function Start-WSInstallSelectedUpdates {
+    $sel = @(Get-WSCheckedUpdates -Hidden $false) + @(Get-WSCheckedUpdates -Hidden $true)
+    if ($sel.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos uma atualização." | Out-Null; return }
+    $names = ($sel | Sort-Object Priority | ForEach-Object { "  - $($_.KB) $($_.Title)" }) -join "`n"
+    if (-not (Confirm-WSAction -Message "Instalar, nesta ordem (corretivas primeiro):`n`n$names`n`nUm ponto de restauração é criado antes. Continuar?" -Title "Instalar atualizações")) { return }
+    Start-WSJob -Name "Instalando $($sel.Count) atualização(ões) do Windows" -Arguments @{ Ids = [string[]]@($sel | ForEach-Object Id) } -ScriptBlock {
+        param($Ids)
+        New-WSRestorePoint -Description 'WINSPEED - antes de atualizar o Windows'
+        Install-WSSelectedUpdates -Ids $Ids
+    } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Failed'] })[-1]
+        if ($r) {
+            $msg = "$($r.Installed) de $($r.Total) atualização(ões) instaladas."
+            if ($r.Failed.Count) { $msg += "`n`nFalharam:`n" + (($r.Failed | ForEach-Object { "  - $_" }) -join "`n") + "`n`nUse Reparar o Windows Update e tente de novo." }
+            if ($r.Reboot) { $msg += "`n`nReinicie o computador para concluir." }
+            Show-WSMessage -Message $msg -Title "Instalar atualizações" | Out-Null
+        }
+        Update-WSPendingUpdateList
+    } | Out-Null
+}
+
+function Start-WSHideUpdates {
+    param([bool]$Hidden)
+    $sel = @(Get-WSCheckedUpdates -Hidden (-not $Hidden))
+    if ($sel.Count -eq 0) { Show-WSMessage -Message $(if ($Hidden) { "Selecione as atualizações que quer bloquear." } else { "Selecione as atualizações ocultas que quer liberar." }) | Out-Null; return }
+    if ($Hidden -and @($sel | Where-Object { $_.Kind -in 'OOB', 'Security' }).Count) {
+        if (-not (Confirm-WSAction -Message "Você está bloqueando atualizações de segurança ou corretivas. Faça isso só se uma delas estiver causando problema, e libere quando a Microsoft publicar a correção.`n`nContinuar?" -Title "Ocultar atualizações")) { return }
+    }
+    Start-WSJob -Name $(if ($Hidden) { "Bloqueando atualizações" } else { "Liberando atualizações" }) -Arguments @{ Ids = [string[]]@($sel | ForEach-Object Id); H = $Hidden } -ScriptBlock { param($Ids, $H) Set-WSUpdateHidden -Ids $Ids -Hidden $H } -OnComplete { Update-WSPendingUpdateList } | Out-Null
 }
 
 # --------------------------------------------------------- Rede e energia ----

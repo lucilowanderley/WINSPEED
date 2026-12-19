@@ -3967,6 +3967,136 @@ function Start-WSWindowsUpgradeAssistant {
     return $true
 }
 
+# ---------------------------------------------------------------------------
+#  Atualizacoes pendentes, uma a uma (escolher, priorizar corretivas, ocultar)
+# ---------------------------------------------------------------------------
+
+function Get-WSUpdateKbTypes {
+    <#
+    .SYNOPSIS
+        Le o historico oficial de atualizacoes (release health) e marca quais KBs sao
+        corretivas fora de banda (OOB) e quais sao previas opcionais (semana D).
+    #>
+    param([ValidateSet('11', '10')][string]$Product = '11')
+    $types = @{}
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $url = if ($Product -eq '11') { 'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information' } else { 'https://learn.microsoft.com/en-us/windows/release-health/release-information' }
+        $html = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 40 -ErrorAction Stop).Content
+        foreach ($row in [regex]::Matches($html, '<tr[^>]*>(.*?)</tr>', 'Singleline')) {
+            $text = [regex]::Replace($row.Groups[1].Value, '<[^>]+>', ' ')
+            $kb = [regex]::Match($row.Groups[1].Value, '(?:KB|help/)(\d{6,7})')
+            if (-not $kb.Success) { continue }
+            $id = 'KB' + $kb.Groups[1].Value
+            if ($text -match '\bOOB\b') { $types[$id] = 'OOB' }
+            elseif ($text -match '\b\d{4}-\d{2}\s+D\b' -and -not $types.ContainsKey($id)) { $types[$id] = 'Preview' }
+            elseif (-not $types.ContainsKey($id)) { $types[$id] = 'Monthly' }
+        }
+    } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ler o hist$([char]0x00F3)rico de atualiza$([char]0x00E7)$([char]0x00F5)es da Microsoft: $($_.Exception.Message)" -Level WARN }
+    return $types
+}
+
+function Get-WSPendingUpdates {
+    <#
+    .SYNOPSIS
+        Lista as atualizacoes do Windows Update (pendentes e ocultas), com KB, tipo e prioridade.
+        Prioridade: 1 corretiva fora de banda, 2 seguranca/cumulativa, 3 outras, 4 previa opcional.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $product = if ([int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber -ge 22000) { '11' } else { '10' }
+    $kbTypes = Get-WSUpdateKbTypes -Product $product
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    Write-WSLog "Procurando atualiza$([char]0x00E7)$([char]0x00F5)es do Windows..."
+    $list = @()
+    foreach ($q in "IsInstalled=0 and Type='Software' and IsHidden=0", "IsInstalled=0 and Type='Software' and IsHidden=1") {
+        $res = $searcher.Search($q)
+        foreach ($u in $res.Updates) {
+            $kb = if ($u.KBArticleIDs.Count) { 'KB' + $u.KBArticleIDs.Item(0) } else { '' }
+            $cats = @(foreach ($c in $u.Categories) { [string]$c.Name }) -join ', '
+            $title = [string]$u.Title
+            $kind = if ($kbTypes[$kb] -eq 'OOB' -or $title -match 'out-of-band|fora de banda|OOB') { 'OOB' }
+            elseif ($kbTypes[$kb] -eq 'Preview' -or $title -match "Preview|Visualiza|Pr$([char]0x00E9)via") { 'Preview' }
+            elseif ($cats -match "Security|Seguran$([char]0x00E7)a|Critical|Cr$([char]0x00ED)tica" -or $title -match 'Cumulative|Cumulativa') { 'Security' }
+            elseif ($cats -match 'Definition|Defini') { 'Definition' }
+            else { 'Other' }
+            $prio = switch ($kind) { 'OOB' { 1 } 'Security' { 2 } 'Definition' { 3 } 'Other' { 3 } 'Preview' { 4 } }
+            $o = New-Object PSObject
+            $o | Add-Member -NotePropertyName Id -NotePropertyValue ([string]$u.Identity.UpdateID)
+            $o | Add-Member -NotePropertyName KB -NotePropertyValue $kb
+            $o | Add-Member -NotePropertyName Title -NotePropertyValue $title
+            $o | Add-Member -NotePropertyName Kind -NotePropertyValue $kind
+            $o | Add-Member -NotePropertyName Priority -NotePropertyValue $prio
+            $o | Add-Member -NotePropertyName Categories -NotePropertyValue $cats
+            $o | Add-Member -NotePropertyName SizeMB -NotePropertyValue ([Math]::Round($u.MaxDownloadSize / 1MB, 1))
+            $o | Add-Member -NotePropertyName Date -NotePropertyValue $(try { ([datetime]$u.LastDeploymentChangeTime).ToString('dd/MM/yyyy') } catch { '' })
+            $o | Add-Member -NotePropertyName Hidden -NotePropertyValue ([bool]$u.IsHidden)
+            $o | Add-Member -NotePropertyName Optional -NotePropertyValue ([bool]$u.BrowseOnly)
+            $o | Add-Member -NotePropertyName Reboot -NotePropertyValue ([int]$u.InstallationBehavior.RebootBehavior -gt 0)
+            $list += $o
+        }
+    }
+    Write-WSLog ("Atualiza$([char]0x00E7)$([char]0x00F5)es encontradas: {0} pendente(s), {1} oculta(s)." -f @($list | Where-Object { -not $_.Hidden }).Count, @($list | Where-Object Hidden).Count) -Level OK
+    return @($list | Sort-Object Hidden, Priority, Title)
+}
+
+function Install-WSSelectedUpdates {
+    <#
+    .SYNOPSIS
+        Instala so as atualizacoes escolhidas, na ordem de prioridade (corretivas primeiro).
+    #>
+    param([Parameter(Mandatory)][string[]]$Ids)
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    Set-WSStatus -Text "Localizando as atualiza$([char]0x00E7)$([char]0x00F5)es escolhidas" -Percent -1
+    $res = $searcher.Search("IsInstalled=0 and Type='Software'")
+    $chosen = @(foreach ($u in $res.Updates) { if ($Ids -contains [string]$u.Identity.UpdateID) { $u } })
+    if ($chosen.Count -eq 0) { Write-WSLog "Nenhuma das atualiza$([char]0x00E7)$([char]0x00F5)es escolhidas est$([char]0x00E1) mais dispon$([char]0x00ED)vel." -Level WARN; return [pscustomobject]@{ Installed = 0; Total = 0; Reboot = $false; Failed = @() } }
+    # Corretivas fora de banda primeiro, uma por vez: se a cumulativa falhar, a corretiva ja entrou
+    $order = @($chosen | Sort-Object @{ Expression = { if ("$($_.Title)" -match 'out-of-band|fora de banda|OOB') { 0 } else { 1 } } })
+    $ok = 0; $reboot = $false; $failed = @(); $i = 0
+    foreach ($u in $order) {
+        $i++
+        if ($u.IsHidden) { $u.IsHidden = $false }
+        if (-not $u.EulaAccepted) { $u.AcceptEula() }
+        $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+        [void]$coll.Add($u)
+        Set-WSStatus -Text "Baixando ($i de $($order.Count)): $($u.Title)" -Percent ([int](($i - 1) / $order.Count * 100))
+        $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
+        Set-WSStatus -Text "Instalando ($i de $($order.Count)): $($u.Title)" -Percent ([int](($i - 0.5) / $order.Count * 100))
+        $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
+        $r = $inst.Install()
+        $code = $r.GetUpdateResult(0).ResultCode
+        if ($code -in 2, 3) { $ok++; Write-WSLog "Instalada: $($u.Title)" -Level OK } else { $failed += [string]$u.Title; Write-WSLog "Falhou (c$([char]0x00F3)digo $code): $($u.Title)" -Level WARN }
+        if ($r.RebootRequired) { $reboot = $true }
+    }
+    if ($reboot) { $sync.RestartNeeded = $true }
+    Set-WSStatus -Percent 100
+    return [pscustomobject]@{ Installed = $ok; Total = $order.Count; Reboot = $reboot; Failed = [string[]]$failed }
+}
+
+function Set-WSUpdateHidden {
+    <#
+    .SYNOPSIS
+        Oculta (bloqueia) ou mostra de novo atualizacoes. Oculta, o Windows nao instala sozinho.
+    #>
+    param([Parameter(Mandatory)][string[]]$Ids, [bool]$Hidden = $true)
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    $q = if ($Hidden) { "IsInstalled=0 and Type='Software' and IsHidden=0" } else { "IsInstalled=0 and Type='Software' and IsHidden=1" }
+    $n = 0
+    foreach ($u in $searcher.Search($q).Updates) {
+        if ($Ids -contains [string]$u.Identity.UpdateID) {
+            try { $u.IsHidden = $Hidden; $n++; Write-WSLog ("{0}: {1}" -f $(if ($Hidden) { "Bloqueada" } else { "Liberada" }), $u.Title) -Level OK }
+            catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel alterar $($u.Title): $($_.Exception.Message)" -Level WARN }
+        }
+    }
+    return $n
+}
+
 #endregion
 
 #region Controls.ps1
@@ -4751,14 +4881,9 @@ function Start-WSWindowsUpgrade {
         } | Out-Null
         return
     }
-    if (-not (Confirm-WSAction -Message "Baixar e instalar as atualiza$([char]0x00E7)$([char]0x00F5)es pendentes do Windows Update (inclui a build $($r.NewRevision)). Pode levar alguns minutos e pedir para reiniciar.`n`nContinuar?" -Title "Atualizar o Windows")) { return }
-    Start-WSJob -Name "Instalando atualiza$([char]0x00E7)$([char]0x00F5)es do Windows" -ScriptBlock { Install-WSWindowsUpdates } -OnComplete {
-        $u = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Installed'] })[-1]
-        if (-not $u) { return }
-        $msg = if ($u.Total -eq 0) { "O Windows Update ainda n$([char]0x00E3)o liberou a atualiza$([char]0x00E7)$([char]0x00E3)o para este PC (a Microsoft libera aos poucos). Tente de novo mais tarde." } else { "$($u.Installed) de $($u.Total) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es) instaladas." + $(if ($u.Reboot) { "`n`nReinicie o computador para concluir." }) }
-        Show-WSMessage -Message $msg -Title "Atualizar o Windows" | Out-Null
-        Update-WSWindowsUpgradeAsync
-    } | Out-Null
+    # Atualizacao mensal: abre a lista para escolher o que instalar (corretivas primeiro)
+    $sync.UI.NavUpdates.IsChecked = $true
+    Update-WSPendingUpdateList
 }
 
 function Invoke-WSQuickOptimize {
@@ -5439,6 +5564,18 @@ function Build-WSUpdatesPage {
     [void]$grid.Children.Add((New-WSChoiceCard -Title "Desativado" -Badge "N$([char]0x00E3)o recomendado" -BadgeBrush DangerBrush -Icon 0xE7BA -IconBrush DangerBrush -Button $b3 -Text "Desliga completamente o Windows Update. Use apenas em situa$([char]0x00E7)$([char]0x00F5)es espec$([char]0x00ED)ficas, como m$([char]0x00E1)quinas offline. Seu PC deixa de receber corre$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a."))
     [void]$body.Children.Add($grid)
 
+    [void]$body.Children.Add((New-WSSectionHeader -Title "Atualiza$([char]0x00E7)$([char]0x00F5)es pendentes" -Subtitle "Escolha o que instalar. Corretivas fora de banda (OOB), que a Microsoft solta para consertar problemas de atualiza$([char]0x00E7)$([char]0x00F5)es anteriores, v$([char]0x00EA)m primeiro e s$([char]0x00E3)o instaladas antes das outras. Ocultar bloqueia a atualiza$([char]0x00E7)$([char]0x00E3)o: o Windows n$([char]0x00E3)o instala sozinho." -Icon 0xE895))
+    $ub = New-WSWrap
+    [void]$ub.Children.Add((New-WSButton -Text "Procurar atualiza$([char]0x00E7)$([char]0x00F5)es" -Icon 0xE72C -OnClick { Update-WSPendingUpdateList }))
+    $sync.UI.UpdInstall = New-WSButton -Text "Instalar selecionadas" -Icon 0xE896 -Kind Primary -OnClick { Start-WSInstallSelectedUpdates }
+    $sync.UI.UpdHide = New-WSButton -Text "Ocultar (bloquear) selecionadas" -Icon 0xE8F8 -OnClick { Start-WSHideUpdates -Hidden $true }
+    $sync.UI.UpdShow = New-WSButton -Text "Liberar ocultas selecionadas" -Icon 0xE7B3 -OnClick { Start-WSHideUpdates -Hidden $false }
+    foreach ($b in $sync.UI.UpdInstall, $sync.UI.UpdHide, $sync.UI.UpdShow) { $b.Visibility = 'Collapsed'; [void]$ub.Children.Add($b) }
+    [void]$body.Children.Add($ub)
+    $sync.UI.UpdList = New-WSStack -Margin '0,4,0,0'
+    [void]$sync.UI.UpdList.Children.Add((New-WSListRow -Icon 0xE895 -Title "Ainda n$([char]0x00E3)o verificado" -Detail "Clique em Procurar atualiza$([char]0x00E7)$([char]0x00F5)es. Leva de 1 a 3 minutos."))
+    [void]$body.Children.Add($sync.UI.UpdList)
+
     [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas" -Icon 0xE90F))
     $wrap = New-WSWrap
     [void]$wrap.Children.Add((New-WSActionTile -Title "Abrir o Windows Update" -Description "Verificar atualiza$([char]0x00E7)$([char]0x00F5)es agora" -Icon 0xE895 -Width 300 -OnClick { Start-Process 'ms-settings:windowsupdate' }))
@@ -5448,6 +5585,71 @@ function Build-WSUpdatesPage {
                 Start-WSJob -Name "Atualizando todos os aplicativos" -Arguments @{ Manager = $sync.PackageManager } -ScriptBlock { param($Manager) Update-WSAllApps -Manager $Manager } | Out-Null
             }))
     [void]$body.Children.Add($wrap)
+}
+
+function Update-WSPendingUpdateList {
+    $h = $sync.UI.UpdList
+    $h.Children.Clear()
+    [void]$h.Children.Add((New-WSListRow -Icon 0xE895 -Title "Procurando no Windows Update..." -Detail "Isso costuma levar de 1 a 3 minutos."))
+    foreach ($b in $sync.UI.UpdInstall, $sync.UI.UpdHide, $sync.UI.UpdShow) { $b.Visibility = 'Collapsed' }
+    Start-WSJob -Background -Name "Procurando atualiza$([char]0x00E7)$([char]0x00F5)es do Windows" -ScriptBlock { @(Get-WSPendingUpdates) } -OnComplete {
+        $list = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Kind'] })
+        $h = $sync.UI.UpdList
+        $h.Children.Clear()
+        $sync.Controls['winupd'] = @{}
+        $sync.WinUpdList = $list
+        if ($list.Count -eq 0) {
+            [void]$h.Children.Add((New-WSListRow -Icon 0xE73E -IconBrush SuccessBrush -Title "Nenhuma atualiza$([char]0x00E7)$([char]0x00E3)o pendente" -Detail "O Windows est$([char]0x00E1) em dia com o que a Microsoft liberou para este PC."))
+            return
+        }
+        foreach ($u in $list) {
+            $badge = switch ($u.Kind) { 'OOB' { "Corretiva (fora de banda)" } 'Security' { "Seguran$([char]0x00E7)a / cumulativa" } 'Preview' { "Pr$([char]0x00E9)via opcional" } 'Definition' { "Antiv$([char]0x00ED)rus" } default { "Outra" } }
+            $bb = switch ($u.Kind) { 'OOB' { 'SuccessBrush' } 'Security' { 'AccentBrush' } 'Preview' { 'WarningBrush' } default { 'SubTextBrush' } }
+            if ($u.Hidden) { $badge = "Oculta (bloqueada)"; $bb = 'DangerBrush' }
+            $desc = @($u.KB, $u.Date, $(if ($u.SizeMB) { "$($u.SizeMB) MB" }), $(if ($u.Reboot) { "pede rein$([char]0x00ED)cio" }), $(if ($u.Kind -eq 'OOB') { "conserta problemas de atualiza$([char]0x00E7)$([char]0x00F5)es anteriores: instale primeiro" }), $(if ($u.Kind -eq 'Preview') { "vers$([char]0x00E3)o de teste do pr$([char]0x00F3)ximo m$([char]0x00EA)s: s$([char]0x00F3) instale se precisar de uma corre$([char]0x00E7)$([char]0x00E3)o dela" })) | Where-Object { $_ }
+            $row = New-WSCheckRow -Group winupd -Key $u.Id -Title $u.Title -Description ($desc -join '  |  ') -Badge $badge -BadgeBrush $bb -Margin '0,0,0,8'
+            $sync.Controls['winupd'][$u.Id].IsChecked = (-not $u.Hidden) -and $u.Kind -in 'OOB', 'Security', 'Definition'
+            [void]$h.Children.Add($row)
+        }
+        foreach ($b in $sync.UI.UpdInstall, $sync.UI.UpdHide) { $b.Visibility = 'Visible' }
+        if (@($list | Where-Object Hidden).Count) { $sync.UI.UpdShow.Visibility = 'Visible' }
+    } | Out-Null
+}
+
+function Get-WSCheckedUpdates {
+    param([bool]$Hidden)
+    @($sync.WinUpdList | Where-Object { $_.Hidden -eq $Hidden -and $sync.Controls['winupd'][$_.Id].IsChecked })
+}
+
+function Start-WSInstallSelectedUpdates {
+    $sel = @(Get-WSCheckedUpdates -Hidden $false) + @(Get-WSCheckedUpdates -Hidden $true)
+    if ($sel.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos uma atualiza$([char]0x00E7)$([char]0x00E3)o." | Out-Null; return }
+    $names = ($sel | Sort-Object Priority | ForEach-Object { "  - $($_.KB) $($_.Title)" }) -join "`n"
+    if (-not (Confirm-WSAction -Message "Instalar, nesta ordem (corretivas primeiro):`n`n$names`n`nUm ponto de restaura$([char]0x00E7)$([char]0x00E3)o $([char]0x00E9) criado antes. Continuar?" -Title "Instalar atualiza$([char]0x00E7)$([char]0x00F5)es")) { return }
+    Start-WSJob -Name "Instalando $($sel.Count) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es) do Windows" -Arguments @{ Ids = [string[]]@($sel | ForEach-Object Id) } -ScriptBlock {
+        param($Ids)
+        New-WSRestorePoint -Description 'WINSPEED - antes de atualizar o Windows'
+        Install-WSSelectedUpdates -Ids $Ids
+    } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Failed'] })[-1]
+        if ($r) {
+            $msg = "$($r.Installed) de $($r.Total) atualiza$([char]0x00E7)$([char]0x00E3)o($([char]0x00F5)es) instaladas."
+            if ($r.Failed.Count) { $msg += "`n`nFalharam:`n" + (($r.Failed | ForEach-Object { "  - $_" }) -join "`n") + "`n`nUse Reparar o Windows Update e tente de novo." }
+            if ($r.Reboot) { $msg += "`n`nReinicie o computador para concluir." }
+            Show-WSMessage -Message $msg -Title "Instalar atualiza$([char]0x00E7)$([char]0x00F5)es" | Out-Null
+        }
+        Update-WSPendingUpdateList
+    } | Out-Null
+}
+
+function Start-WSHideUpdates {
+    param([bool]$Hidden)
+    $sel = @(Get-WSCheckedUpdates -Hidden (-not $Hidden))
+    if ($sel.Count -eq 0) { Show-WSMessage -Message $(if ($Hidden) { "Selecione as atualiza$([char]0x00E7)$([char]0x00F5)es que quer bloquear." } else { "Selecione as atualiza$([char]0x00E7)$([char]0x00F5)es ocultas que quer liberar." }) | Out-Null; return }
+    if ($Hidden -and @($sel | Where-Object { $_.Kind -in 'OOB', 'Security' }).Count) {
+        if (-not (Confirm-WSAction -Message "Voc$([char]0x00EA) est$([char]0x00E1) bloqueando atualiza$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a ou corretivas. Fa$([char]0x00E7)a isso s$([char]0x00F3) se uma delas estiver causando problema, e libere quando a Microsoft publicar a corre$([char]0x00E7)$([char]0x00E3)o.`n`nContinuar?" -Title "Ocultar atualiza$([char]0x00E7)$([char]0x00F5)es")) { return }
+    }
+    Start-WSJob -Name $(if ($Hidden) { "Bloqueando atualiza$([char]0x00E7)$([char]0x00F5)es" } else { "Liberando atualiza$([char]0x00E7)$([char]0x00F5)es" }) -Arguments @{ Ids = [string[]]@($sel | ForEach-Object Id); H = $Hidden } -ScriptBlock { param($Ids, $H) Set-WSUpdateHidden -Ids $Ids -Hidden $H } -OnComplete { Update-WSPendingUpdateList } | Out-Null
 }
 
 # --------------------------------------------------------- Rede e energia ----

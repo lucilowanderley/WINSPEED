@@ -157,3 +157,133 @@ function Start-WSWindowsUpgradeAssistant {
     Write-WSLog "Assistente aberto. Siga as telas dele: a instalação mantém arquivos e programas e reinicia o PC algumas vezes." -Level OK
     return $true
 }
+
+# ---------------------------------------------------------------------------
+#  Atualizacoes pendentes, uma a uma (escolher, priorizar corretivas, ocultar)
+# ---------------------------------------------------------------------------
+
+function Get-WSUpdateKbTypes {
+    <#
+    .SYNOPSIS
+        Le o historico oficial de atualizacoes (release health) e marca quais KBs sao
+        corretivas fora de banda (OOB) e quais sao previas opcionais (semana D).
+    #>
+    param([ValidateSet('11', '10')][string]$Product = '11')
+    $types = @{}
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $url = if ($Product -eq '11') { 'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information' } else { 'https://learn.microsoft.com/en-us/windows/release-health/release-information' }
+        $html = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 40 -ErrorAction Stop).Content
+        foreach ($row in [regex]::Matches($html, '<tr[^>]*>(.*?)</tr>', 'Singleline')) {
+            $text = [regex]::Replace($row.Groups[1].Value, '<[^>]+>', ' ')
+            $kb = [regex]::Match($row.Groups[1].Value, '(?:KB|help/)(\d{6,7})')
+            if (-not $kb.Success) { continue }
+            $id = 'KB' + $kb.Groups[1].Value
+            if ($text -match '\bOOB\b') { $types[$id] = 'OOB' }
+            elseif ($text -match '\b\d{4}-\d{2}\s+D\b' -and -not $types.ContainsKey($id)) { $types[$id] = 'Preview' }
+            elseif (-not $types.ContainsKey($id)) { $types[$id] = 'Monthly' }
+        }
+    } catch { Write-WSLog "Não foi possível ler o histórico de atualizações da Microsoft: $($_.Exception.Message)" -Level WARN }
+    return $types
+}
+
+function Get-WSPendingUpdates {
+    <#
+    .SYNOPSIS
+        Lista as atualizacoes do Windows Update (pendentes e ocultas), com KB, tipo e prioridade.
+        Prioridade: 1 corretiva fora de banda, 2 seguranca/cumulativa, 3 outras, 4 previa opcional.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $product = if ([int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber -ge 22000) { '11' } else { '10' }
+    $kbTypes = Get-WSUpdateKbTypes -Product $product
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    Write-WSLog "Procurando atualizações do Windows..."
+    $list = @()
+    foreach ($q in "IsInstalled=0 and Type='Software' and IsHidden=0", "IsInstalled=0 and Type='Software' and IsHidden=1") {
+        $res = $searcher.Search($q)
+        foreach ($u in $res.Updates) {
+            $kb = if ($u.KBArticleIDs.Count) { 'KB' + $u.KBArticleIDs.Item(0) } else { '' }
+            $cats = @(foreach ($c in $u.Categories) { [string]$c.Name }) -join ', '
+            $title = [string]$u.Title
+            $kind = if ($kbTypes[$kb] -eq 'OOB' -or $title -match 'out-of-band|fora de banda|OOB') { 'OOB' }
+            elseif ($kbTypes[$kb] -eq 'Preview' -or $title -match "Preview|Visualiza|Prévia") { 'Preview' }
+            elseif ($cats -match "Security|Segurança|Critical|Crítica" -or $title -match 'Cumulative|Cumulativa') { 'Security' }
+            elseif ($cats -match 'Definition|Defini') { 'Definition' }
+            else { 'Other' }
+            $prio = switch ($kind) { 'OOB' { 1 } 'Security' { 2 } 'Definition' { 3 } 'Other' { 3 } 'Preview' { 4 } }
+            $o = New-Object PSObject
+            $o | Add-Member -NotePropertyName Id -NotePropertyValue ([string]$u.Identity.UpdateID)
+            $o | Add-Member -NotePropertyName KB -NotePropertyValue $kb
+            $o | Add-Member -NotePropertyName Title -NotePropertyValue $title
+            $o | Add-Member -NotePropertyName Kind -NotePropertyValue $kind
+            $o | Add-Member -NotePropertyName Priority -NotePropertyValue $prio
+            $o | Add-Member -NotePropertyName Categories -NotePropertyValue $cats
+            $o | Add-Member -NotePropertyName SizeMB -NotePropertyValue ([Math]::Round($u.MaxDownloadSize / 1MB, 1))
+            $o | Add-Member -NotePropertyName Date -NotePropertyValue $(try { ([datetime]$u.LastDeploymentChangeTime).ToString('dd/MM/yyyy') } catch { '' })
+            $o | Add-Member -NotePropertyName Hidden -NotePropertyValue ([bool]$u.IsHidden)
+            $o | Add-Member -NotePropertyName Optional -NotePropertyValue ([bool]$u.BrowseOnly)
+            $o | Add-Member -NotePropertyName Reboot -NotePropertyValue ([int]$u.InstallationBehavior.RebootBehavior -gt 0)
+            $list += $o
+        }
+    }
+    Write-WSLog ("Atualizações encontradas: {0} pendente(s), {1} oculta(s)." -f @($list | Where-Object { -not $_.Hidden }).Count, @($list | Where-Object Hidden).Count) -Level OK
+    return @($list | Sort-Object Hidden, Priority, Title)
+}
+
+function Install-WSSelectedUpdates {
+    <#
+    .SYNOPSIS
+        Instala so as atualizacoes escolhidas, na ordem de prioridade (corretivas primeiro).
+    #>
+    param([Parameter(Mandatory)][string[]]$Ids)
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    Set-WSStatus -Text "Localizando as atualizações escolhidas" -Percent -1
+    $res = $searcher.Search("IsInstalled=0 and Type='Software'")
+    $chosen = @(foreach ($u in $res.Updates) { if ($Ids -contains [string]$u.Identity.UpdateID) { $u } })
+    if ($chosen.Count -eq 0) { Write-WSLog "Nenhuma das atualizações escolhidas está mais disponível." -Level WARN; return [pscustomobject]@{ Installed = 0; Total = 0; Reboot = $false; Failed = @() } }
+    # Corretivas fora de banda primeiro, uma por vez: se a cumulativa falhar, a corretiva ja entrou
+    $order = @($chosen | Sort-Object @{ Expression = { if ("$($_.Title)" -match 'out-of-band|fora de banda|OOB') { 0 } else { 1 } } })
+    $ok = 0; $reboot = $false; $failed = @(); $i = 0
+    foreach ($u in $order) {
+        $i++
+        if ($u.IsHidden) { $u.IsHidden = $false }
+        if (-not $u.EulaAccepted) { $u.AcceptEula() }
+        $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+        [void]$coll.Add($u)
+        Set-WSStatus -Text "Baixando ($i de $($order.Count)): $($u.Title)" -Percent ([int](($i - 1) / $order.Count * 100))
+        $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
+        Set-WSStatus -Text "Instalando ($i de $($order.Count)): $($u.Title)" -Percent ([int](($i - 0.5) / $order.Count * 100))
+        $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
+        $r = $inst.Install()
+        $code = $r.GetUpdateResult(0).ResultCode
+        if ($code -in 2, 3) { $ok++; Write-WSLog "Instalada: $($u.Title)" -Level OK } else { $failed += [string]$u.Title; Write-WSLog "Falhou (código $code): $($u.Title)" -Level WARN }
+        if ($r.RebootRequired) { $reboot = $true }
+    }
+    if ($reboot) { $sync.RestartNeeded = $true }
+    Set-WSStatus -Percent 100
+    return [pscustomobject]@{ Installed = $ok; Total = $order.Count; Reboot = $reboot; Failed = [string[]]$failed }
+}
+
+function Set-WSUpdateHidden {
+    <#
+    .SYNOPSIS
+        Oculta (bloqueia) ou mostra de novo atualizacoes. Oculta, o Windows nao instala sozinho.
+    #>
+    param([Parameter(Mandatory)][string[]]$Ids, [bool]$Hidden = $true)
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'WINSPEED'
+    $searcher = $session.CreateUpdateSearcher()
+    $q = if ($Hidden) { "IsInstalled=0 and Type='Software' and IsHidden=0" } else { "IsInstalled=0 and Type='Software' and IsHidden=1" }
+    $n = 0
+    foreach ($u in $searcher.Search($q).Updates) {
+        if ($Ids -contains [string]$u.Identity.UpdateID) {
+            try { $u.IsHidden = $Hidden; $n++; Write-WSLog ("{0}: {1}" -f $(if ($Hidden) { "Bloqueada" } else { "Liberada" }), $u.Title) -Level OK }
+            catch { Write-WSLog "Não foi possível alterar $($u.Title): $($_.Exception.Message)" -Level WARN }
+        }
+    }
+    return $n
+}
