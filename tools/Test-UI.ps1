@@ -412,7 +412,7 @@ finally {
 }
 
 # Robocopy com barra no final (raiz de unidade, como G:\ da ISO montada)
-$rcS = Join-Path $env:TEMP 'ws-rc-origem'; $rcD = Join-Path $env:TEMP 'ws-rc-destino'
+$rcS = Join-Path $env:TEMP 'ws-rc-origem'; $rcD = Join-Path $env:TEMP 'ws rc destino com espaco'
 New-Item -Path "$rcS\sources" -ItemType Directory -Force | Out-Null
 Set-Content "$rcS\sources\a.txt" 'x'; Set-Content "$rcS\sources\install.wim" 'y'
 try {
