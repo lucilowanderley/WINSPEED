@@ -692,7 +692,8 @@ function Start-WSJob {
     $ps = [PowerShell]::Create()
     $ps.RunspacePool = $sync.RunspacePool
     [void]$ps.AddScript($ScriptBlock.ToString())
-    foreach ($k in $Arguments.Keys) { [void]$ps.AddParameter($k, $Arguments[$k]) }
+    # GetEnumerator: com uma entrada chamada "Keys", $Arguments.Keys devolveria o valor dela
+    foreach ($e in $Arguments.GetEnumerator()) { [void]$ps.AddParameter([string]$e.Key, $e.Value) }
     $job = [pscustomobject]@{
         Name       = $Name
         PowerShell = $ps
@@ -3158,6 +3159,196 @@ function Restart-WSComputer {
 
 #endregion
 
+#region Scan.ps1
+# ============================================================================
+#  Escanear o PC (o que ja esta aplicado) e perfis do usuario
+# ============================================================================
+
+function Test-WSRegistryEntry {
+    <#
+    .SYNOPSIS
+        $true se o valor do registro ja esta como o ajuste deixa.
+    #>
+    param($Reg)
+    if (-not (Get-PSDrive -Name HKU -ErrorAction SilentlyContinue)) {
+        New-PSDrive -PSProvider Registry -Name HKU -Root HKEY_USERS | Out-Null
+    }
+    $current = $null
+    if (Test-Path -LiteralPath $Reg.Path) {
+        $p = Get-ItemProperty -LiteralPath $Reg.Path -ErrorAction SilentlyContinue
+        if ($p -and $p.PSObject.Properties[$Reg.Name]) { $current = $p.($Reg.Name) }
+    }
+    if ([string]$Reg.Value -eq '<RemoveEntry>') { return ($null -eq $current) }
+    if ($null -eq $current) { return $false }
+    return ([string]$current -eq [string]$Reg.Value)
+}
+
+function Get-WSTweakState {
+    <#
+    .SYNOPSIS
+        Estado de um ajuste no PC: aplicado, parcial, nao (nao aplicado) ou desconhecido
+        (ajustes que so executam um script e nao deixam marca verificavel).
+    #>
+    param([Parameter(Mandatory)][string]$Key)
+    $t = $sync.configs.tweaks.$Key
+    if (-not $t) { return 'desconhecido' }
+    $total = 0; $ok = 0
+    foreach ($reg in @($t.registry)) {
+        if (-not $reg -or -not $reg.Path -or -not $reg.Name) { continue }
+        $total++
+        try { if (Test-WSRegistryEntry -Reg $reg) { $ok++ } } catch { }
+    }
+    foreach ($svc in @($t.service)) {
+        if (-not $svc -or -not $svc.Name) { continue }
+        $s = Get-Service -Name $svc.Name -ErrorAction SilentlyContinue
+        if (-not $s) { continue }
+        $total++
+        if ([string]$s.StartType -eq [string]$svc.StartupType) { $ok++ }
+    }
+    if ($total -eq 0) { return 'desconhecido' }
+    if ($ok -eq $total) { return 'aplicado' }
+    if ($ok -eq 0) { return 'nao' }
+    return 'parcial'
+}
+
+function Get-WSAllTweakStates {
+    $states = @{}
+    foreach ($item in Get-WSItems $sync.configs.tweaks) {
+        try { $states[$item.Key] = Get-WSTweakState -Key $item.Key } catch { $states[$item.Key] = 'desconhecido' }
+    }
+    return $states
+}
+
+function Get-WSFeatureStates {
+    <#
+    .SYNOPSIS
+        $true para os recursos opcionais (features.json) que ja estao ativados.
+    #>
+    $enabled = @{}
+    try {
+        foreach ($f in (Get-WindowsOptionalFeature -Online -ErrorAction Stop)) {
+            if ([string]$f.State -eq 'Enabled' -or [string]$f.State -eq '2') { $enabled[$f.FeatureName.ToLowerInvariant()] = $true }
+        }
+    } catch {
+        $ErrorActionPreference = 'Continue'
+        foreach ($line in (dism.exe /online /get-features /format:table /English 2>&1)) {
+            if ([string]$line -match '^\s*(\S+)\s*\|\s*Enabled') { $enabled[$Matches[1].ToLowerInvariant()] = $true }
+        }
+    }
+    $result = @{}
+    foreach ($item in Get-WSItems $sync.configs.features) {
+        $names = @($item.Value.feature | Where-Object { $_ })
+        if ($names.Count -eq 0) { $result[$item.Key] = $null; continue }
+        $on = @($names | Where-Object { $enabled.ContainsKey(([string]$_).ToLowerInvariant()) }).Count
+        $result[$item.Key] = ($on -eq $names.Count)
+    }
+    return $result
+}
+
+function Invoke-WSPcScan {
+    <#
+    .SYNOPSIS
+        Le o estado atual do PC em todas as areas do WINSPEED.
+    .PARAMETER IncludeApps
+        Tambem lista os programas instalados pelo WinGet (mais lento).
+    #>
+    param([switch]$IncludeApps)
+    Set-WSStatus -Text "Escaneando ajustes" -Percent 10
+    $tweaks = Get-WSAllTweakStates
+    Set-WSStatus -Text "Escaneando personaliza$([char]0x00E7)$([char]0x00E3)o" -Percent 30
+    $toggles = Get-WSAllToggleStates
+    Set-WSStatus -Text "Escaneando apps nativos" -Percent 50
+    $appx = Get-WSInstalledAppx
+    Set-WSStatus -Text "Escaneando recursos do Windows" -Percent 65
+    $features = Get-WSFeatureStates
+    $apps = @()
+    if ($IncludeApps) {
+        Set-WSStatus -Text "Escaneando programas instalados" -Percent 80
+        try { $apps = @(Get-WSInstalledApps) } catch { $apps = @() }
+    }
+    $applied = @($tweaks.Keys | Where-Object { $tweaks[$_] -eq 'aplicado' })
+    $partial = @($tweaks.Keys | Where-Object { $tweaks[$_] -eq 'parcial' })
+    $removed = @($appx.Keys | Where-Object { -not $appx[$_] })
+    $featOn = @($features.Keys | Where-Object { $features[$_] })
+    Write-WSLog ("Escaneamento: {0} ajuste(s) aplicado(s), {1} parcial(is), {2} app(s) nativo(s) removido(s), {3} recurso(s) ativo(s)" -f $applied.Count, $partial.Count, $removed.Count, $featOn.Count) -Level OK
+    $r = New-Object PSObject
+    $r | Add-Member NoteProperty ScanTweaks $tweaks
+    $r | Add-Member NoteProperty ScanToggles $toggles
+    $r | Add-Member NoteProperty ScanAppx $appx
+    $r | Add-Member NoteProperty ScanFeatures $features
+    $r | Add-Member NoteProperty ScanApps $apps
+    $r | Add-Member NoteProperty Applied $applied
+    $r | Add-Member NoteProperty Partial $partial
+    $r | Add-Member NoteProperty Removed $removed
+    $r | Add-Member NoteProperty FeaturesOn $featOn
+    $r | Add-Member NoteProperty When ((Get-Date).ToString('dd/MM/yyyy HH:mm'))
+    return $r
+}
+
+function ConvertTo-WSScanProfile {
+    <#
+    .SYNOPSIS
+        Transforma o resultado do escaneamento em um perfil (mesmo formato do arquivo de ajustes).
+    #>
+    param([Parameter(Mandatory)]$Scan, [string]$Name, [string]$Theme)
+    $p = [ordered]@{}
+    $p.perfil = $Name
+    $p.origem = 'escaneamento'
+    $p.apps = @($Scan.ScanApps | Sort-Object)
+    $p.tweaks = @($Scan.Applied | Where-Object { $_ -ne 'TweakRestorePoint' } | Sort-Object)
+    $p.features = @($Scan.FeaturesOn | Sort-Object)
+    $p.appx = @($Scan.Removed | Sort-Object)
+    $tg = [ordered]@{}
+    foreach ($k in ($Scan.ScanToggles.Keys | Sort-Object)) {
+        $v = $Scan.ScanToggles[$k]
+        if ($null -ne $v) { $tg[$k] = $v }
+    }
+    $p.toggles = $tg
+    if ($Theme) { $p.tema = $Theme }
+    $p.winspeed = $sync.version
+    $p.salvoEm = (Get-Date).ToString('dd/MM/yyyy HH:mm')
+    return $p
+}
+
+# ---------------------------------------------------------------- Perfis ----
+function Get-WSProfileDir { Join-Path $sync.dir 'perfis' }
+
+function Get-WSProfileFileName {
+    param([string]$Name)
+    $safe = ($Name -replace '[\\/:*?"<>|]', '_').Trim()
+    if (-not $safe) { $safe = 'perfil' }
+    return (Join-Path (Get-WSProfileDir) ($safe + '.json'))
+}
+
+function Save-WSProfile {
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)]$Data)
+    New-Item -Path (Get-WSProfileDir) -ItemType Directory -Force | Out-Null
+    $Data.perfil = $Name
+    $file = Get-WSProfileFileName -Name $Name
+    $Data | ConvertTo-Json -Depth 6 | Set-Content -Path $file -Encoding UTF8
+    Write-WSLog "Perfil '$Name' salvo em $file" -Level OK
+    return $file
+}
+
+function Get-WSProfiles {
+    $dir = Get-WSProfileDir
+    if (-not (Test-Path $dir)) { return @() }
+    $list = foreach ($f in (Get-ChildItem -LiteralPath $dir -Filter *.json -File | Sort-Object LastWriteTime -Descending)) {
+        $d = $null
+        try { $d = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+        $o = New-Object PSObject
+        $o | Add-Member NoteProperty Name $(if ($d -and $d.perfil) { [string]$d.perfil } else { $f.BaseName })
+        $o | Add-Member NoteProperty Path $f.FullName
+        $o | Add-Member NoteProperty Origin $(if ($d -and $d.origem) { [string]$d.origem } else { 'selecao' })
+        $o | Add-Member NoteProperty Saved $(if ($d -and $d.salvoEm) { [string]$d.salvoEm } else { $f.LastWriteTime.ToString('dd/MM/yyyy HH:mm') })
+        $o | Add-Member NoteProperty Counts ("{0} ajustes, {1} apps nativos, {2} personaliza$([char]0x00E7)$([char]0x00F5)es, {3} programas" -f @($d.tweaks).Where({ $_ }).Count, @($d.appx).Where({ $_ }).Count, @($d.toggles.PSObject.Properties).Count, @($d.apps).Where({ $_ }).Count)
+        $o
+    }
+    return @($list)
+}
+
+#endregion
+
 #region Selection.ps1
 # ============================================================================
 #  Exportar / importar selecoes e execucao automatica (-Config -Run)
@@ -3243,6 +3434,7 @@ function Get-WSMergedSelection {
         if ($saved -and $saved.toggles) { $sel.toggles = $saved.toggles } else { $sel.Remove('toggles') }
     }
     $sel.packageManager = $sync.PackageManager
+    if ($sync.Theme) { $sel.tema = $sync.Theme }
     $sel.winspeed = $sync.version
     $sel.salvoEm = (Get-Date).ToString('dd/MM/yyyy HH:mm')
     return $sel
@@ -5342,6 +5534,12 @@ function Build-WSTweaksPage {
                 if (-not (Confirm-WSAction -Message "Restaurar o padr$([char]0x00E3)o do Windows para $($keys.Count) ajuste(s)?" -Title "Desfazer ajustes")) { return }
                 Start-WSJob -Name "Desfazendo $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys -Undo } | Out-Null
             }))
+    [void]$actions.Children.Add((New-WSButton -Text "Escanear o PC" -Icon 0xE773 -ToolTip "Mostra o que j$([char]0x00E1) est$([char]0x00E1) aplicado neste PC em todas as telas" -OnClick { Start-WSPcScan }))
+    [void]$actions.Children.Add((New-WSButton -Text "Marcar os j$([char]0x00E1) aplicados" -Icon 0xE73A -ToolTip "Marca na lista s$([char]0x00F3) os ajustes que este PC j$([char]0x00E1) tem" -OnClick {
+                if (-not $sync.TweakStates) { Show-WSMessage -Message "Aguarde a verifica$([char]0x00E7)$([char]0x00E3)o dos ajustes terminar." | Out-Null; return }
+                $n = Select-WSAppliedTweaks
+                Write-WSLog "$n ajuste(s) j$([char]0x00E1) aplicados foram marcados." -Level OK
+            }))
     [void]$actions.Children.Add((New-WSButton -Text "Salvar meus ajustes" -Icon 0xE74E -ToolTip "Salva num arquivo .json os ajustes, apps, bloatware e personaliza$([char]0x00E7)$([char]0x00F5)es escolhidos. Serve para outro PC e para a ISO personalizada." -OnClick { Export-WSSelectionDialog }))
     [void]$actions.Children.Add((New-WSButton -Text "Importar ajustes" -Icon 0xE8E5 -ToolTip "Marca as op$([char]0x00E7)$([char]0x00F5)es de um arquivo .json salvo pelo WINSPEED" -OnClick {
                 $f = Select-WSOpenFile -Filter "Configura$([char]0x00E7)$([char]0x00E3)o do WINSPEED (*.json)|*.json" -Title "Importar ajustes"
@@ -5370,6 +5568,8 @@ function Build-WSTweaksPage {
     }
     $sync.Controls['tweaks']['TweakRestorePoint'].IsChecked = $true
     Update-WSTweakCount
+    Add-WSRowMarkers -Group tweaks
+    Update-WSTweakStatus
 }
 
 # ---------------------------------------------------------- Personalizar ----
@@ -5726,6 +5926,8 @@ function Build-WSRepairPage {
         [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
     }
     [void]$body.Children.Add($grid)
+    Add-WSRowMarkers -Group features
+    Update-WSFeatureStatus
     [void]$body.Children.Add((New-WSButton -Text "Instalar recursos selecionados" -Icon 0xE896 -Kind Primary -Margin '0,4,0,8' -OnClick {
                 $keys = Get-WSChecked -Group features
                 if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um recurso." | Out-Null; return }
@@ -6011,6 +6213,7 @@ function Start-WSSpeedTest {
         $sync.SpeedRunning = $false
         $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Down'] })[-1]
         $sync.UI.SpeedStart.Visibility = 'Visible'
+        Set-WSButtonText -Button $sync.UI.SpeedStart -Text "Testar de novo"
         if (-not $r) { $sync.UI.SpeedPhase.Text = "falhou: sem conex$([char]0x00E3)o"; $sync.UI.SpeedValue.Text = ""; Set-WSGaugeValue -Mbps 0; return }
         $sync.UI.SpeedPing.Text = "$($r.Ping) ms"
         $sync.UI.SpeedDown.Text = "$($r.Down) Mbps"
@@ -6255,6 +6458,7 @@ function Import-WSSelection {
         }
     }
     if ($cfg.packageManager) { $sync.PackageManager = $cfg.packageManager }
+    if ($cfg.tema -in 'Dark', 'Light' -and $cfg.tema -ne $sync.Theme) { Set-WSTheme -Theme $cfg.tema; Save-WSSettings }
     Update-WSAppCount
     Update-WSTweakCount
     Write-WSLog "Sele$([char]0x00E7)$([char]0x00E3)o importada de $Path ($count itens marcados)." -Level OK
@@ -6309,6 +6513,8 @@ function Build-WSSettingsPage {
     }
     $card2.Child = $pm
     [void]$body.Children.Add($card2)
+
+    New-WSProfilesSection -Body $body
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Backup das sele$([char]0x00E7)$([char]0x00F5)es" -Subtitle "Salve os apps, ajustes e prefer$([char]0x00EA)ncias escolhidos em um arquivo e repita tudo em outro computador (ou ap$([char]0x00F3)s formatar)." -Icon 0xE8C8))
     $card3 = New-WSCard
@@ -7278,6 +7484,229 @@ function Build-WSHardwarePage {
 
 #endregion
 
+#region Profiles.ps1
+# ============================================================================
+#  Interface: escanear o PC, marcadores de estado e perfis do usuario
+# ============================================================================
+
+function Set-WSMarker {
+    param($Marker, [string]$Text, [string]$Brush)
+    if (-not $Marker) { return }
+    if (-not $Text) { $Marker.Visibility = 'Collapsed'; return }
+    $Marker.Child.Text = $Text
+    $Marker.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $Brush)
+    $Marker.Child.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    $Marker.Visibility = 'Visible'
+}
+
+function Add-WSRowMarkers {
+    <#
+    .SYNOPSIS
+        Cria um selo (oculto) ao lado do titulo de cada linha do grupo.
+    #>
+    param([string]$Group)
+    if (-not $sync.Markers) { $sync.Markers = @{} }
+    $sync.Markers[$Group] = @{}
+    foreach ($k in $sync.Controls[$Group].Keys) {
+        $titleRow = $sync.Controls[$Group][$k].Content.Children[0]
+        $m = New-WSBadge -Text "..." -Brush SubTextBrush
+        $m.Visibility = 'Collapsed'
+        [void]$titleRow.Children.Add($m)
+        $sync.Markers[$Group][$k] = $m
+    }
+}
+
+function Set-WSTweakMarkers {
+    param($States)
+    if (-not $States -or -not $sync.Markers -or -not $sync.Markers['tweaks']) { return }
+    foreach ($k in $sync.Markers['tweaks'].Keys) {
+        switch ([string]$States[$k]) {
+            'aplicado' { Set-WSMarker $sync.Markers['tweaks'][$k] "J$([char]0x00E1) aplicado" 'SuccessBrush' }
+            'parcial' { Set-WSMarker $sync.Markers['tweaks'][$k] "Parcial" 'WarningBrush' }
+            'nao' { Set-WSMarker $sync.Markers['tweaks'][$k] "N$([char]0x00E3)o aplicado" 'SubTextBrush' }
+            default { Set-WSMarker $sync.Markers['tweaks'][$k] $null $null }
+        }
+    }
+}
+
+function Set-WSFeatureMarkers {
+    param($States)
+    if (-not $States -or -not $sync.Markers -or -not $sync.Markers['features']) { return }
+    foreach ($k in $sync.Markers['features'].Keys) {
+        if ($null -eq $States[$k]) { Set-WSMarker $sync.Markers['features'][$k] $null $null }
+        elseif ($States[$k]) { Set-WSMarker $sync.Markers['features'][$k] "Ativado" 'SuccessBrush' }
+        else { Set-WSMarker $sync.Markers['features'][$k] "Desativado" 'SubTextBrush' }
+    }
+}
+
+function Update-WSTweakStatus {
+    Start-WSJob -Background -Name "Verificando ajustes aplicados" -ScriptBlock { Get-WSAllTweakStates } -OnComplete {
+        $st = @($args[0] | Where-Object { $_ -is [hashtable] })[-1]
+        if ($st) { $sync.TweakStates = $st; Set-WSTweakMarkers -States $st }
+    } | Out-Null
+}
+
+function Update-WSFeatureStatus {
+    Start-WSJob -Background -Name "Verificando recursos ativados" -ScriptBlock { Get-WSFeatureStates } -OnComplete {
+        $st = @($args[0] | Where-Object { $_ -is [hashtable] })[-1]
+        if ($st) { $sync.FeatureStates = $st; Set-WSFeatureMarkers -States $st }
+    } | Out-Null
+}
+
+function Select-WSAppliedTweaks {
+    <#
+    .SYNOPSIS
+        Marca na lista exatamente os ajustes que ja estao aplicados neste PC.
+    #>
+    $st = $sync.TweakStates
+    if (-not $st -or -not $sync.Controls['tweaks']) { return 0 }
+    $n = 0
+    foreach ($k in $sync.Controls['tweaks'].Keys) {
+        $on = ($st[$k] -eq 'aplicado' -and $k -ne 'TweakRestorePoint')
+        $sync.Controls['tweaks'][$k].IsChecked = $on
+        if ($on) { $n++ }
+    }
+    Update-WSTweakCount
+    return $n
+}
+
+function Start-WSPcScan {
+    <#
+    .SYNOPSIS
+        Escaneia o PC inteiro e marca o estado em todas as telas. -SaveAs grava o resultado como perfil.
+    #>
+    param([string]$SaveAs, [switch]$IncludeApps)
+    Initialize-WSAllPages
+    $sync.ScanSaveAs = $SaveAs
+    Start-WSJob -Name "Escaneando o PC" -Arguments @{ IncludeApps = [bool]$IncludeApps } -ScriptBlock { param($IncludeApps) Invoke-WSPcScan -IncludeApps:$IncludeApps } -OnComplete {
+        $scan = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['ScanTweaks'] })[-1]
+        if (-not $scan) { Show-WSMessage -Message "N$([char]0x00E3)o foi poss$([char]0x00ED)vel escanear o PC. Veja o registro para detalhes." -Title "Escanear o PC" -Icon Warning | Out-Null; return }
+        $sync.LastScan = $scan
+        $sync.TweakStates = $scan.ScanTweaks
+        $sync.FeatureStates = $scan.ScanFeatures
+        Set-WSTweakMarkers -States $scan.ScanTweaks
+        Set-WSFeatureMarkers -States $scan.ScanFeatures
+        Update-WSAppxStatus
+        if ($sync.Controls['toggles']) { Update-WSToggleStates }
+        $msg = "Resultado do escaneamento ($($scan.When)):`n`n" +
+        "  - Ajustes j$([char]0x00E1) aplicados: $(@($scan.Applied).Count) de $(@($scan.ScanTweaks.Keys).Count)`n" +
+        "  - Ajustes parciais: $(@($scan.Partial).Count)`n" +
+        "  - Apps nativos j$([char]0x00E1) removidos: $(@($scan.Removed).Count) de $(@($scan.ScanAppx.Keys).Count)`n" +
+        "  - Recursos do Windows ativados: $(@($scan.FeaturesOn).Count)`n"
+        if (@($scan.ScanApps).Count) { $msg += "  - Programas do cat$([char]0x00E1)logo instalados: $(@($scan.ScanApps).Count)`n" }
+        if ($sync.UI.ScanSummary) { $sync.UI.ScanSummary.Text = ($msg -replace "`n`n", "`n").Trim() }
+        if ($sync.ScanSaveAs) {
+            $p = ConvertTo-WSScanProfile -Scan $scan -Name $sync.ScanSaveAs -Theme $sync.Theme
+            $file = Save-WSProfile -Name $sync.ScanSaveAs -Data $p
+            Update-WSProfileList
+            Show-WSMessage -Message ($msg + "`nPerfil '$($sync.ScanSaveAs)' salvo com o estado deste PC, as personaliza$([char]0x00E7)$([char]0x00F5)es e o tema do WINSPEED:`n$file`n`nCarregue o perfil em outro PC (ou na ISO personalizada) para repetir tudo.") -Title "Escanear o PC" | Out-Null
+        } else {
+            $msg += "`nOs selos 'J$([char]0x00E1) aplicado', 'Instalado' e 'Ativado' aparecem em cada tela.`n`nMarcar na tela Ajustes s$([char]0x00F3) o que j$([char]0x00E1) est$([char]0x00E1) aplicado neste PC?"
+            if (Confirm-WSAction -Message $msg -Title "Escanear o PC") {
+                $n = Select-WSAppliedTweaks
+                Write-WSLog "$n ajuste(s) j$([char]0x00E1) aplicados foram marcados na tela Ajustes." -Level OK
+            }
+        }
+    } | Out-Null
+}
+
+function Get-WSProfileNameInput {
+    $n = if ($sync.UI.ProfileName) { $sync.UI.ProfileName.Text.Trim() } else { '' }
+    if (-not $n) { $n = "Meu PC $env:COMPUTERNAME" }
+    return $n
+}
+
+function Save-WSSelectionProfile {
+    Initialize-WSAllPages
+    $name = Get-WSProfileNameInput
+    $sel = Get-WSMergedSelection
+    $sel.origem = 'selecao'
+    $file = Save-WSProfile -Name $name -Data $sel
+    Update-WSProfileList
+    Show-WSMessage -Message "Perfil '$name' salvo com a sua sele$([char]0x00E7)$([char]0x00E3)o de apps, ajustes, bloatware, recursos, personaliza$([char]0x00E7)$([char]0x00F5)es e o tema:`n$file" -Title "Perfis" | Out-Null
+}
+
+function Update-WSProfileList {
+    $list = $sync.UI.ProfileList
+    if (-not $list) { return }
+    $list.Children.Clear()
+    $profiles = @(Get-WSProfiles)
+    if ($profiles.Count -eq 0) {
+        [void]$list.Children.Add((New-WSText -Text "Nenhum perfil salvo ainda." -Size 12 -Brush SubTextBrush -Margin '0,4,0,0'))
+        return
+    }
+    foreach ($p in $profiles) {
+        $btns = New-WSStack -Orientation Horizontal
+        [void]$btns.Children.Add((New-WSButton -Text "Carregar" -Icon 0xE8E5 -Kind Primary -Tag $p.Path -Margin '0,0,8,0' -OnClick { Import-WSSelection -Path ([string]$this.Tag) }))
+        [void]$btns.Children.Add((New-WSButton -Text "Usar na ISO" -Icon 0xE958 -Tag $p.Path -Margin '0,0,8,0' -ToolTip "Usa este perfil na ISO personalizada" -OnClick {
+                    $sync.IsoSelectionFile = [string]$this.Tag
+                    $sync.UI.NavIso.IsChecked = $true
+                    Initialize-WSPage -Name Iso
+                    $sync.Controls['iso']['MySelection'].IsChecked = $true
+                    Update-WSIsoSelectionInfo
+                }))
+        [void]$btns.Children.Add((New-WSButton -Text "Excluir" -Icon 0xE74D -Tag $p.Path -Margin '0' -OnClick {
+                    $f = [string]$this.Tag
+                    if (Confirm-WSAction -Message "Excluir o perfil $([IO.Path]::GetFileNameWithoutExtension($f))?" -Title "Perfis") {
+                        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+                        Update-WSProfileList
+                    }
+                }))
+        $badge = if ($p.Origin -eq 'escaneamento') { "Escaneado do PC" } else { "Minha sele$([char]0x00E7)$([char]0x00E3)o" }
+        [void]$list.Children.Add((New-WSListRow -Icon 0xE77B -Title $p.Name -Detail "Salvo em $($p.Saved): $($p.Counts)" -Badge $badge -BadgeBrush $(if ($p.Origin -eq 'escaneamento') { 'AccentBrush' } else { 'SuccessBrush' }) -Right $btns))
+    }
+}
+
+function New-WSProfilesSection {
+    <#
+    .SYNOPSIS
+        Secao "Escanear o PC e perfis" da tela Configuracoes.
+    #>
+    param($Body)
+    [void]$Body.Children.Add((New-WSSectionHeader -Title "Escanear o PC e perfis" -Subtitle "Descubra o que j$([char]0x00E1) est$([char]0x00E1) configurado neste PC (ajustes, apps nativos, recursos, personaliza$([char]0x00E7)$([char]0x00E3)o) e salve como perfil, junto com o tema do WINSPEED. Carregue o perfil depois, em outro PC ou na ISO personalizada." -Icon 0xE773))
+    $card = New-WSCard
+    $s = New-WSStack
+    $nameRow = New-WSStack -Orientation Horizontal -Margin '0,0,0,10'
+    [void]$nameRow.Children.Add((New-WSText -Text "Nome do perfil:" -Weight SemiBold -Margin '0,6,10,0'))
+    $sync.UI.ProfileName = New-Object System.Windows.Controls.TextBox
+    $sync.UI.ProfileName.Width = 280
+    $sync.UI.ProfileName.Padding = '6,4'
+    $sync.UI.ProfileName.Text = "Meu PC $env:COMPUTERNAME"
+    [void]$nameRow.Children.Add($sync.UI.ProfileName)
+    [void]$s.Children.Add($nameRow)
+    $r = New-WSWrap
+    [void]$r.Children.Add((New-WSButton -Text "Escanear o PC e salvar perfil" -Icon 0xE773 -Kind Primary -ToolTip "L$([char]0x00EA) o que j$([char]0x00E1) est$([char]0x00E1) aplicado no PC e grava como perfil" -OnClick {
+                $apps = Confirm-WSAction -Message "Incluir tamb$([char]0x00E9)m os programas instalados (pelo WinGet)? Isso deixa o escaneamento um pouco mais lento." -Title "Escanear o PC"
+                Start-WSPcScan -SaveAs (Get-WSProfileNameInput) -IncludeApps:$apps
+            }))
+    [void]$r.Children.Add((New-WSButton -Text "S$([char]0x00F3) escanear" -Icon 0xE773 -OnClick { Start-WSPcScan }))
+    [void]$r.Children.Add((New-WSButton -Text "Salvar minha sele$([char]0x00E7)$([char]0x00E3)o como perfil" -Icon 0xE74E -OnClick { Save-WSSelectionProfile }))
+    [void]$r.Children.Add((New-WSButton -Text "Importar perfil de arquivo" -Icon 0xE8E5 -OnClick {
+                $f = Select-WSOpenFile -Filter "Perfil do WINSPEED (*.json)|*.json" -Title "Importar perfil"
+                if ($f) {
+                    New-Item -Path (Get-WSProfileDir) -ItemType Directory -Force | Out-Null
+                    $dest = Join-Path (Get-WSProfileDir) ([IO.Path]::GetFileName($f))
+                    if ($f -ne $dest) { Copy-Item -LiteralPath $f -Destination $dest -Force }
+                    Update-WSProfileList
+                    Import-WSSelection -Path $dest
+                }
+            }))
+    [void]$r.Children.Add((New-WSButton -Text "Abrir pasta de perfis" -Icon 0xE838 -OnClick {
+                New-Item -Path (Get-WSProfileDir) -ItemType Directory -Force | Out-Null
+                Start-Process explorer.exe -ArgumentList (Get-WSProfileDir)
+            }))
+    [void]$s.Children.Add($r)
+    $sync.UI.ScanSummary = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,8'
+    [void]$s.Children.Add($sync.UI.ScanSummary)
+    $sync.UI.ProfileList = New-WSStack -Margin '0,6,0,0'
+    [void]$s.Children.Add($sync.UI.ProfileList)
+    $card.Child = $s
+    [void]$Body.Children.Add($card)
+    Update-WSProfileList
+}
+
+#endregion
+
 #region Window.ps1
 # ============================================================================
 #  Janela principal: navegacao, pesquisa, registro e temporizador
@@ -7305,6 +7734,8 @@ $WSPageRefresh = @{
     Cleanup   = { Start-WSCleanupAnalysis }
     Startup   = { Update-WSStartupList }
     Bloat     = { Update-WSAppxStatus }
+    Tweaks    = { Update-WSTweakStatus }
+    Repair    = { Update-WSFeatureStatus }
     Customize = { Update-WSToggleStates }
     Drivers   = { Update-WSDriverProblems; Update-WSInstalledDrivers }
     Hardware  = { Update-WSHardwarePage }

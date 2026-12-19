@@ -151,11 +151,6 @@ Start-WSJob -Name "Teste remover appx" -Arguments @{ Keys = [string[]]$ak } -Scr
 Wait-Jobs
 $tail = $sync.LogText.ToString().Substring([Math]::Min($before, $sync.LogText.ToString().Length))
 Write-Host "LOG REMOVER APPX ($($ak -join ',')):"; Write-Host $tail
-$dbg = [PowerShell]::Create(); $dbg.RunspacePool = $sync.RunspacePool
-[void]$dbg.AddScript('param($Keys) "cmd=" + [bool](Get-Command Remove-WSAppxList -ErrorAction SilentlyContinue); "keys=" + ($Keys -join ","); "items=" + [bool]$sync.configs.appx.items; $kk = @($Keys | Where-Object { $_ }); "n=" + $kk.Count; foreach ($k in $kk) { "pkg=" + $sync.configs.appx.items.$k.packageId + " name=" + $sync.configs.appx.items.$k.name }; "queue=" + [bool]$sync.LogQueue + " " + $sync.LogQueue.GetType().FullName; "appxmod=" + [bool](Get-Command Get-AppxPackage -ErrorAction SilentlyContinue); "appxcount=" + @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue).Count; Remove-WSAppxList -Keys $Keys; "fim"')
-[void]$dbg.AddParameter('Keys', [string[]]$ak)
-try { $o = $dbg.Invoke(); Write-Host ("DBG out: " + ($o -join ' | ')) } catch { Write-Host "DBG exc: $($_.Exception.InnerException.Message) $($_.Exception.Message)" }
-Write-Host ("DBG errors: " + ($dbg.Streams.Error -join ' || ')); Write-Host ("DBG info: " + (@($dbg.Streams.Information | ForEach-Object { $_.MessageData }) -join ' || ')); Write-Host ("DBG state: " + $dbg.InvocationStateInfo.State + ' ' + $dbg.InvocationStateInfo.Reason)
 if ($tail -notmatch 'Removendo') { $failures.Add('Remover bloatware nao executou a remocao') }
 $sync.UI.NavHome.IsChecked = $true
 
@@ -188,6 +183,52 @@ $tw[$k1].IsChecked = $false
 Restore-WSPageSelection -Name Tweaks
 if (-not $tw[$k1].IsChecked) { $failures.Add('Selecao salva nao foi restaurada') }
 Save-Shot '38-Ajustes-salvar'
+$sync.UI.NavHome.IsChecked = $true
+
+# Escanear o PC e salvar perfil (caixas de dialogo respondidas automaticamente)
+$origMsg = ${function:Show-WSMessage}
+$script:ultimaMsg = ''
+function Show-WSMessage { param($Message, $Title, $Buttons, $Icon) $script:ultimaMsg = $Message; 'Yes' }
+try {
+    $tsK = 'TweakPreventDeviceMetadataFromNetwork'
+    Write-Host "Estado $tsK antes: $(Get-WSTweakState -Key $tsK)"
+    Invoke-WSTweak -Key $tsK
+    $st1 = Get-WSTweakState -Key $tsK
+    Invoke-WSTweak -Key $tsK -Undo
+    $st2 = Get-WSTweakState -Key $tsK
+    Write-Host "Estado $tsK aplicado=$st1 desfeito=$st2"
+    if ($st1 -ne 'aplicado' -or $st2 -ne 'nao') { $failures.Add("Get-WSTweakState errado: $st1 / $st2") }
+    $sync.UI.NavSettings.IsChecked = $true
+    Wait-UI 800
+    Start-WSPcScan -SaveAs 'Perfil teste'
+    Wait-Jobs -TimeoutSeconds 300
+    Wait-UI 500
+    Write-Host "SCAN: $($sync.UI.ScanSummary.Text)"
+    Write-Host "MSG: $script:ultimaMsg"
+    $pf = @(Get-WSProfiles)
+    Write-Host ("Perfis: " + (($pf | ForEach-Object { "$($_.Name) [$($_.Origin)] $($_.Counts)" }) -join ' ; '))
+    if (-not ($pf | Where-Object { $_.Name -eq 'Perfil teste' -and $_.Origin -eq 'escaneamento' })) { $failures.Add('Perfil do escaneamento nao foi salvo') }
+    else {
+        $pj = Get-Content -LiteralPath ($pf | Where-Object Name -eq 'Perfil teste').Path -Raw | ConvertFrom-Json
+        Write-Host "Perfil json: tema=$($pj.tema) tweaks=$(@($pj.tweaks).Count) appx=$(@($pj.appx).Count) features=$(@($pj.features) -join ',') toggles=$(@($pj.toggles.PSObject.Properties).Count)"
+        if (-not $pj.tema -or @($pj.toggles.PSObject.Properties).Count -eq 0) { $failures.Add('Perfil sem tema ou personalizacoes') }
+    }
+    $sync.UI.ProfileName.Text = 'Selecao teste'
+    Save-WSSelectionProfile
+    if (@(Get-WSProfiles).Count -lt 2) { $failures.Add('Perfil da selecao nao foi salvo') }
+    Save-Shot '41-Perfis'
+    $sync.UI.NavTweaks.IsChecked = $true
+    Wait-UI 800
+    $vis = @($sync.Markers['tweaks'].Values | Where-Object { $_.Visibility -eq 'Visible' }).Count
+    Write-Host "Selos visiveis em Ajustes: $vis"
+    if ($vis -eq 0) { $failures.Add('Selos de ajustes aplicados nao apareceram') }
+    Save-Shot '42-Ajustes-escaneados'
+    $sync.UI.NavRepair.IsChecked = $true
+    Wait-Jobs -TimeoutSeconds 120
+    Wait-UI 800
+    Write-Host "Selos de recursos: $(@($sync.Markers['features'].Values | Where-Object { $_.Visibility -eq 'Visible' }).Count)"
+} catch { $failures.Add("Escanear/perfil: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)") }
+finally { ${function:Show-WSMessage} = $origMsg }
 $sync.UI.NavHome.IsChecked = $true
 
 # Registro aberto

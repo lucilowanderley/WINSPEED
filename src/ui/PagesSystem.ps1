@@ -270,6 +270,8 @@ function Build-WSRepairPage {
         [void]$grid.Children.Add((New-WSCheckRow -Group features -Key $item.Key -Title $item.Value.name -Description $item.Value.description))
     }
     [void]$body.Children.Add($grid)
+    Add-WSRowMarkers -Group features
+    Update-WSFeatureStatus
     [void]$body.Children.Add((New-WSButton -Text "Instalar recursos selecionados" -Icon 0xE896 -Kind Primary -Margin '0,4,0,8' -OnClick {
                 $keys = Get-WSChecked -Group features
                 if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um recurso." | Out-Null; return }
@@ -555,6 +557,7 @@ function Start-WSSpeedTest {
         $sync.SpeedRunning = $false
         $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Down'] })[-1]
         $sync.UI.SpeedStart.Visibility = 'Visible'
+        Set-WSButtonText -Button $sync.UI.SpeedStart -Text "Testar de novo"
         if (-not $r) { $sync.UI.SpeedPhase.Text = "falhou: sem conexão"; $sync.UI.SpeedValue.Text = ""; Set-WSGaugeValue -Mbps 0; return }
         $sync.UI.SpeedPing.Text = "$($r.Ping) ms"
         $sync.UI.SpeedDown.Text = "$($r.Down) Mbps"
@@ -799,6 +802,7 @@ function Import-WSSelection {
         }
     }
     if ($cfg.packageManager) { $sync.PackageManager = $cfg.packageManager }
+    if ($cfg.tema -in 'Dark', 'Light' -and $cfg.tema -ne $sync.Theme) { Set-WSTheme -Theme $cfg.tema; Save-WSSettings }
     Update-WSAppCount
     Update-WSTweakCount
     Write-WSLog "Seleção importada de $Path ($count itens marcados)." -Level OK
@@ -853,6 +857,8 @@ function Build-WSSettingsPage {
     }
     $card2.Child = $pm
     [void]$body.Children.Add($card2)
+
+    New-WSProfilesSection -Body $body
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Backup das seleções" -Subtitle "Salve os apps, ajustes e preferências escolhidos em um arquivo e repita tudo em outro computador (ou após formatar)." -Icon 0xE8C8))
     $card3 = New-WSCard

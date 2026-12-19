@@ -82,6 +82,7 @@ function Get-WSMergedSelection {
         if ($saved -and $saved.toggles) { $sel.toggles = $saved.toggles } else { $sel.Remove('toggles') }
     }
     $sel.packageManager = $sync.PackageManager
+    if ($sync.Theme) { $sel.tema = $sync.Theme }
     $sel.winspeed = $sync.version
     $sel.salvoEm = (Get-Date).ToString('dd/MM/yyyy HH:mm')
     return $sel

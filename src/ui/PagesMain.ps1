@@ -594,6 +594,12 @@ function Build-WSTweaksPage {
                 if (-not (Confirm-WSAction -Message "Restaurar o padrão do Windows para $($keys.Count) ajuste(s)?" -Title "Desfazer ajustes")) { return }
                 Start-WSJob -Name "Desfazendo $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys -Undo } | Out-Null
             }))
+    [void]$actions.Children.Add((New-WSButton -Text "Escanear o PC" -Icon 0xE773 -ToolTip "Mostra o que já está aplicado neste PC em todas as telas" -OnClick { Start-WSPcScan }))
+    [void]$actions.Children.Add((New-WSButton -Text "Marcar os já aplicados" -Icon 0xE73A -ToolTip "Marca na lista só os ajustes que este PC já tem" -OnClick {
+                if (-not $sync.TweakStates) { Show-WSMessage -Message "Aguarde a verificação dos ajustes terminar." | Out-Null; return }
+                $n = Select-WSAppliedTweaks
+                Write-WSLog "$n ajuste(s) já aplicados foram marcados." -Level OK
+            }))
     [void]$actions.Children.Add((New-WSButton -Text "Salvar meus ajustes" -Icon 0xE74E -ToolTip "Salva num arquivo .json os ajustes, apps, bloatware e personalizações escolhidos. Serve para outro PC e para a ISO personalizada." -OnClick { Export-WSSelectionDialog }))
     [void]$actions.Children.Add((New-WSButton -Text "Importar ajustes" -Icon 0xE8E5 -ToolTip "Marca as opções de um arquivo .json salvo pelo WINSPEED" -OnClick {
                 $f = Select-WSOpenFile -Filter "Configuração do WINSPEED (*.json)|*.json" -Title "Importar ajustes"
@@ -622,6 +628,8 @@ function Build-WSTweaksPage {
     }
     $sync.Controls['tweaks']['TweakRestorePoint'].IsChecked = $true
     Update-WSTweakCount
+    Add-WSRowMarkers -Group tweaks
+    Update-WSTweakStatus
 }
 
 # ---------------------------------------------------------- Personalizar ----

@@ -87,7 +87,8 @@ function Start-WSJob {
     $ps = [PowerShell]::Create()
     $ps.RunspacePool = $sync.RunspacePool
     [void]$ps.AddScript($ScriptBlock.ToString())
-    foreach ($k in $Arguments.Keys) { [void]$ps.AddParameter($k, $Arguments[$k]) }
+    # GetEnumerator: com uma entrada chamada "Keys", $Arguments.Keys devolveria o valor dela
+    foreach ($e in $Arguments.GetEnumerator()) { [void]$ps.AddParameter([string]$e.Key, $e.Value) }
     $job = [pscustomobject]@{
         Name       = $Name
         PowerShell = $ps
