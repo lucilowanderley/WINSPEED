@@ -223,6 +223,7 @@ function Build-WSDriversPage {
                     }
                 } | Out-Null
             }))
+    [void]$actions.Children.Add((New-WSButton -Text "Backup completo" -Icon 0xE78C -ToolTip "Drivers + dados da BIOS + chave do Windows + inicialização" -OnClick { Start-WSFullBackup }))
     [void]$actions.Children.Add((New-WSButton -Text "Restaurar backup" -Icon 0xE777 -OnClick {
                 $folder = Select-WSFolder -Description "Escolha a pasta do backup dos drivers" -Start ([Environment]::GetFolderPath('MyDocuments'))
                 if (-not $folder) { return }
@@ -262,6 +263,24 @@ function Build-WSDriversPage {
     $sync.UI.DriverInstallButton.HorizontalAlignment = 'Left'
     $sync.UI.DriverInstallButton.Visibility = 'Collapsed'
     [void]$body.Children.Add($sync.UI.DriverInstallButton)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "BIOS / UEFI" -Subtitle "Versão da BIOS da placa-mãe, procura de atualização e backup completo (drivers + dados da BIOS) para reinstalar depois de formatar." -Icon 0xE977))
+    $bc = New-WSCard
+    $bs = New-WSStack
+    $sync.UI.BiosText = New-WSText -Text "Lendo a BIOS..." -Size 13 -Weight SemiBold -Wrap
+    [void]$bs.Children.Add($sync.UI.BiosText)
+    $sync.UI.BiosNote = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,10'
+    [void]$bs.Children.Add($sync.UI.BiosNote)
+    $br = New-WSWrap
+    [void]$br.Children.Add((New-WSButton -Text "Procurar atualização da BIOS" -Icon 0xE895 -Kind Primary -OnClick { Start-WSBiosCheck }))
+    [void]$br.Children.Add((New-WSButton -Text "Site do fabricante" -Icon 0xE774 -OnClick {
+                if ($sync.BiosSupportUrl) { Start-Process $sync.BiosSupportUrl } else { Start-WSBiosCheck }
+            }))
+    [void]$br.Children.Add((New-WSButton -Text "Backup completo (drivers + BIOS)" -Icon 0xE78C -ToolTip "Todos os drivers, dados da BIOS e da placa, chave do Windows gravada na placa, configuração de inicialização e lista de dispositivos" -OnClick { Start-WSFullBackup }))
+    [void]$bs.Children.Add($br)
+    $bc.Child = $bs
+    [void]$body.Children.Add($bc)
+    Update-WSBiosInfo
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas dos fabricantes" -Subtitle "Para placa de vídeo, o driver do fabricante costuma ser mais novo que o do Windows Update." -Icon 0xE7F4))
     $wrap = New-WSWrap
@@ -727,17 +746,36 @@ function New-WSDiskCard {
         $row++
     }
     [void]$s.Children.Add($g)
+    if ($Disk.Smart -and @($Disk.Smart.Keys).Count) {
+        [void]$s.Children.Add((New-WSText -Text "Atributos SMART" -Size 12 -Weight SemiBold -Margin '0,8,0,2'))
+        $g2 = New-Object System.Windows.Controls.Grid
+        $d0 = New-Object System.Windows.Controls.ColumnDefinition; $d0.Width = [System.Windows.GridLength]::Auto
+        $d1 = New-Object System.Windows.Controls.ColumnDefinition; $d1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+        [void]$g2.ColumnDefinitions.Add($d0); [void]$g2.ColumnDefinitions.Add($d1)
+        $r2 = 0
+        foreach ($k in $Disk.Smart.Keys) {
+            $rd = New-Object System.Windows.Controls.RowDefinition; $rd.Height = [System.Windows.GridLength]::Auto
+            [void]$g2.RowDefinitions.Add($rd)
+            $val = [string]$Disk.Smart[$k]
+            $bad = ($k -match 'realocados|pendentes|incorrig|cabo|relatados') -and $val -ne '0'
+            $kt = New-WSText -Text $k -Size 12 -Brush SubTextBrush -Margin '0,1,16,1'
+            [System.Windows.Controls.Grid]::SetRow($kt, $r2); [void]$g2.Children.Add($kt)
+            $vt = New-WSText -Text $val -Size 12 -Weight SemiBold -Brush $(if ($bad) { 'WarningBrush' } else { 'TextBrush' }) -Margin '0,1,0,1'
+            [System.Windows.Controls.Grid]::SetRow($vt, $r2); [System.Windows.Controls.Grid]::SetColumn($vt, 1); [void]$g2.Children.Add($vt)
+            $r2++
+        }
+        [void]$s.Children.Add($g2)
+    }
     if ($Disk.Errors -gt 0) {
         $note = "O contador de erros é gravado pelo próprio disco e nunca volta a zero, mesmo depois de corrigir."
         if ($Disk.Trend) { $note += " Neste PC: $($Disk.Trend)." } else { $note += " O WINSPEED passa a acompanhar e avisa se ele subir." }
         [void]$s.Children.Add((New-WSText -Text $note -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,8,0,0'))
     }
-    if ($Disk.State -ne 'ok') {
-        $tip = if ($Disk.Media -match 'SSD') { "SSD" } else { "HD" }
-        $warn = "Faça backup dos arquivos deste disco agora. Erros de leitura indicam setores com defeito físico: o chkdsk isola os setores e recupera o que der, mas nenhum programa conserta o $tip. Se os erros continuarem subindo, troque o disco."
+    if ($Disk.State -ne 'ok' -or @($Disk.Diagnosis).Count -gt 1) {
+        $warn = if (@($Disk.Diagnosis).Count) { "Diagnóstico:`n" + ((@($Disk.Diagnosis) | ForEach-Object { "- $_" }) -join "`n") } else { "Faça backup dos arquivos deste disco." }
         $wb = New-Object System.Windows.Controls.Border
         $wb.CornerRadius = 8; $wb.Padding = '12,9'; $wb.Margin = '0,10,0,0'; $wb.BorderThickness = 1
-        $wb.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $brush)
+        $wb.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $(if ($Disk.State -eq 'ok') { 'SubTextBrush' } else { $brush }))
         $wb.Child = (New-WSText -Text $warn -Size 12 -Wrap)
         [void]$s.Children.Add($wb)
     }
@@ -761,6 +799,7 @@ function New-WSDiskCard {
     [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados legíveis (demora horas em HDs grandes)" 'Secondary'))
     [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimização do Windows: TRIM no SSD, desfragmentação no HD" 'Secondary'))
     if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
+    [void]$acts.Children.Add((& $mk "Clonar disco inteiro" 0xE8C8 'Clone' "Copia o disco todo, setor por setor (partições, Windows e arquivos), para outro disco do mesmo tamanho ou maior" $(if ($risk) { 'Primary' } else { 'Secondary' })))
     [void]$s.Children.Add($acts)
     $card.Child = $s
     return $card
@@ -813,6 +852,33 @@ function Start-WSDiskAction {
                 if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Otimizar disco" | Out-Null }
             } | Out-Null
         }
+        'Clone' {
+            $targets = @(Get-WSCloneTargets -Source $Disk.Number)
+            $ok = @($targets | Where-Object { -not $_.Blocked })
+            if ($ok.Count -eq 0) {
+                $why = if ($targets.Count) { "`n`n" + (($targets | ForEach-Object { "- Disco $($_.Number) $($_.Name) ($($_.SizeGB) GB): $($_.Blocked)" }) -join "`n") } else { '' }
+                Show-WSMessage -Message "Não há outro disco que possa receber o clone. Conecte um disco do mesmo tamanho ou maior que $($Disk.SizeGB) GB (interno ou externo USB).$why" -Title "Clonar disco" -Icon Warning | Out-Null
+                return
+            }
+            $items = @($targets | ForEach-Object { "Disco $($_.Number): $($_.Name)  |  $($_.SizeGB) GB" + $(if ($_.Letters) { "  |  $($_.Letters)" } else { '' }) + $(if ($_.Blocked) { "  (não pode: $($_.Blocked))" } else { '' }) })
+            $pick = Select-WSListItem -Title "Clonar $($Disk.Name)" -Message "Escolha o disco que vai RECEBER a cópia. Tudo o que estiver nele será apagado." -Items $items
+            if ($null -eq $pick) { return }
+            $t = $targets[$pick]
+            if ($t.Blocked) { Show-WSMessage -Message "Esse disco não pode receber o clone: $($t.Blocked)." -Title "Clonar disco" -Icon Warning | Out-Null; return }
+            $extra = if ($Disk.IsSystem) { "`n`nA origem é o disco do Windows em uso: feche todos os programas antes. No primeiro início pelo disco novo o Windows pode rodar uma verificação rápida." } else { "`n`nDurante a cópia o disco de origem fica indisponível ($vols)." }
+            if (-not (Confirm-WSAction -Message "TODOS OS DADOS do disco $($t.Number) ($($t.Name), $($t.SizeGB) GB$(if ($t.Letters) { ", unidades $($t.Letters)" })) serão APAGADOS e substituídos pela cópia de:`n$($Disk.Name) ($($Disk.SizeGB) GB).$extra`n`nContinuar?" -Title "Clonar disco")) { return }
+            if (-not (Confirm-WSAction -Message "Última confirmação: apagar o disco $($t.Number) ($($t.Name)) e clonar agora?" -Title "Clonar disco")) { return }
+            Start-WSJob -Name "Clonando $name para o disco $($t.Number)" -Arguments @{ S = $Disk.Number; T = $t.Number } -ScriptBlock { param($S, $T) Invoke-WSDiskClone -Source $S -Target $T } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['CloneOk'] })[-1]
+                if (-not $r) { return }
+                if ($r.CloneOk) {
+                    $bad = if ($r.BadMB -gt 0) { "`n`nAtenção: $($r.BadMB) MB não puderam ser lidos na origem (setores com defeito) e foram gravados como zeros. Rode Corrigir erros no disco novo." } else { "`n`nNenhum setor ilegível." }
+                    Show-WSMessage -Message "Clone concluído em $($r.Minutes) min.$bad`n`nO disco novo ficou desligado no Windows para não conflitar com o original (os dois têm a mesma identificação). Para usar: desligue o PC, troque o disco antigo pelo novo (ou desconecte o antigo) e ligue. Se o disco novo for maior, aumente a partição em Gerenciamento de disco." -Title "Clonar disco" | Out-Null
+                } else {
+                    Show-WSMessage -Message "O clone não terminou: $($r.CloneError)" -Title "Clonar disco" -Icon Error | Out-Null
+                }
+            } | Out-Null
+        }
         'Backup' {
             $what = if ($Disk.IsSystem) { "a pasta Usuários (documentos, fotos, área de trabalho) e as outras partições" } else { "todas as partições ($vols)" }
             Show-WSMessage -Message "Escolha uma pasta em OUTRO disco (um HD externo, pendrive ou outro SSD) para receber a cópia de $what." -Title "Copiar arquivos" | Out-Null
@@ -855,6 +921,12 @@ function Update-WSHardwarePage {
             $i = 1
             foreach ($m in @($hw.RAMModules)) { $ram["Pente $i"] = (@($m.Size, $m.Speed, $m.Maker, $m.Part, $(if ($m.Slot) { "($($m.Slot))" })) | Where-Object { $_ }) -join '  '; $i++ }
             [void]$g.Children.Add((New-WSKeyValueCard -Title "Memória RAM" -Icon 0xE964 -Data $ram))
+            if (@($hw.MemTop).Count) {
+                $top = [ordered]@{}
+                $i = 1
+                foreach ($m in @($hw.MemTop)) { $top["$i. $($m.Name)"] = Format-WSSize $m.Bytes; $i++ }
+                [void]$g.Children.Add((New-WSKeyValueCard -Title "Quem está usando a memória (maior para menor)" -Icon 0xE964 -Data $top))
+            }
         }
         if ($hw.Board) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Placa-mãe e BIOS" -Icon 0xE977 -Data $hw.Board)) }
         foreach ($v in @($hw.GPU)) {
@@ -915,4 +987,46 @@ function Build-WSHardwarePage {
     $sync.UI.HwInfo = New-WSStack
     [void]$body.Children.Add($sync.UI.HwInfo)
     Update-WSHardwarePage
+}
+
+
+function Update-WSBiosInfo {
+    Start-WSJob -Background -Name "Lendo a BIOS" -ScriptBlock { Get-WSBiosInfo } -OnComplete {
+        $b = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Version'] })[-1]
+        if (-not $b -or -not $sync.UI.BiosText) { return }
+        $sync.UI.BiosText.Text = "$($b.Vendor) $($b.Model): BIOS $($b.Version)" + $(if ($b.Date) { " de $($b.Date)" } else { '' })
+        $age = if ($b.AgeYears -ge 3) { "BIOS com $($b.AgeYears) anos: vale conferir se há versão nova (correções de segurança, compatibilidade com memórias e processadores)." } elseif ($b.AgeYears) { "BIOS com $($b.AgeYears) ano(s)." } else { '' }
+        $sync.UI.BiosNote.Text = ("Modo de inicialização: " + $(if ($b.Firmware -eq 'UEFI') { 'UEFI' } else { 'Legacy (BIOS antiga)' }) + ". " + $age).Trim()
+    } | Out-Null
+}
+
+function Start-WSBiosCheck {
+    Start-WSJob -Name "Procurando atualização da BIOS" -ScriptBlock { Find-WSBiosUpdate } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['SupportUrl'] })[-1]
+        if (-not $r) { return }
+        $sync.BiosSupportUrl = $r.SupportUrl
+        $b = $r.BiosInfo
+        $msg = "Placa: $($b.Board)`nBIOS atual: $($b.Version)" + $(if ($b.Date) { " de $($b.Date)" } else { '' }) + "`n`n"
+        if ($r.CatalogDriver) {
+            $msg += "O Windows Update tem uma BIOS/UEFI mais nova: $($r.CatalogDriver.Title) (versão $($r.CatalogDriver.Version)). Ela é instalada pelo Windows Update no próximo reinício (vá em Atualizações > Procurar).`n`n"
+        } else {
+            $msg += "$($r.Note)`n`n"
+        }
+        $msg += "Compare a versão acima com a mais nova no site oficial. Para atualizar use $($r.Tool).`n`nCuidados: não desligue o PC durante a atualização, use nobreak se tiver, e não atualize em notebook sem o carregador.`n`nAbrir a página oficial do fabricante agora?"
+        if (Confirm-WSAction -Message $msg -Title "Atualização da BIOS") { Start-Process $r.SupportUrl }
+    } | Out-Null
+}
+
+function Start-WSFullBackup {
+    $start = [Environment]::GetFolderPath('MyDocuments')
+    $folder = Select-WSFolder -Description "Escolha onde salvar o backup completo (de preferência um pendrive ou outro disco)" -Start $start
+    if (-not $folder) { return }
+    $dest = Join-Path $folder ("Backup_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+    Start-WSJob -Name "Fazendo backup completo" -Arguments @{ Destination = $dest } -ScriptBlock { param($Destination) Backup-WSFullSystem -Destination $Destination } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['FullPath'] })[-1]
+        if ($r) {
+            $k = if ($r.HasKey) { "`n- a chave do Windows gravada na placa" } else { '' }
+            Show-WSMessage -Message "Backup salvo em:`n$($r.FullPath)`n`n- $($r.DriverCount) drivers (pasta Drivers)`n- dados da BIOS e da placa-mãe$k`n- configuração de inicialização (BCD)`n- lista de todos os dispositivos`n`nO arquivo do chip da BIOS não pode ser lido com segurança pelo Windows; se precisar, o site do fabricante tem a BIOS original. Veja LEIA-ME.txt." -Title "Backup completo" | Out-Null
+        }
+    } | Out-Null
 }

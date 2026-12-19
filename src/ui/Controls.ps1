@@ -394,3 +394,43 @@ function New-WSListRow {
     $card.Child = $g
     return $card
 }
+
+function Select-WSListItem {
+    <#
+    .SYNOPSIS
+        Janela simples para escolher um item de uma lista. Devolve o indice ou $null.
+    #>
+    param([string]$Title, [string]$Message, [string[]]$Items)
+    $w = New-Object System.Windows.Window
+    $w.Title = $Title
+    $w.Owner = $sync.Form
+    $w.WindowStartupLocation = 'CenterOwner'
+    $w.SizeToContent = 'Height'
+    $w.Width = 620
+    $w.ResizeMode = 'NoResize'
+    $w.Resources.MergedDictionaries.Add($sync.Form.Resources)
+    $w.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'BgBrush')
+    $s = New-WSStack -Margin '20'
+    [void]$s.Children.Add((New-WSText -Text $Message -Wrap -Margin '0,0,0,12'))
+    $lb = New-Object System.Windows.Controls.ListBox
+    $lb.MinHeight = 80
+    $lb.Padding = '4'
+    $lb.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'InputBrush')
+    $lb.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')
+    $lb.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, 'BorderBrush')
+    $lb.Margin = '0,0,0,14'
+    foreach ($i in $Items) { [void]$lb.Items.Add($i) }
+    if ($Items.Count) { $lb.SelectedIndex = 0 }
+    [void]$s.Children.Add($lb)
+    $row = New-WSStack -Orientation Horizontal
+    $row.HorizontalAlignment = 'Right'
+    $script:WSPick = $null
+    $okB = New-WSButton -Text "Escolher" -Kind Primary -Tag @{ W = $w; L = $lb } -OnClick { $script:WSPick = $this.Tag.L.SelectedIndex; $this.Tag.W.Close() }
+    $cancel = New-WSButton -Text "Cancelar" -Tag $w -OnClick { $script:WSPick = $null; $this.Tag.Close() }
+    [void]$row.Children.Add($okB); [void]$row.Children.Add($cancel)
+    [void]$s.Children.Add($row)
+    $w.Content = $s
+    [void]$w.ShowDialog()
+    if ($null -eq $script:WSPick -or $script:WSPick -lt 0) { return $null }
+    return [int]$script:WSPick
+}

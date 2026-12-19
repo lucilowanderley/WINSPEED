@@ -254,6 +254,7 @@ function Build-WSRepairPage {
         @{ T = "Sincronizar o relógio"; D = "Usa os servidores do NTP.br"; I = 0xE823; A = 'Ntp' },
         @{ T = "Criar ponto de restauração"; D = "Cópia de segurança das configurações"; I = 0xE777; A = 'Restore' },
         @{ T = "Restaurar o sistema"; D = "Volta para um ponto de restauração"; I = 0xE7A7; A = 'Rstrui' },
+        @{ T = "Corrigir inicialização"; D = "Grava o boot no disco do Windows (erros 0xc00000e9 / 0xc000000e)"; I = 0xE7E8; A = 'BootFix' },
         @{ T = "Ativar servidor SSH"; D = "Acesso remoto seguro pelo OpenSSH"; I = 0xE756; A = 'SSH' },
         @{ T = "Login automático"; D = "Autologon da Sysinternals"; I = 0xE77B; A = 'Autologon' },
         @{ T = "O&O ShutUp10++"; D = "Ajustes finos de privacidade"; I = 0xE72E; A = 'OOSU' },
@@ -295,9 +296,31 @@ function Build-WSRepairPage {
     [void]$body.Children.Add($panels)
 }
 
+function Start-WSBootRepair {
+    $lay = $null
+    try { $lay = Get-WSBootLayout } catch { }
+    $where = if ($lay) { "Windows no disco $($lay.WindowsDisk) ($($lay.WindowsDiskName)); inicialização atual no disco $($lay.BootDisk) ($($lay.BootDiskName)); modo " + $(if ($lay.Uefi) { 'UEFI' } else { 'Legacy' }) + "." } else { '' }
+    if (-not (Confirm-WSAction -Message "Corrigir inicialização grava os arquivos de boot no próprio disco do Windows (bcdboot), para o PC ligar mesmo que outro disco falhe ou seja removido. Resolve os erros 0xc00000e9 e 0xc000000e causados por boot em outro disco.`n`n$where`n`nContinuar?" -Title "Corrigir inicialização")) { return }
+    Start-WSJob -Name "Corrigindo a inicialização" -ScriptBlock { New-WSRestorePoint -Description "Antes de corrigir a inicialização (WINSPEED)"; Repair-WSBoot } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['BootFixed'] })[-1]
+        if (-not $r) { return }
+        if ($r.NeedShrink) {
+            if (Confirm-WSAction -Message (($r.Steps -join "`n") + "`n`nO WINSPEED pode encolher o $env:SystemDrive em 500 MB e criar a partição EFI. Seus arquivos não são apagados. Continuar?") -Title "Corrigir inicialização") {
+                Start-WSJob -Name "Criando a partição de inicialização" -ScriptBlock { Repair-WSBoot -AllowShrink } -OnComplete {
+                    $r2 = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['BootFixed'] })[-1]
+                    if ($r2) { Show-WSMessage -Message (($r2.Steps | ForEach-Object { "- $_" }) -join "`n") -Title "Corrigir inicialização" | Out-Null }
+                } | Out-Null
+            }
+            return
+        }
+        Show-WSMessage -Message (($r.Steps | ForEach-Object { "- $_" }) -join "`n") -Title "Corrigir inicialização" -Icon $(if ($r.BootFixed) { 'Information' } else { 'Warning' }) | Out-Null
+    } | Out-Null
+}
+
 function Invoke-WSRepairAction {
     param([string]$Action)
     switch ($Action) {
+        'BootFix' { Start-WSBootRepair }
         'SystemRepair' {
             if (Confirm-WSAction -Message "O reparo pode levar de 10 a 30 minutos. Deseja começar agora?" -Title "Reparar o sistema") {
                 Start-WSJob -Name "Reparando o sistema" -ScriptBlock { Invoke-WSSystemRepair } | Out-Null

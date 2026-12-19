@@ -252,6 +252,69 @@ try {
 } catch { $failures.Add("Politica de dispositivos: $($_.Exception.Message)") }
 finally { Remove-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall' -Recurse -Force -ErrorAction SilentlyContinue }
 
+# Discos (SMART detalhado), memoria, BIOS, inicializacao e clone
+try {
+    $sm = Get-WSSmartAttributes
+    Write-Host "SMART: $(@($sm.Keys).Count) disco(s) com atributos"
+    foreach ($d in @(Get-WSDiskHealth)) { Write-Host "Disco $($d.Number) $($d.Name) [$($d.State)] $($d.Reasons) | SMART: $(($d.Smart.Keys | ForEach-Object { "$_=$($d.Smart[$_])" }) -join '; ') | Diag: $(@($d.Diagnosis) -join ' / ')" }
+    $fake = [pscustomobject]@{ Media = 'SSD'; Life = 0; Errors = 0; Trend = $null; Hours = 87018; Temp = 29; Health = 'Healthy' }
+    $dg = Get-WSDiskDiagnosis -Disk $fake -Smart @{ 5 = @{ Raw = 0 }; 197 = @{ Raw = 0 } }
+    Write-Host "Diag SSD gasto: $($dg.Level) - $($dg.Text[0])"
+    if ($dg.Level -ne 'bad' -or $dg.Text[0] -notmatch 'Desgaste') { $failures.Add('Diagnostico de SSD gasto errado') }
+    $fake2 = [pscustomobject]@{ Media = 'HD'; Life = 100; Errors = 2; Trend = 'não aumentou desde 19/12/2026'; Hours = 72692; Temp = 32; Health = 'Healthy' }
+    $dg2 = Get-WSDiskDiagnosis -Disk $fake2 -Smart @{ 5 = @{ Raw = 0 }; 197 = @{ Raw = 0 }; 198 = @{ Raw = 0 } }
+    Write-Host "Diag HD erro antigo: $($dg2.Level) - $($dg2.Text[0])"
+    if ($dg2.Text[0] -notmatch 'não indica defeito') { $failures.Add('Diagnostico de erro antigo errado') }
+    $mt = @(Get-WSMemoryTop)
+    Write-Host ("Memoria top: " + (($mt | Select-Object -First 5 | ForEach-Object { "$($_.Name)=$(Format-WSSize $_.Bytes)" }) -join '; '))
+    if ($mt.Count -lt 3) { $failures.Add('Get-WSMemoryTop vazio') }
+    $hwi = Get-WSHardwareInfo
+    Write-Host "RAM: $(($hwi.RAM.Keys | ForEach-Object { "$_=$($hwi.RAM[$_])" }) -join '; ')"
+    Write-Host "GPU: $((@($hwi.GPU) | ForEach-Object Name) -join ' | ')"
+    $bu = Find-WSBiosUpdate
+    Write-Host "BIOS: $($bu.BiosInfo.Vendor) $($bu.BiosInfo.Model) $($bu.BiosInfo.Version) $($bu.BiosInfo.Date) | $($bu.SupportUrl) | catalogo=$($bu.CatalogDriver.Title) | $($bu.Note)"
+    $fb = Backup-WSFullSystem -Destination 'C:\ws_backup_teste'
+    Write-Host "Backup completo: $($fb.DriverCount) drivers; arquivos: $((Get-ChildItem C:\ws_backup_teste -Recurse -File | Measure-Object).Count)"
+    if (-not (Test-Path 'C:\ws_backup_teste\BIOS\bios-e-placa.txt') -or -not (Test-Path 'C:\ws_backup_teste\dispositivos.csv')) { $failures.Add('Backup completo incompleto') }
+    $bl = Get-WSBootLayout
+    Write-Host "Boot: uefi=$($bl.Uefi) windows=$($bl.WindowsDisk) boot=$($bl.BootDisk) mesmo=$($bl.BootOnWindowsDisk) local=$([bool]$bl.LocalBootPartition)"
+    Write-Host ("Seguranca upgrade: " + ((@(Test-WSUpgradeSafety) | ForEach-Object { "[$($_.Level)] $($_.Text)" }) -join ' || '))
+    # Clone de verdade entre dois discos virtuais
+    $v1 = 'C:\ws_clone_a.vhdx'; $v2 = 'C:\ws_clone_b.vhdx'
+    Remove-Item $v1, $v2 -Force -ErrorAction SilentlyContinue
+    "create vdisk file=$v1 maximum=64 type=expandable`nattach vdisk`nconvert gpt`ncreate partition primary`nformat fs=ntfs quick label=ORIGEM`nassign letter=Q" | Set-Content C:\ws_dp1.txt -Encoding ASCII
+    & diskpart.exe /s C:\ws_dp1.txt | Out-Null
+    Set-Content 'Q:\prova.txt' 'clone WINSPEED ok'
+    "create vdisk file=$v2 maximum=80 type=expandable`nattach vdisk" | Set-Content C:\ws_dp2.txt -Encoding ASCII
+    & diskpart.exe /s C:\ws_dp2.txt | Out-Null
+    $srcN = (Get-Partition -DriveLetter Q).DiskNumber
+    $tg = @(Get-WSCloneTargets -Source $srcN)
+    Write-Host ("Destinos: " + (($tg | ForEach-Object { "$($_.Number) $($_.Name) $($_.SizeGB)GB bloq=$($_.Blocked)" }) -join ' ; '))
+    $dstN = ($tg | Where-Object { -not $_.Blocked -and $_.SizeGB -lt 1 } | Select-Object -First 1).Number
+    $cr = Invoke-WSDiskClone -Source $srcN -Target $dstN
+    Write-Host "Clone: ok=$($cr.CloneOk) erro=$($cr.CloneError) ruim=$($cr.BadMB) MB em $($cr.Minutes) min"
+    "select vdisk file=$v1`ndetach vdisk" | Set-Content C:\ws_dp3.txt -Encoding ASCII
+    & diskpart.exe /s C:\ws_dp3.txt | Out-Null
+    Set-Disk -Number $dstN -IsOffline $false
+    Start-Sleep 2
+    $vol = Get-Partition -DiskNumber $dstN | Where-Object { $_.Type -eq 'Basic' } | Select-Object -First 1
+    if (-not $vol.DriveLetter -or [string]$vol.DriveLetter -eq "`0") { $vol | Add-PartitionAccessPath -AssignDriveLetter; $vol = Get-Partition -DiskNumber $dstN -PartitionNumber $vol.PartitionNumber }
+    $txt = Get-Content ("{0}:\prova.txt" -f $vol.DriveLetter) -ErrorAction SilentlyContinue
+    Write-Host "Arquivo no clone: $txt"
+    if (-not $cr.CloneOk -or $txt -ne 'clone WINSPEED ok') { $failures.Add('Clone de disco falhou') }
+    "select vdisk file=$v2`ndetach vdisk" | Set-Content C:\ws_dp4.txt -Encoding ASCII
+    & diskpart.exe /s C:\ws_dp4.txt | Out-Null
+} catch { $failures.Add("Discos/BIOS/clone: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)") }
+$sync.UI.NavHardware.IsChecked = $true
+Wait-Jobs -TimeoutSeconds 180
+Wait-UI 1500
+Save-Shot '43-Hardware-diagnostico'
+$sync.UI.NavDrivers.IsChecked = $true
+Wait-Jobs -TimeoutSeconds 120
+Wait-UI 1500
+Save-Shot '44-Drivers-bios'
+$sync.UI.NavHome.IsChecked = $true
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true

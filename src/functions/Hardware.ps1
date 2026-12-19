@@ -12,6 +12,7 @@ function Get-WSDiskHealth {
     try {
         foreach ($p in Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop) { $predict[[string]$p.InstanceName] = [bool]$p.PredictFailure }
     } catch { }
+    $smartAll = Get-WSSmartAttributes
     foreach ($d in Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId) {
         $rc = $null
         try { $rc = $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { }
@@ -28,7 +29,7 @@ function Get-WSDiskHealth {
         $state = 'ok'; $reasons = @()
         if ($health -eq 'Unhealthy' -or $failing) { $state = 'bad'; $reasons += "o disco relatou falha iminente (SMART)" }
         elseif ($health -eq 'Warning') { $state = 'warn'; $reasons += "o Windows marcou o disco com alerta" }
-        if ($null -ne $wear -and $wear -ge 90) { $state = 'bad'; $reasons += "vida útil quase no fim" } elseif ($null -ne $wear -and $wear -ge 70 -and $state -eq 'ok') { $state = 'warn'; $reasons += "vida útil abaixo de 30%" }
+        if ($null -ne $wear -and $wear -ge 90) { $state = 'bad'; $reasons += "desgaste das células do SSD (vida útil $(100 - $wear)%), sem erros de leitura" } elseif ($null -ne $wear -and $wear -ge 70 -and $state -eq 'ok') { $state = 'warn'; $reasons += "vida útil abaixo de 30%" }
         if ($errors -gt 0 -and $state -eq 'ok') { $state = 'warn'; $reasons += "$errors erro(s) de leitura/gravação não corrigidos" }
         if ($temp -and $temp -ge 70) { if ($state -eq 'ok') { $state = 'warn' }; $reasons += "temperatura alta" }
         # Letras das particoes deste disco (para as acoes de correcao)
@@ -55,7 +56,25 @@ function Get-WSDiskHealth {
                 $hist | ConvertTo-Json -Depth 3 | Set-Content -Path $histFile -Encoding UTF8
             }
         } catch { }
+        $smart = $smartAll[[int]$d.DeviceId]
+        $smartRows = [ordered]@{}
+        if ($smart) {
+            foreach ($id in 5, 197, 198, 187, 199, 196, 177, 231, 233, 202, 169) {
+                if (-not $smart[$id]) { continue }
+                $a = $smart[$id]
+                $smartRows[$WSSmartNames[$id]] = if ($id -in 177, 231, 233, 202, 169) { "$($a.Current) (normalizado; bruto $($a.Raw))" } else { [string]$a.Raw }
+            }
+        }
+        $diskObj = [pscustomobject]@{ Media = $media; Life = $(if ($null -ne $wear) { 100 - $wear } else { $null }); Errors = $errors; Trend = $trend; Hours = $(if ($rc -and $rc.PowerOnHours) { [int64]$rc.PowerOnHours } else { 0 }); Temp = $temp; Health = $health }
+        $diag = Get-WSDiskDiagnosis -Disk $diskObj -Smart $smart
+        # O diagnostico detalhado pode aliviar (erro antigo sem defeito) ou agravar o estado
+        if ($diag.Level -eq 'bad') { $state = 'bad' } elseif ($diag.Level -eq 'warn' -and $state -eq 'ok') { $state = 'warn' }
+        if ($smart -and $state -eq 'warn' -and $diag.Level -eq 'warn' -and $health -eq 'Healthy' -and $errors -gt 0 -and $trend -notmatch '^subiu' -and -not ($smart[5].Raw -gt 0) -and -not ($smart[197].Raw -gt 0) -and ($null -eq $wear -or $wear -lt 70) -and -not ($smart[199].Raw -gt 0)) {
+            $reasons = @("$errors erro(s) antigo(s), sem defeito físico detectado")
+        }
         [pscustomobject]@{
+            Smart     = $smartRows
+            Diagnosis = [string[]]$diag.Text
             Volumes   = [string[]]$vols
             MountNote = $(if ($vols.Count -eq 0) { $diskInfo } else { $null })
             IsSystem  = $isSystem
@@ -128,8 +147,24 @@ function Get-WSHardwareInfo {
             "Velocidade"        = if ($speed) { "$speed MT/s" + $(if ($maxSpeed -gt $speed) { " (o pente suporta ${maxSpeed}: ative o XMP/EXPO na BIOS)" }) } else { '' }
             "Pentes / slots"    = "$($mods.Count) de $slots slots ocupados"
             "Canais"            = $channel
+            "Disponível"        = Format-WSSize ($os.FreePhysicalMemory * 1KB)
             "Máximo suportado"  = if ($arr.MaxCapacityEx) { Format-WSSize ([double]$arr.MaxCapacityEx * 1KB) } elseif ($arr.MaxCapacity) { Format-WSSize ([double]$arr.MaxCapacity * 1KB) } else { '' }
         }
+        # Mesmo calculo do Gerenciador de Tarefas: total visivel - disponivel. Maquinas virtuais contam como uso.
+        $hw.RAM["Como é medido"] = "Igual ao Gerenciador de Tarefas (Desempenho > Memória > Em uso)"
+        try {
+            $vms = @(Get-VM -ErrorAction Stop | Where-Object { [string]$_.State -in 'Running', '2' })
+            if ($vms.Count) {
+                $vmMem = ($vms | Measure-Object MemoryAssigned -Sum).Sum
+                $hw.RAM["Máquinas virtuais"] = "{0} em {1} VM(s) ligada(s) do Hyper-V: {2}" -f (Format-WSSize $vmMem), $vms.Count, (($vms | ForEach-Object { "$($_.Name) ($(Format-WSSize $_.MemoryAssigned))" }) -join ', ')
+            }
+        } catch { }
+        try {
+            $pm = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
+            $hw.RAM["Em cache"] = Format-WSSize ([double]$pm.StandbyCacheNormalPriorityBytes + [double]$pm.StandbyCacheReserveBytes + [double]$pm.StandbyCacheCoreBytes + [double]$pm.ModifiedPageListBytes)
+            $hw.RAM["Confirmada"] = "{0} de {1}" -f (Format-WSSize ([double]$pm.CommittedBytes)), (Format-WSSize ([double]$pm.CommitLimit))
+        } catch { }
+        try { $hw.MemTop = @(Get-WSMemoryTop) } catch { }
         $hw.RAMModules = @($mods | ForEach-Object {
                 [pscustomobject]@{
                     Slot  = ("$($_.DeviceLocator) $($_.BankLabel)").Trim()
@@ -171,14 +206,30 @@ function Get-WSHardwareInfo {
                     }
                 } catch { }
                 if (-not $vram -and $_.AdapterRAM) { $vram = [double][uint32]$_.AdapterRAM }
+                $nm = [string]$_.Name
+                if ($nm -match 'DisplayLink|Idd|Indirect|Mirror|Remote Display|Virtual') { $nm += "  (adaptador de tela USB/virtual, não é a placa de vídeo)" }
                 [pscustomobject]@{
-                    Name    = [string]$_.Name
+                    Name    = $nm
                     VRAM    = if ($vram) { Format-WSSize $vram } else { '' }
                     Driver  = [string]$_.DriverVersion
                     Date    = if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('dd/MM/yyyy') } else { '' }
                     Mode    = if ($_.CurrentHorizontalResolution) { "$($_.CurrentHorizontalResolution) x $($_.CurrentVerticalResolution) a $($_.CurrentRefreshRate) Hz" } else { '' }
                 }
             })
+    } catch { }
+
+    # Placas de video sem driver ou com erro nao aparecem no Win32_VideoController
+    try {
+        foreach ($pd in @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" -ErrorAction Stop)) {
+            if ($hw.GPU | Where-Object { $_.Name -like "$($pd.Name)*" }) { continue }
+            $hw.GPU += [pscustomobject]@{ Name = "$($pd.Name)  (com problema: código $($pd.ConfigManagerErrorCode))"; VRAM = ''; Driver = ''; Date = ''; Mode = '' }
+        }
+        $real = @($hw.GPU | Where-Object { $_.Name -notmatch 'adaptador de tela USB' })
+        if ($real.Count -eq 0) {
+            $cpuName = [string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+            $hint = if ($cpuName -match '\d{4,5}F\b|\d{4,5}KF\b') { " O processador ($cpuName) não tem vídeo integrado, então deve haver uma placa de vídeo que o Windows não está listando: veja em Drivers se há dispositivo com problema." } else { '' }
+            $hw.GPU += [pscustomobject]@{ Name = "Nenhuma placa de vídeo de verdade encontrada.$hint"; VRAM = ''; Driver = ''; Date = ''; Mode = '' }
+        }
     } catch { }
 
     # Bateria
@@ -332,6 +383,9 @@ function Invoke-WSDiskCheck {
     if ($vols.Count -eq 0) { $results.Add("O disco $Number não tem partições com letra para verificar."); return [pscustomobject]@{ Results = [string[]]$results; Reboot = $false; Problems = $false } }
     $problems = $false
     $i = 0
+    # O chkdsk escreve na pagina de codigo OEM (850 no Brasil): sem isso os acentos viram lixo
+    $oldEnc = $null
+    try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage) } catch { }
     foreach ($v in $vols) {
         $i++
         $fs = (Get-Volume -DriveLetter $v[0] -ErrorAction SilentlyContinue).FileSystemType
@@ -366,7 +420,9 @@ function Invoke-WSDiskCheck {
             default { $problems = $true; $results.Add("${v}: o chkdsk não conseguiu corrigir tudo (código $code). Veja o registro.") }
         }
     }
+    if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } }
     if ($reboot) { $sync.RestartNeeded = $true }
+    $results.Add("O chkdsk confere o sistema de arquivos (pastas, índices e setores marcados). A saúde física do disco (desgaste, setores realocados, erros do SMART) aparece no cartão do disco e não muda com o chkdsk.")
     Set-WSStatus -Percent 100
     return [pscustomobject]@{ Results = [string[]]$results; Reboot = $reboot; Problems = $problems }
 }
@@ -426,4 +482,143 @@ function Backup-WSDiskFiles {
     Set-WSStatus -Percent 100
     Write-WSLog "Backup concluído." -Level OK
     return [pscustomobject]@{ Copied = [string[]]$copied }
+}
+
+# ---------------------------------------------------------------------------
+#  Atributos SMART detalhados (discos SATA) e diagnostico especifico
+# ---------------------------------------------------------------------------
+
+$WSSmartNames = @{
+    1 = "Taxa de erros de leitura"; 5 = "Setores realocados"; 9 = "Horas ligado"; 10 = "Repetições de giro"; 12 = "Ligações"
+    171 = "Falhas de programação"; 172 = "Falhas de apagamento"; 177 = "Desgaste (nivelamento)"; 179 = "Blocos reserva usados"
+    181 = "Falhas de programação"; 182 = "Falhas de apagamento"; 184 = "Erros ponta a ponta"; 187 = "Erros não corrigíveis relatados"
+    188 = "Tempo esgotado de comando"; 194 = "Temperatura"; 196 = "Eventos de realocação"; 197 = "Setores pendentes"
+    198 = "Setores incorrigíveis (offline)"; 199 = "Erros de transmissão (cabo SATA)"; 202 = "Vida útil usada"
+    231 = "Vida útil restante (SSD)"; 233 = "Desgaste da memória (SSD)"; 169 = "Vida útil restante"
+}
+
+function Get-WSSmartAttributes {
+    <#
+    .SYNOPSIS
+        Le os atributos SMART brutos (MSStorageDriver_FailurePredictData) por numero do disco.
+        Retorna @{ <numero> = @{ <id> = @{ Current; Worst; Raw } } }.
+    #>
+    $byPnp = @{}
+    try {
+        foreach ($p in Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop) {
+            $v = [byte[]]$p.VendorSpecific
+            if (-not $v -or $v.Length -lt 362) { continue }
+            $attrs = @{}
+            for ($i = 0; $i -lt 30; $i++) {
+                $o = 2 + $i * 12
+                $id = [int]$v[$o]
+                if ($id -eq 0) { continue }
+                $raw = [int64]0
+                for ($b = 5; $b -ge 0; $b--) { $raw = ($raw -shl 8) + [int64]$v[$o + 5 + $b] }
+                $attrs[$id] = @{ Current = [int]$v[$o + 3]; Worst = [int]$v[$o + 4]; Raw = $raw }
+            }
+            $byPnp[(([string]$p.InstanceName) -replace '_\d+$', '').ToUpperInvariant()] = $attrs
+        }
+    } catch { }
+    $result = @{}
+    if ($byPnp.Count -eq 0) { return $result }
+    foreach ($dd in (Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)) {
+        $k = ([string]$dd.PNPDeviceID).ToUpperInvariant()
+        if ($byPnp.ContainsKey($k)) { $result[[int]$dd.Index] = $byPnp[$k] }
+    }
+    return $result
+}
+
+function Get-WSDiskDiagnosis {
+    <#
+    .SYNOPSIS
+        Explica em portugues o que os numeros do disco significam e o que fazer.
+    #>
+    param($Disk, $Smart)
+    $ssd = $Disk.Media -match 'SSD'
+    $realloc = if ($Smart -and $Smart[5]) { $Smart[5].Raw } else { $null }
+    $pending = if ($Smart -and $Smart[197]) { $Smart[197].Raw } else { $null }
+    $offline = if ($Smart -and $Smart[198]) { $Smart[198].Raw } else { $null }
+    $crc = if ($Smart -and $Smart[199]) { $Smart[199].Raw } else { $null }
+    $reported = if ($Smart -and $Smart[187]) { $Smart[187].Raw } else { $null }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $level = 'ok'
+    $bump = { param($l) if ($l -eq 'bad' -or ($l -eq 'warn' -and $script:lvl -eq 'ok')) { $script:lvl = $l } }
+    $script:lvl = 'ok'
+    if ($null -ne $Disk.Life -and $Disk.Life -le 10) {
+        & $bump 'bad'
+        $lines.Add("Desgaste: as células de memória do SSD chegaram ao limite de gravações previsto pelo fabricante (vida útil $($Disk.Life)%). Isso não é erro de leitura: o disco ainda lê e grava, mas pode passar a funcionar só para leitura ou parar sem aviso. Copie os arquivos importantes e planeje a troca; não use como disco principal.")
+    } elseif ($null -ne $Disk.Life -and $Disk.Life -le 30) {
+        & $bump 'warn'
+        $lines.Add("Desgaste: restam $($Disk.Life)% da vida útil das células do SSD. Funciona normalmente, mas já vale manter backup em dia.")
+    }
+    if (($realloc -gt 0) -or ($pending -gt 0) -or ($offline -gt 0)) {
+        & $bump $(if ($pending -gt 0 -or $offline -gt 0 -or $realloc -gt 50) { 'bad' } else { 'warn' })
+        $lines.Add("Setores com defeito físico: $([int64]$realloc) realocado(s), $([int64]$pending) pendente(s), $([int64]$offline) incorrigível(is). Faça backup e rode a Varredura de setores; se esses números subirem, troque o disco.")
+    }
+    if ($crc -gt 0) {
+        & $bump 'warn'
+        $lines.Add("Erros de transmissão: $crc. Não é defeito do disco, e sim do cabo SATA ou do conector: troque o cabo ou a porta SATA da placa-mãe.")
+    }
+    if ($Disk.Errors -gt 0) {
+        $noDefect = ($Smart -and $realloc -eq 0 -and $pending -eq 0 -and -not ($offline -gt 0))
+        $growing = $Disk.Trend -match '^subiu'
+        if ($growing) {
+            & $bump 'bad'
+            $lines.Add("Erros não corrigidos: $($Disk.Errors), e o número $($Disk.Trend). O disco está piorando: faça backup agora.")
+        } elseif ($noDefect) {
+            & $bump 'warn'
+            $lines.Add("Erros não corrigidos: $($Disk.Errors) registrado(s) pelo próprio disco em algum momento dos $('{0:N0}' -f [int64]$Disk.Hours) horas de uso, mas sem setores realocados ou pendentes" + $(if ($Disk.Trend) { " e sem aumento ($($Disk.Trend))" } else { '' }) + ". Costuma vir de queda de energia ou mau contato no cabo; não indica defeito ativo. O WINSPEED acompanha e avisa se o número subir.")
+        } else {
+            & $bump 'warn'
+            $lines.Add("Erros não corrigidos: $($Disk.Errors). O disco não informa os atributos de setores ao Windows, então não dá para separar defeito físico de um erro antigo. Faça backup e rode a Varredura de setores.")
+        }
+    }
+    if ($reported -gt 0 -and -not ($Disk.Errors -gt 0)) {
+        & $bump 'warn'
+        $lines.Add("O disco relatou $reported erro(s) de leitura não corrigível(is) ao sistema. Faça backup e rode a Varredura de setores.")
+    }
+    if ($Disk.Temp -ge 70) { & $bump 'warn'; $lines.Add("Temperatura alta ($($Disk.Temp) °C): melhore a ventilação do gabinete.") }
+    if ($Disk.Health -eq 'Unhealthy') { & $bump 'bad'; $lines.Add("O próprio disco avisou falha iminente (SMART). Copie os arquivos agora.") }
+    $lines.Add("Importante: Verificar/Corrigir erros (chkdsk) confere o sistema de arquivos (pastas, índices). A saúde física vem dos números acima, que o chkdsk não muda.")
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty Level $script:lvl
+    $o | Add-Member NoteProperty Text ([string[]]$lines)
+    return $o
+}
+
+function Get-WSMemoryTop {
+    <#
+    .SYNOPSIS
+        Programas que mais usam memoria (conjunto de trabalho privado, como no Gerenciador de Tarefas),
+        somando os processos de mesmo nome, mais as maquinas virtuais do Hyper-V.
+    #>
+    param([int]$Top = 12)
+    $rows = @{}
+    $counts = @{}
+    try {
+        foreach ($p in (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop)) {
+            if ($p.Name -in '_Total', 'Idle') { continue }
+            $n = ([string]$p.Name) -replace '#\d+$', ''
+            $rows[$n] = [double]$rows[$n] + [double]$p.WorkingSetPrivate
+            $counts[$n] = [int]$counts[$n] + 1
+        }
+    } catch {
+        foreach ($p in (Get-Process)) { $rows[$p.ProcessName] = [double]$rows[$p.ProcessName] + [double]$p.WorkingSet64; $counts[$p.ProcessName] = [int]$counts[$p.ProcessName] + 1 }
+    }
+    $desc = @{}
+    try { foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) { if (-not $desc[$p.ProcessName] -and $p.Description) { $desc[$p.ProcessName] = [string]$p.Description } } } catch { }
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($k in $rows.Keys) {
+        $label = if ($k -match '^vmmem') { "Máquinas virtuais (vmmem)" } elseif ($desc[$k] -and $desc[$k] -ne $k) { "$($desc[$k]) ($k)" } else { $k }
+        if ($label.Length -gt 48) { $label = $label.Substring(0, 45) + '...' }
+        if ($counts[$k] -gt 1) { $label += " - $($counts[$k]) processos" }
+        $list.Add([pscustomobject]@{ Name = $label; Bytes = $rows[$k] })
+    }
+    try {
+        foreach ($vm in @(Get-VM -ErrorAction Stop | Where-Object { [string]$_.State -in 'Running', '2' })) {
+            $list.Add([pscustomobject]@{ Name = "VM do Hyper-V: $($vm.Name)"; Bytes = [double]$vm.MemoryAssigned })
+        }
+    } catch { }
+    return @($list | Sort-Object Bytes -Descending | Select-Object -First $Top)
 }

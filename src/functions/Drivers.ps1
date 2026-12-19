@@ -830,3 +830,137 @@ function Clear-WSDeviceInstallBlock {
     }
     return $bak
 }
+
+# ---------------------------------------------------------------------------
+#  BIOS: versao atual, atualizacao e backup completo
+# ---------------------------------------------------------------------------
+
+function Get-WSBiosInfo {
+    $bios = Get-CimInstance Win32_BIOS
+    $bb = Get-CimInstance Win32_BaseBoard
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $date = if ($bios.ReleaseDate) { [datetime]$bios.ReleaseDate } else { $null }
+    $oem = ([string]$cs.Manufacturer).Trim()
+    $boardMaker = ([string]$bb.Manufacturer).Trim()
+    # Em PCs montados o que importa e a placa-mae; em notebooks e PCs de marca, o modelo do computador
+    $generic = $oem -match 'System manufacturer|To be filled|Default string|O\.E\.M|^$' -or $oem -eq $boardMaker
+    $vendor = if ($generic) { $boardMaker } else { $oem }
+    $model = if ($generic) { ([string]$bb.Product).Trim() } else { ([string]$cs.Model).Trim() }
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty Vendor $vendor
+    $o | Add-Member NoteProperty Model $model
+    $o | Add-Member NoteProperty Board ("$boardMaker $($bb.Product)".Trim())
+    $o | Add-Member NoteProperty Version ([string]$bios.SMBIOSBIOSVersion).Trim()
+    $o | Add-Member NoteProperty BiosVendor ([string]$bios.Manufacturer).Trim()
+    $o | Add-Member NoteProperty Date $(if ($date) { $date.ToString('dd/MM/yyyy') } else { '' })
+    $o | Add-Member NoteProperty AgeYears $(if ($date) { [Math]::Round(((Get-Date) - $date).TotalDays / 365, 1) } else { $null })
+    $o | Add-Member NoteProperty Serial ([string]$bios.SerialNumber).Trim()
+    $o | Add-Member NoteProperty Firmware ([string]$env:firmware_type)
+    return $o
+}
+
+function Get-WSBiosSupportLink {
+    <#
+    .SYNOPSIS
+        Pagina oficial de suporte/downloads do fabricante para o modelo (ou numero de serie).
+    #>
+    param($Info)
+    $m = [uri]::EscapeDataString($Info.Model)
+    $sn = [uri]::EscapeDataString($Info.Serial)
+    switch -Regex ($Info.Vendor) {
+        'Gigabyte' { return @{ Url = "https://www.gigabyte.com/br/Search?kw=$m"; Tool = "Q-Flash (tecla End na inicialização) ou @BIOS" } }
+        'ASUS' { return @{ Url = "https://www.asus.com/br/support/searchresult/?searchType=support&searchKey=$m"; Tool = "EZ Flash (na BIOS, tecla F2/Del)" } }
+        'Micro-Star|MSI' { return @{ Url = "https://br.msi.com/search/$m"; Tool = "M-Flash (na BIOS, tecla Del)" } }
+        'ASRock' { return @{ Url = "https://www.asrock.com/support/index.asp?cat=BIOS&search=$m"; Tool = "Instant Flash (na BIOS, tecla F2/Del)" } }
+        'Dell' { return @{ Url = "https://www.dell.com/support/home/pt-br/product-support/servicetag/$sn/drivers"; Tool = "Dell Command Update ou o instalador .exe da BIOS" } }
+        'Lenovo' { return @{ Url = "https://pcsupport.lenovo.com/br/pt/search?query=$sn"; Tool = "Lenovo Vantage ou o instalador da BIOS" } }
+        'HP|Hewlett' { return @{ Url = "https://support.hp.com/br-pt/drivers"; Tool = "HP Support Assistant ou o instalador da BIOS" } }
+        'Acer' { return @{ Url = "https://www.acer.com/br-pt/support/product-support/$sn"; Tool = "o instalador da BIOS do site da Acer" } }
+        'Positivo' { return @{ Url = "https://www.meupositivo.com.br/suporte"; Tool = "o instalador do site da Positivo" } }
+        'Samsung' { return @{ Url = "https://www.samsung.com/br/support/"; Tool = "Samsung Update" } }
+        'Microsoft' { return @{ Url = "https://support.microsoft.com/surface"; Tool = "Windows Update" } }
+        default { return @{ Url = "https://www.bing.com/search?q=" + [uri]::EscapeDataString("$($Info.Vendor) $($Info.Model) BIOS download"); Tool = "a ferramenta indicada pelo fabricante" } }
+    }
+}
+
+function Find-WSBiosUpdate {
+    <#
+    .SYNOPSIS
+        Procura BIOS/UEFI mais nova no Windows Update / Catalogo (firmware UEFI, comum em notebooks
+        e PCs de marca) e devolve a pagina oficial do fabricante para conferir.
+    #>
+    $info = Get-WSBiosInfo
+    $link = Get-WSBiosSupportLink -Info $info
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty BiosInfo $info
+    $o | Add-Member NoteProperty SupportUrl $link.Url
+    $o | Add-Member NoteProperty Tool $link.Tool
+    $o | Add-Member NoteProperty CatalogDriver $null
+    $o | Add-Member NoteProperty Note ''
+    if ($info.Firmware -ne 'UEFI') {
+        $o.Note = "Este PC inicia em modo Legacy: a BIOS só é atualizada pelo site do fabricante."
+        return $o
+    }
+    $fw = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Firmware'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'System Firmware|Firmware do sistema' })
+    $ids = @($fw | ForEach-Object { @($_.HardwareID) } | Where-Object { $_ -match '^UEFI\\RES_' })
+    if ($ids.Count) {
+        try {
+            $drv = Find-WSCatalogDriver -HardwareIds $ids
+            if ($drv) { $o.CatalogDriver = $drv }
+        } catch { }
+    }
+    if (-not $o.CatalogDriver) { $o.Note = "Nenhuma BIOS nova publicada no Windows Update para este modelo. Confira no site do fabricante." }
+    return $o
+}
+
+function Backup-WSFullSystem {
+    <#
+    .SYNOPSIS
+        Backup completo para reinstalar: todos os drivers, dados da BIOS e da placa,
+        chave do Windows gravada na placa, configuracao de inicializacao (BCD) e lista de dispositivos.
+    #>
+    param([Parameter(Mandatory)][string]$Destination)
+    $ErrorActionPreference = 'Continue'
+    New-Item -Path $Destination -ItemType Directory -Force | Out-Null
+    Set-WSStatus -Text "Exportando drivers" -Percent 10
+    $drv = Backup-WSDrivers -Destination (Join-Path $Destination 'Drivers')
+    Set-WSStatus -Text "Salvando dados da BIOS" -Percent 60
+    $biosDir = Join-Path $Destination 'BIOS'
+    New-Item -Path $biosDir -ItemType Directory -Force | Out-Null
+    $info = Get-WSBiosInfo
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("WINSPEED - dados da BIOS e da placa-mae ($((Get-Date).ToString('dd/MM/yyyy HH:mm')))")
+    $lines.Add("")
+    foreach ($p in $info.PSObject.Properties) { $lines.Add(("{0,-12} {1}" -f $p.Name, $p.Value)) }
+    $lines.Add("")
+    $lines.Add("Para restaurar as CONFIGURACOES da BIOS (nao o arquivo do chip): anote ou fotografe as telas da BIOS,")
+    $lines.Add("ou use a funcao de perfis da propria BIOS (Gigabyte: Save & Exit > Save Profiles, salva em pendrive).")
+    $lines.Add("O arquivo da BIOS em si e o que o fabricante publica no site; o chip nao pode ser lido com seguranca pelo Windows.")
+    $key = $null
+    try { $key = (Get-CimInstance SoftwareLicensingService -ErrorAction Stop).OA3xOriginalProductKey } catch { }
+    if ($key) {
+        $lines.Add("")
+        $lines.Add("Chave do Windows gravada na placa (OEM): $key")
+    }
+    $lines | Set-Content -Path (Join-Path $biosDir 'bios-e-placa.txt') -Encoding UTF8
+    Get-CimInstance Win32_BIOS | Format-List * | Out-String -Width 200 | Set-Content (Join-Path $biosDir 'smbios-bios.txt') -Encoding UTF8
+    Get-CimInstance Win32_BaseBoard | Format-List * | Out-String -Width 200 | Set-Content (Join-Path $biosDir 'smbios-placa.txt') -Encoding UTF8
+    Set-WSStatus -Text "Salvando a inicialização (BCD)" -Percent 75
+    & bcdedit.exe /export (Join-Path $biosDir 'inicializacao.bcd') 2>&1 | Out-Null
+    Set-WSStatus -Text "Listando dispositivos" -Percent 85
+    Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceName } |
+        Select-Object DeviceName, Manufacturer, DriverVersion, @{ n = 'DriverDate'; e = { if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('yyyy-MM-dd') } } }, InfName, DeviceID |
+        Sort-Object DeviceName | Export-Csv (Join-Path $Destination 'dispositivos.csv') -NoTypeInformation -Encoding UTF8
+    @(
+        "Como restaurar depois de formatar:",
+        "1. Abra o WINSPEED > Drivers > Restaurar backup e escolha a pasta Drivers.",
+        "2. A chave do Windows (se houver) esta em BIOS\bios-e-placa.txt; normalmente o Windows ativa sozinho.",
+        "3. inicializacao.bcd e a copia da configuracao de boot: so use com orientacao (bcdedit /import)."
+    ) | Set-Content (Join-Path $Destination 'LEIA-ME.txt') -Encoding UTF8
+    Write-WSLog "Backup completo salvo em $Destination ($($drv.Count) drivers, dados da BIOS, BCD e lista de dispositivos)." -Level OK
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty FullPath $Destination
+    $o | Add-Member NoteProperty DriverCount $drv.Count
+    $o | Add-Member NoteProperty HasKey ([bool]$key)
+    return $o
+}

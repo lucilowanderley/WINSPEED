@@ -373,8 +373,19 @@ function Start-WSWindowsUpgrade {
     if ($r.State -eq 'feature') {
         $msg = "Atualizar o Windows $($r.Product) $($r.Version) para $($r.NewVersion).`n`nO WINSPEED baixa o Assistente de Instalação oficial da Microsoft e abre. Ele mantém seus arquivos, programas e configurações, leva de 30 minutos a 2 horas e reinicia o PC algumas vezes.`n`nAntes: crie um ponto de restauração (Ações rápidas) e deixe o notebook na tomada."
         if (-not $r.EnoughSpace) { $msg += "`n`nAtenção: só há $($r.FreeGB) GB livres no $env:SystemDrive. A atualização precisa de uns 20 GB; faça a Limpeza antes." }
+        $checks = @(Test-WSUpgradeSafety)
+        $blocks = @($checks | Where-Object Level -eq 'block')
+        $warns = @($checks | Where-Object Level -eq 'warn')
+        if ($checks.Count) { $msg += "`n`nVerificação de segurança:`n" + (($checks | ForEach-Object { $(switch ($_.Level) { 'block' { "[IMPEDE] " } 'warn' { "[ATENÇÃO] " } default { "- " } }) + $_.Text }) -join "`n") }
+        if ($blocks.Count) {
+            Show-WSMessage -Message ($msg + "`n`nResolva os itens marcados com IMPEDE antes de atualizar.") -Title "Atualizar o Windows" -Icon Warning | Out-Null
+            return
+        }
+        if ($warns | Where-Object { $_.Text -match 'Corrigir inicializa' }) {
+            if (Confirm-WSAction -Message ($msg + "`n`nCorrigir a inicialização agora (recomendado) antes de atualizar?") -Title "Atualizar o Windows") { Start-WSBootRepair; return }
+        }
         if (-not (Confirm-WSAction -Message ($msg + "`n`nContinuar?") -Title "Atualizar o Windows")) { return }
-        Start-WSJob -Name "Baixando o Assistente de Instalação do Windows" -ScriptBlock { Start-WSWindowsUpgradeAssistant } -OnComplete {
+        Start-WSJob -Name "Baixando o Assistente de Instalação do Windows" -ScriptBlock { New-WSRestorePoint -Description "Antes do upgrade do Windows (WINSPEED)"; Start-WSWindowsUpgradeAssistant } -OnComplete {
             Show-WSMessage -Message "O Assistente de Instalação do Windows foi aberto. Siga as telas dele; você pode continuar usando o PC enquanto ele baixa." -Title "Atualizar o Windows" | Out-Null
         } | Out-Null
         return

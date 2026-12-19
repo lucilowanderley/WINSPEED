@@ -342,6 +342,154 @@ function Get-WSInstalledAppx {
 
 #endregion
 
+#region Boot.ps1
+# ============================================================================
+#  Inicializacao do Windows: onde esta o boot, verificacao antes do upgrade
+#  e "Corrigir inicializacao" (bcdboot no proprio disco do Windows)
+# ============================================================================
+
+$WSEfiGuid = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+
+function Get-WSBootLayout {
+    <#
+    .SYNOPSIS
+        Em qual disco esta o Windows e em qual esta a particao de inicializacao.
+    #>
+    $winPart = Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop
+    $winDisk = Get-Disk -Number $winPart.DiskNumber
+    $uefi = ($env:firmware_type -eq 'UEFI')
+    $all = @(Get-Partition -ErrorAction SilentlyContinue)
+    $boot = if ($uefi) { @($all | Where-Object { $_.GptType -eq $WSEfiGuid }) } else { @($all | Where-Object { $_.IsActive }) }
+    # A particao que o Windows usou para iniciar (IsSystem) tem prioridade
+    $sys = @($all | Where-Object { $_.IsSystem }) | Select-Object -First 1
+    if (-not $sys) { $sys = $boot | Select-Object -First 1 }
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty Uefi $uefi
+    $o | Add-Member NoteProperty WindowsDisk ([int]$winPart.DiskNumber)
+    $o | Add-Member NoteProperty WindowsDiskName ([string]$winDisk.FriendlyName).Trim()
+    $o | Add-Member NoteProperty PartitionStyle ([string]$winDisk.PartitionStyle)
+    $o | Add-Member NoteProperty BootDisk $(if ($sys) { [int]$sys.DiskNumber } else { -1 })
+    $o | Add-Member NoteProperty BootDiskName $(if ($sys) { ([string](Get-Disk -Number $sys.DiskNumber).FriendlyName).Trim() } else { '' })
+    $o | Add-Member NoteProperty BootOnWindowsDisk ($sys -and $sys.DiskNumber -eq $winPart.DiskNumber)
+    $o | Add-Member NoteProperty LocalBootPartition (@($boot | Where-Object { $_.DiskNumber -eq $winPart.DiskNumber }) | Select-Object -First 1)
+    return $o
+}
+
+function Test-WSUpgradeSafety {
+    <#
+    .SYNOPSIS
+        Confere riscos antes de atualizar a versao do Windows. Itens com Level block impedem o upgrade.
+    #>
+    $items = New-Object System.Collections.Generic.List[object]
+    $add = { param($l, $t) $items.Add([pscustomobject]@{ Level = $l; Text = $t }) }
+    $lay = $null
+    try { $lay = Get-WSBootLayout } catch { & $add 'warn' "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ler as parti$([char]0x00E7)$([char]0x00F5)es de inicializa$([char]0x00E7)$([char]0x00E3)o." }
+    $disks = @()
+    try { $disks = @(Get-WSDiskHealth) } catch { }
+    if ($lay) {
+        if (-not $lay.BootOnWindowsDisk -and $lay.BootDisk -ge 0) {
+            $bd = $disks | Where-Object { $_.Number -eq $lay.BootDisk } | Select-Object -First 1
+            $lvl = if ($bd -and $bd.State -eq 'bad') { 'block' } else { 'warn' }
+            & $add $lvl "A inicializa$([char]0x00E7)$([char]0x00E3)o do Windows est$([char]0x00E1) no disco $($lay.BootDisk) ($($lay.BootDiskName)), n$([char]0x00E3)o no disco do Windows ($($lay.WindowsDiskName)). Se esse disco falhar ou for desligado, o PC n$([char]0x00E3)o inicia (erros 0xc00000e9 / 0xc000000e). Use 'Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o' antes do upgrade." + $(if ($lvl -eq 'block') { " Esse disco est$([char]0x00E1) com problema." } else { '' })
+        }
+    }
+    $winDisk = if ($lay) { $disks | Where-Object { $_.Number -eq $lay.WindowsDisk } | Select-Object -First 1 } else { $null }
+    if ($winDisk -and $winDisk.State -eq 'bad') { & $add 'block' "O disco do Windows ($($winDisk.Name)) est$([char]0x00E1) com problema: $($winDisk.Reasons). Copie seus arquivos e troque o disco antes de atualizar." }
+    foreach ($d in $disks) {
+        if ($lay -and $d.Number -eq $lay.WindowsDisk) { continue }
+        if ($d.Bus -eq 'USB') { & $add 'warn' "Desconecte o disco USB $($d.Name) ($(@($d.Volumes) -join ' ')) durante a atualiza$([char]0x00E7)$([char]0x00E3)o: o instalador pode gravar a inicializa$([char]0x00E7)$([char]0x00E3)o nele." }
+        elseif ($d.State -eq 'bad') { & $add 'warn' "O disco $($d.Name) ($(@($d.Volumes) -join ' ')) est$([char]0x00E1) com problema. Se poss$([char]0x00ED)vel, desconecte-o durante a atualiza$([char]0x00E7)$([char]0x00E3)o." }
+    }
+    $free = (Get-PSDrive $env:SystemDrive[0] -ErrorAction SilentlyContinue).Free
+    if ($free -and $free -lt 20GB) { & $add 'block' ("S$([char]0x00F3) h$([char]0x00E1) {0:N1} GB livres no {1}. A atualiza$([char]0x00E7)$([char]0x00E3)o precisa de uns 20 GB: fa$([char]0x00E7)a a Limpeza antes." -f ($free / 1GB), $env:SystemDrive) }
+    try { if (Test-WSPendingReboot) { & $add 'warn' "H$([char]0x00E1) um rein$([char]0x00ED)cio pendente. Reinicie o PC antes de come$([char]0x00E7)ar o upgrade." } } catch { }
+    & $add 'info' "Um ponto de restaura$([char]0x00E7)$([char]0x00E3)o ser$([char]0x00E1) criado antes de abrir o instalador."
+    return , $items.ToArray()
+}
+
+function Repair-WSBoot {
+    <#
+    .SYNOPSIS
+        Cria/recria os arquivos de inicializacao no proprio disco do Windows (bcdboot),
+        para o PC iniciar mesmo sem os outros discos.
+    .PARAMETER AllowShrink
+        Em UEFI sem particao EFI no disco do Windows: encolhe o C: em 500 MB para criar uma.
+    #>
+    param([switch]$AllowShrink)
+    $ErrorActionPreference = 'Continue'
+    $lay = Get-WSBootLayout
+    $win = Join-Path $env:SystemDrive 'Windows'
+    $steps = New-Object System.Collections.Generic.List[string]
+    $ok = $false
+    if ($lay.Uefi) {
+        $efi = $lay.LocalBootPartition
+        if (-not $efi) {
+            if (-not $AllowShrink) {
+                return [pscustomobject]@{ BootFixed = $false; NeedShrink = $true; Steps = [string[]]@("O disco do Windows n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00E3)o EFI pr$([char]0x00F3)pria. $([char]0x00C9) preciso encolher o $env:SystemDrive em 500 MB para criar uma.") }
+            }
+            Set-WSStatus -Text "Criando a parti$([char]0x00E7)$([char]0x00E3)o de inicializa$([char]0x00E7)$([char]0x00E3)o" -Percent 30
+            $cp = Get-Partition -DriveLetter $env:SystemDrive[0]
+            Resize-Partition -DiskNumber $cp.DiskNumber -PartitionNumber $cp.PartitionNumber -Size ($cp.Size - 500MB) -ErrorAction Stop
+            $efi = New-Partition -DiskNumber $cp.DiskNumber -Size 300MB -GptType $WSEfiGuid -ErrorAction Stop
+            & format.com "$($efi.AccessPaths[0])" /FS:FAT32 /Q /Y 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                $tmpL = (Get-WSFreeLetter)
+                Add-PartitionAccessPath -DiskNumber $efi.DiskNumber -PartitionNumber $efi.PartitionNumber -AccessPath "${tmpL}:\"
+                & format.com "${tmpL}:" /FS:FAT32 /Q /Y 2>&1 | Out-Null
+                Remove-PartitionAccessPath -DiskNumber $efi.DiskNumber -PartitionNumber $efi.PartitionNumber -AccessPath "${tmpL}:\" -ErrorAction SilentlyContinue
+            }
+            $steps.Add("Parti$([char]0x00E7)$([char]0x00E3)o EFI de 300 MB criada no disco do Windows.")
+        }
+        $letter = Get-WSFreeLetter
+        Add-PartitionAccessPath -DiskNumber $efi.DiskNumber -PartitionNumber $efi.PartitionNumber -AccessPath "${letter}:\" -ErrorAction Stop
+        try {
+            Set-WSStatus -Text "Gravando a inicializa$([char]0x00E7)$([char]0x00E3)o (bcdboot)" -Percent 70
+            $out = & bcdboot.exe $win /s "${letter}:" /f UEFI 2>&1
+            $ok = ($LASTEXITCODE -eq 0)
+            foreach ($l in $out) { if ("$l".Trim()) { Write-WSLog "  $l" } }
+        } finally { Remove-PartitionAccessPath -DiskNumber $efi.DiskNumber -PartitionNumber $efi.PartitionNumber -AccessPath "${letter}:\" -ErrorAction SilentlyContinue }
+        if ($ok) { $steps.Add("Arquivos de inicializa$([char]0x00E7)$([char]0x00E3)o UEFI gravados no disco do Windows ($($lay.WindowsDiskName)).") }
+    } else {
+        # Legacy/MBR: usa a particao ativa do disco do Windows ou o proprio C:
+        $target = $lay.LocalBootPartition
+        if (-not $target) { $target = Get-Partition -DriveLetter $env:SystemDrive[0] }
+        $letter = if ($target.DriveLetter -and [string]$target.DriveLetter -ne "`0") { [string]$target.DriveLetter } else { $null }
+        $added = $false
+        if (-not $letter) {
+            $letter = Get-WSFreeLetter
+            Add-PartitionAccessPath -DiskNumber $target.DiskNumber -PartitionNumber $target.PartitionNumber -AccessPath "${letter}:\" -ErrorAction Stop
+            $added = $true
+        }
+        try {
+            Set-WSStatus -Text "Gravando a inicializa$([char]0x00E7)$([char]0x00E3)o (bcdboot)" -Percent 60
+            $out = & bcdboot.exe $win /s "${letter}:" /f BIOS 2>&1
+            $ok = ($LASTEXITCODE -eq 0)
+            foreach ($l in $out) { if ("$l".Trim()) { Write-WSLog "  $l" } }
+            if ($ok -and $lay.PartitionStyle -match 'MBR|1') {
+                Set-Partition -DiskNumber $target.DiskNumber -PartitionNumber $target.PartitionNumber -IsActive $true -ErrorAction SilentlyContinue
+                & bootsect.exe /nt60 "${letter}:" /mbr 2>&1 | Out-Null
+            }
+        } finally { if ($added) { Remove-PartitionAccessPath -DiskNumber $target.DiskNumber -PartitionNumber $target.PartitionNumber -AccessPath "${letter}:\" -ErrorAction SilentlyContinue } }
+        if ($ok) { $steps.Add("Arquivos de inicializa$([char]0x00E7)$([char]0x00E3)o gravados na parti$([char]0x00E7)$([char]0x00E3)o $($target.PartitionNumber) do disco do Windows, marcada como ativa.") }
+    }
+    if ($ok) {
+        if (-not $lay.BootOnWindowsDisk) { $steps.Add("Na pr$([char]0x00F3)xima vez que entrar na BIOS, coloque o disco $($lay.WindowsDiskName) em primeiro na ordem de inicializa$([char]0x00E7)$([char]0x00E3)o. Assim o PC liga mesmo sem os outros discos.") }
+        Write-WSLog "Inicializa$([char]0x00E7)$([char]0x00E3)o corrigida no disco do Windows." -Level OK
+    } else {
+        $steps.Add("O bcdboot n$([char]0x00E3)o conseguiu gravar a inicializa$([char]0x00E7)$([char]0x00E3)o. Veja o registro.")
+        Write-WSLog "Falha ao corrigir a inicializa$([char]0x00E7)$([char]0x00E3)o." -Level ERROR
+    }
+    return [pscustomobject]@{ BootFixed = $ok; NeedShrink = $false; Steps = [string[]]$steps }
+}
+
+function Get-WSFreeLetter {
+    $used = @((Get-PSDrive -PSProvider FileSystem).Name)
+    foreach ($c in [char[]]'STUVWXYZRQPONMLKJ') { if ($used -notcontains [string]$c) { return [string]$c } }
+    throw "Nenhuma letra de unidade livre."
+}
+
+#endregion
+
 #region Cleanup.ps1
 # ============================================================================
 #  Limpeza de disco e gerenciador de inicializacao
@@ -598,6 +746,164 @@ function Set-WSStartupItem {
     Set-ItemProperty -Path $Approved -Name $Value -Value $data -Type Binary -Force
     $state = if ($Enabled) { 'ativado' } else { 'desativado' }
     Write-WSLog "Inicializa$([char]0x00E7)$([char]0x00E3)o: $Name $state." -Level OK
+}
+
+#endregion
+
+#region Clone.ps1
+# ============================================================================
+#  Clonar o disco inteiro (setor por setor) para outro disco
+# ============================================================================
+
+function Initialize-WSCloneType {
+    if (([System.Management.Automation.PSTypeName]'WSNative.Clone').Type) { return }
+    Add-Type -ReferencedAssemblies System -TypeDefinition @'
+using System;
+using System.IO;
+using System.Threading;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace WSNative {
+  public static class Clone {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, SHARE_RW = 3, OPEN_EXISTING = 3;
+    const uint NO_BUFFERING = 0x20000000, WRITE_THROUGH = 0x80000000;
+    public static long Total, Done, BadBytes;
+    public static int BadBlocks;
+    public static volatile bool Running, Cancel;
+    public static string Error = "";
+    static FileStream Open(int n, bool write) {
+      SafeFileHandle h = CreateFile(@"\\.\PhysicalDrive" + n, write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, SHARE_RW, IntPtr.Zero, OPEN_EXISTING, (write ? WRITE_THROUGH : 0), IntPtr.Zero);
+      if (h.IsInvalid) throw new IOException("Nao foi possivel abrir o disco " + n + " (erro " + Marshal.GetLastWin32Error() + ")");
+      return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 0, false);
+    }
+    public static void Start(int src, int dst, long size, int sector) {
+      Total = size; Done = 0; BadBytes = 0; BadBlocks = 0; Error = ""; Cancel = false; Running = true;
+      Thread t = new Thread(() => {
+        try { Run(src, dst, size, sector); } catch (Exception e) { Error = e.Message; }
+        finally { Running = false; }
+      });
+      t.IsBackground = true; t.Start();
+    }
+    static void Run(int src, int dst, long size, int sector) {
+      if (sector < 512) sector = 512;
+      int block = 1024 * 1024;
+      byte[] buf = new byte[block];
+      byte[] small = new byte[sector];
+      using (FileStream r = Open(src, false))
+      using (FileStream w = Open(dst, true)) {
+        long pos = 0;
+        while (pos < size && !Cancel) {
+          int len = (int)Math.Min(block, size - pos);
+          len -= len % sector;
+          if (len <= 0) break;
+          bool ok = true;
+          try { r.Position = pos; ReadFull(r, buf, len); } catch (IOException) { ok = false; }
+          if (!ok) {
+            // Bloco com setor ruim: le setor por setor e preenche com zeros o que falhar
+            for (int off = 0; off < len; off += sector) {
+              try { r.Position = pos + off; ReadFull(r, small, sector); }
+              catch (IOException) { Array.Clear(small, 0, sector); BadBytes += sector; }
+              Buffer.BlockCopy(small, 0, buf, off, sector);
+            }
+            BadBlocks++;
+          }
+          w.Position = pos;
+          w.Write(buf, 0, len);
+          pos += len;
+          Done = pos;
+        }
+        w.Flush();
+      }
+      if (Cancel) Error = "cancelado";
+    }
+    static void ReadFull(FileStream s, byte[] b, int len) {
+      int got = 0;
+      while (got < len) { int n = s.Read(b, got, len - got); if (n <= 0) throw new IOException("fim do disco"); got += n; }
+    }
+  }
+}
+'@
+}
+
+function Get-WSCloneTargets {
+    <#
+    .SYNOPSIS
+        Discos que podem receber o clone de -Source: outros discos, do mesmo tamanho ou maiores,
+        que nao sejam o disco do Windows.
+    #>
+    param([Parameter(Mandatory)][int]$Source)
+    $src = Get-Disk -Number $Source -ErrorAction Stop
+    $sysDisk = (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction SilentlyContinue).DiskNumber
+    foreach ($d in (Get-Disk | Sort-Object Number)) {
+        if ($d.Number -eq $Source) { continue }
+        $o = New-Object PSObject
+        $o | Add-Member NoteProperty Number ([int]$d.Number)
+        $o | Add-Member NoteProperty Name ([string]$d.FriendlyName).Trim()
+        $o | Add-Member NoteProperty SizeGB ([Math]::Round($d.Size / 1GB, 1))
+        $o | Add-Member NoteProperty Letters ((@(Get-WSDiskLetters -Number $d.Number)) -join ' ')
+        $why = $null
+        if ($d.Number -eq $sysDisk) { $why = "$([char]0x00E9) o disco do Windows" }
+        elseif ($d.Size -lt $src.Size) { $why = "menor que o disco de origem ({0:N1} GB)" -f ($src.Size / 1GB) }
+        $o | Add-Member NoteProperty Blocked $why
+        $o
+    }
+}
+
+function Invoke-WSDiskClone {
+    <#
+    .SYNOPSIS
+        Copia o disco -Source inteiro para -Target (apaga tudo no destino).
+        Setores ilegiveis viram zeros e sao contados. O destino fica offline no fim
+        para nao conflitar com o original (mesma assinatura).
+    #>
+    param([Parameter(Mandatory)][int]$Source, [Parameter(Mandatory)][int]$Target)
+    $ErrorActionPreference = 'Stop'
+    $src = Get-Disk -Number $Source
+    $dst = Get-Disk -Number $Target
+    $sysDisk = (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction SilentlyContinue).DiskNumber
+    if ($Source -eq $Target) { throw "Origem e destino s$([char]0x00E3)o o mesmo disco." }
+    if ($Target -eq $sysDisk) { throw "O destino $([char]0x00E9) o disco do Windows. Escolha outro disco." }
+    if ($dst.Size -lt $src.Size) { throw "O destino $([char]0x00E9) menor que a origem." }
+    $sector = [int]$src.LogicalSectorSize
+    if ($dst.LogicalSectorSize -ne $src.LogicalSectorSize) { Write-WSLog "Tamanho de setor diferente entre os discos ($($src.LogicalSectorSize) e $($dst.LogicalSectorSize)); o clone pode n$([char]0x00E3)o iniciar." -Level WARN }
+    Initialize-WSCloneType
+    $srcWasOnline = -not $src.IsOffline
+    $live = ($Source -eq $sysDisk)
+    Write-WSLog ("Clonando disco {0} ({1}, {2:N1} GB) para o disco {3} ({4})" -f $Source, $src.FriendlyName, ($src.Size / 1GB), $Target, $dst.FriendlyName)
+    # Destino offline: o Windows bloqueia gravacao direta em setores de volumes montados
+    if ($dst.IsReadOnly) { Set-Disk -Number $Target -IsReadOnly $false }
+    if (-not $dst.IsOffline) { Set-Disk -Number $Target -IsOffline $true }
+    # Origem offline (se nao for o Windows) para os arquivos nao mudarem durante a copia
+    if (-not $live -and $srcWasOnline) { try { Set-Disk -Number $Source -IsOffline $true } catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel pausar o disco de origem; feche os programas que usam esse disco." -Level WARN } }
+    $start = Get-Date
+    try {
+        [WSNative.Clone]::Start($Source, $Target, [int64]$src.Size, $sector)
+        while ([WSNative.Clone]::Running) {
+            Start-Sleep -Milliseconds 800
+            $done = [WSNative.Clone]::Done; $total = [WSNative.Clone]::Total
+            $pct = if ($total) { [int]($done * 100 / $total) } else { 0 }
+            $secs = ((Get-Date) - $start).TotalSeconds
+            $rate = if ($secs -gt 0) { $done / $secs } else { 0 }
+            $eta = if ($rate -gt 0) { [TimeSpan]::FromSeconds(($total - $done) / $rate).ToString('hh\:mm\:ss') } else { '--' }
+            Set-WSStatus -Text ("Clonando: {0:N1} de {1:N1} GB ({2:N0} MB/s, falta {3})" -f ($done / 1GB), ($total / 1GB), ($rate / 1MB), $eta) -Percent $pct
+        }
+    } finally {
+        if (-not $live -and $srcWasOnline) { try { Set-Disk -Number $Source -IsOffline $false } catch { } }
+    }
+    $err = [WSNative.Clone]::Error
+    $bad = [WSNative.Clone]::BadBytes
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty CloneOk (-not $err)
+    $o | Add-Member NoteProperty CloneError $err
+    $o | Add-Member NoteProperty BadMB ([Math]::Round($bad / 1MB, 2))
+    $o | Add-Member NoteProperty Minutes ([Math]::Round(((Get-Date) - $start).TotalMinutes, 1))
+    if ($err) { Write-WSLog "Clone interrompido: $err" -Level ERROR }
+    else {
+        Write-WSLog ("Clone conclu$([char]0x00ED)do em {0} min. Setores ileg$([char]0x00ED)veis: {1:N2} MB (preenchidos com zeros)." -f $o.Minutes, $o.BadMB) -Level OK
+    }
+    return $o
 }
 
 #endregion
@@ -1702,6 +2008,140 @@ function Clear-WSDeviceInstallBlock {
     return $bak
 }
 
+# ---------------------------------------------------------------------------
+#  BIOS: versao atual, atualizacao e backup completo
+# ---------------------------------------------------------------------------
+
+function Get-WSBiosInfo {
+    $bios = Get-CimInstance Win32_BIOS
+    $bb = Get-CimInstance Win32_BaseBoard
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $date = if ($bios.ReleaseDate) { [datetime]$bios.ReleaseDate } else { $null }
+    $oem = ([string]$cs.Manufacturer).Trim()
+    $boardMaker = ([string]$bb.Manufacturer).Trim()
+    # Em PCs montados o que importa e a placa-mae; em notebooks e PCs de marca, o modelo do computador
+    $generic = $oem -match 'System manufacturer|To be filled|Default string|O\.E\.M|^$' -or $oem -eq $boardMaker
+    $vendor = if ($generic) { $boardMaker } else { $oem }
+    $model = if ($generic) { ([string]$bb.Product).Trim() } else { ([string]$cs.Model).Trim() }
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty Vendor $vendor
+    $o | Add-Member NoteProperty Model $model
+    $o | Add-Member NoteProperty Board ("$boardMaker $($bb.Product)".Trim())
+    $o | Add-Member NoteProperty Version ([string]$bios.SMBIOSBIOSVersion).Trim()
+    $o | Add-Member NoteProperty BiosVendor ([string]$bios.Manufacturer).Trim()
+    $o | Add-Member NoteProperty Date $(if ($date) { $date.ToString('dd/MM/yyyy') } else { '' })
+    $o | Add-Member NoteProperty AgeYears $(if ($date) { [Math]::Round(((Get-Date) - $date).TotalDays / 365, 1) } else { $null })
+    $o | Add-Member NoteProperty Serial ([string]$bios.SerialNumber).Trim()
+    $o | Add-Member NoteProperty Firmware ([string]$env:firmware_type)
+    return $o
+}
+
+function Get-WSBiosSupportLink {
+    <#
+    .SYNOPSIS
+        Pagina oficial de suporte/downloads do fabricante para o modelo (ou numero de serie).
+    #>
+    param($Info)
+    $m = [uri]::EscapeDataString($Info.Model)
+    $sn = [uri]::EscapeDataString($Info.Serial)
+    switch -Regex ($Info.Vendor) {
+        'Gigabyte' { return @{ Url = "https://www.gigabyte.com/br/Search?kw=$m"; Tool = "Q-Flash (tecla End na inicializa$([char]0x00E7)$([char]0x00E3)o) ou @BIOS" } }
+        'ASUS' { return @{ Url = "https://www.asus.com/br/support/searchresult/?searchType=support&searchKey=$m"; Tool = "EZ Flash (na BIOS, tecla F2/Del)" } }
+        'Micro-Star|MSI' { return @{ Url = "https://br.msi.com/search/$m"; Tool = "M-Flash (na BIOS, tecla Del)" } }
+        'ASRock' { return @{ Url = "https://www.asrock.com/support/index.asp?cat=BIOS&search=$m"; Tool = "Instant Flash (na BIOS, tecla F2/Del)" } }
+        'Dell' { return @{ Url = "https://www.dell.com/support/home/pt-br/product-support/servicetag/$sn/drivers"; Tool = "Dell Command Update ou o instalador .exe da BIOS" } }
+        'Lenovo' { return @{ Url = "https://pcsupport.lenovo.com/br/pt/search?query=$sn"; Tool = "Lenovo Vantage ou o instalador da BIOS" } }
+        'HP|Hewlett' { return @{ Url = "https://support.hp.com/br-pt/drivers"; Tool = "HP Support Assistant ou o instalador da BIOS" } }
+        'Acer' { return @{ Url = "https://www.acer.com/br-pt/support/product-support/$sn"; Tool = "o instalador da BIOS do site da Acer" } }
+        'Positivo' { return @{ Url = "https://www.meupositivo.com.br/suporte"; Tool = "o instalador do site da Positivo" } }
+        'Samsung' { return @{ Url = "https://www.samsung.com/br/support/"; Tool = "Samsung Update" } }
+        'Microsoft' { return @{ Url = "https://support.microsoft.com/surface"; Tool = "Windows Update" } }
+        default { return @{ Url = "https://www.bing.com/search?q=" + [uri]::EscapeDataString("$($Info.Vendor) $($Info.Model) BIOS download"); Tool = "a ferramenta indicada pelo fabricante" } }
+    }
+}
+
+function Find-WSBiosUpdate {
+    <#
+    .SYNOPSIS
+        Procura BIOS/UEFI mais nova no Windows Update / Catalogo (firmware UEFI, comum em notebooks
+        e PCs de marca) e devolve a pagina oficial do fabricante para conferir.
+    #>
+    $info = Get-WSBiosInfo
+    $link = Get-WSBiosSupportLink -Info $info
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty BiosInfo $info
+    $o | Add-Member NoteProperty SupportUrl $link.Url
+    $o | Add-Member NoteProperty Tool $link.Tool
+    $o | Add-Member NoteProperty CatalogDriver $null
+    $o | Add-Member NoteProperty Note ''
+    if ($info.Firmware -ne 'UEFI') {
+        $o.Note = "Este PC inicia em modo Legacy: a BIOS s$([char]0x00F3) $([char]0x00E9) atualizada pelo site do fabricante."
+        return $o
+    }
+    $fw = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Firmware'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'System Firmware|Firmware do sistema' })
+    $ids = @($fw | ForEach-Object { @($_.HardwareID) } | Where-Object { $_ -match '^UEFI\\RES_' })
+    if ($ids.Count) {
+        try {
+            $drv = Find-WSCatalogDriver -HardwareIds $ids
+            if ($drv) { $o.CatalogDriver = $drv }
+        } catch { }
+    }
+    if (-not $o.CatalogDriver) { $o.Note = "Nenhuma BIOS nova publicada no Windows Update para este modelo. Confira no site do fabricante." }
+    return $o
+}
+
+function Backup-WSFullSystem {
+    <#
+    .SYNOPSIS
+        Backup completo para reinstalar: todos os drivers, dados da BIOS e da placa,
+        chave do Windows gravada na placa, configuracao de inicializacao (BCD) e lista de dispositivos.
+    #>
+    param([Parameter(Mandatory)][string]$Destination)
+    $ErrorActionPreference = 'Continue'
+    New-Item -Path $Destination -ItemType Directory -Force | Out-Null
+    Set-WSStatus -Text "Exportando drivers" -Percent 10
+    $drv = Backup-WSDrivers -Destination (Join-Path $Destination 'Drivers')
+    Set-WSStatus -Text "Salvando dados da BIOS" -Percent 60
+    $biosDir = Join-Path $Destination 'BIOS'
+    New-Item -Path $biosDir -ItemType Directory -Force | Out-Null
+    $info = Get-WSBiosInfo
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("WINSPEED - dados da BIOS e da placa-mae ($((Get-Date).ToString('dd/MM/yyyy HH:mm')))")
+    $lines.Add("")
+    foreach ($p in $info.PSObject.Properties) { $lines.Add(("{0,-12} {1}" -f $p.Name, $p.Value)) }
+    $lines.Add("")
+    $lines.Add("Para restaurar as CONFIGURACOES da BIOS (nao o arquivo do chip): anote ou fotografe as telas da BIOS,")
+    $lines.Add("ou use a funcao de perfis da propria BIOS (Gigabyte: Save & Exit > Save Profiles, salva em pendrive).")
+    $lines.Add("O arquivo da BIOS em si e o que o fabricante publica no site; o chip nao pode ser lido com seguranca pelo Windows.")
+    $key = $null
+    try { $key = (Get-CimInstance SoftwareLicensingService -ErrorAction Stop).OA3xOriginalProductKey } catch { }
+    if ($key) {
+        $lines.Add("")
+        $lines.Add("Chave do Windows gravada na placa (OEM): $key")
+    }
+    $lines | Set-Content -Path (Join-Path $biosDir 'bios-e-placa.txt') -Encoding UTF8
+    Get-CimInstance Win32_BIOS | Format-List * | Out-String -Width 200 | Set-Content (Join-Path $biosDir 'smbios-bios.txt') -Encoding UTF8
+    Get-CimInstance Win32_BaseBoard | Format-List * | Out-String -Width 200 | Set-Content (Join-Path $biosDir 'smbios-placa.txt') -Encoding UTF8
+    Set-WSStatus -Text "Salvando a inicializa$([char]0x00E7)$([char]0x00E3)o (BCD)" -Percent 75
+    & bcdedit.exe /export (Join-Path $biosDir 'inicializacao.bcd') 2>&1 | Out-Null
+    Set-WSStatus -Text "Listando dispositivos" -Percent 85
+    Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceName } |
+        Select-Object DeviceName, Manufacturer, DriverVersion, @{ n = 'DriverDate'; e = { if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('yyyy-MM-dd') } } }, InfName, DeviceID |
+        Sort-Object DeviceName | Export-Csv (Join-Path $Destination 'dispositivos.csv') -NoTypeInformation -Encoding UTF8
+    @(
+        "Como restaurar depois de formatar:",
+        "1. Abra o WINSPEED > Drivers > Restaurar backup e escolha a pasta Drivers.",
+        "2. A chave do Windows (se houver) esta em BIOS\bios-e-placa.txt; normalmente o Windows ativa sozinho.",
+        "3. inicializacao.bcd e a copia da configuracao de boot: so use com orientacao (bcdedit /import)."
+    ) | Set-Content (Join-Path $Destination 'LEIA-ME.txt') -Encoding UTF8
+    Write-WSLog "Backup completo salvo em $Destination ($($drv.Count) drivers, dados da BIOS, BCD e lista de dispositivos)." -Level OK
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty FullPath $Destination
+    $o | Add-Member NoteProperty DriverCount $drv.Count
+    $o | Add-Member NoteProperty HasKey ([bool]$key)
+    return $o
+}
+
 #endregion
 
 #region Hardware.ps1
@@ -1719,6 +2159,7 @@ function Get-WSDiskHealth {
     try {
         foreach ($p in Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop) { $predict[[string]$p.InstanceName] = [bool]$p.PredictFailure }
     } catch { }
+    $smartAll = Get-WSSmartAttributes
     foreach ($d in Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId) {
         $rc = $null
         try { $rc = $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { }
@@ -1735,7 +2176,7 @@ function Get-WSDiskHealth {
         $state = 'ok'; $reasons = @()
         if ($health -eq 'Unhealthy' -or $failing) { $state = 'bad'; $reasons += "o disco relatou falha iminente (SMART)" }
         elseif ($health -eq 'Warning') { $state = 'warn'; $reasons += "o Windows marcou o disco com alerta" }
-        if ($null -ne $wear -and $wear -ge 90) { $state = 'bad'; $reasons += "vida $([char]0x00FA)til quase no fim" } elseif ($null -ne $wear -and $wear -ge 70 -and $state -eq 'ok') { $state = 'warn'; $reasons += "vida $([char]0x00FA)til abaixo de 30%" }
+        if ($null -ne $wear -and $wear -ge 90) { $state = 'bad'; $reasons += "desgaste das c$([char]0x00E9)lulas do SSD (vida $([char]0x00FA)til $(100 - $wear)%), sem erros de leitura" } elseif ($null -ne $wear -and $wear -ge 70 -and $state -eq 'ok') { $state = 'warn'; $reasons += "vida $([char]0x00FA)til abaixo de 30%" }
         if ($errors -gt 0 -and $state -eq 'ok') { $state = 'warn'; $reasons += "$errors erro(s) de leitura/grava$([char]0x00E7)$([char]0x00E3)o n$([char]0x00E3)o corrigidos" }
         if ($temp -and $temp -ge 70) { if ($state -eq 'ok') { $state = 'warn' }; $reasons += "temperatura alta" }
         # Letras das particoes deste disco (para as acoes de correcao)
@@ -1762,7 +2203,25 @@ function Get-WSDiskHealth {
                 $hist | ConvertTo-Json -Depth 3 | Set-Content -Path $histFile -Encoding UTF8
             }
         } catch { }
+        $smart = $smartAll[[int]$d.DeviceId]
+        $smartRows = [ordered]@{}
+        if ($smart) {
+            foreach ($id in 5, 197, 198, 187, 199, 196, 177, 231, 233, 202, 169) {
+                if (-not $smart[$id]) { continue }
+                $a = $smart[$id]
+                $smartRows[$WSSmartNames[$id]] = if ($id -in 177, 231, 233, 202, 169) { "$($a.Current) (normalizado; bruto $($a.Raw))" } else { [string]$a.Raw }
+            }
+        }
+        $diskObj = [pscustomobject]@{ Media = $media; Life = $(if ($null -ne $wear) { 100 - $wear } else { $null }); Errors = $errors; Trend = $trend; Hours = $(if ($rc -and $rc.PowerOnHours) { [int64]$rc.PowerOnHours } else { 0 }); Temp = $temp; Health = $health }
+        $diag = Get-WSDiskDiagnosis -Disk $diskObj -Smart $smart
+        # O diagnostico detalhado pode aliviar (erro antigo sem defeito) ou agravar o estado
+        if ($diag.Level -eq 'bad') { $state = 'bad' } elseif ($diag.Level -eq 'warn' -and $state -eq 'ok') { $state = 'warn' }
+        if ($smart -and $state -eq 'warn' -and $diag.Level -eq 'warn' -and $health -eq 'Healthy' -and $errors -gt 0 -and $trend -notmatch '^subiu' -and -not ($smart[5].Raw -gt 0) -and -not ($smart[197].Raw -gt 0) -and ($null -eq $wear -or $wear -lt 70) -and -not ($smart[199].Raw -gt 0)) {
+            $reasons = @("$errors erro(s) antigo(s), sem defeito f$([char]0x00ED)sico detectado")
+        }
         [pscustomobject]@{
+            Smart     = $smartRows
+            Diagnosis = [string[]]$diag.Text
             Volumes   = [string[]]$vols
             MountNote = $(if ($vols.Count -eq 0) { $diskInfo } else { $null })
             IsSystem  = $isSystem
@@ -1835,8 +2294,24 @@ function Get-WSHardwareInfo {
             "Velocidade"        = if ($speed) { "$speed MT/s" + $(if ($maxSpeed -gt $speed) { " (o pente suporta ${maxSpeed}: ative o XMP/EXPO na BIOS)" }) } else { '' }
             "Pentes / slots"    = "$($mods.Count) de $slots slots ocupados"
             "Canais"            = $channel
+            "Dispon$([char]0x00ED)vel"        = Format-WSSize ($os.FreePhysicalMemory * 1KB)
             "M$([char]0x00E1)ximo suportado"  = if ($arr.MaxCapacityEx) { Format-WSSize ([double]$arr.MaxCapacityEx * 1KB) } elseif ($arr.MaxCapacity) { Format-WSSize ([double]$arr.MaxCapacity * 1KB) } else { '' }
         }
+        # Mesmo calculo do Gerenciador de Tarefas: total visivel - disponivel. Maquinas virtuais contam como uso.
+        $hw.RAM["Como $([char]0x00E9) medido"] = "Igual ao Gerenciador de Tarefas (Desempenho > Mem$([char]0x00F3)ria > Em uso)"
+        try {
+            $vms = @(Get-VM -ErrorAction Stop | Where-Object { [string]$_.State -in 'Running', '2' })
+            if ($vms.Count) {
+                $vmMem = ($vms | Measure-Object MemoryAssigned -Sum).Sum
+                $hw.RAM["M$([char]0x00E1)quinas virtuais"] = "{0} em {1} VM(s) ligada(s) do Hyper-V: {2}" -f (Format-WSSize $vmMem), $vms.Count, (($vms | ForEach-Object { "$($_.Name) ($(Format-WSSize $_.MemoryAssigned))" }) -join ', ')
+            }
+        } catch { }
+        try {
+            $pm = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
+            $hw.RAM["Em cache"] = Format-WSSize ([double]$pm.StandbyCacheNormalPriorityBytes + [double]$pm.StandbyCacheReserveBytes + [double]$pm.StandbyCacheCoreBytes + [double]$pm.ModifiedPageListBytes)
+            $hw.RAM["Confirmada"] = "{0} de {1}" -f (Format-WSSize ([double]$pm.CommittedBytes)), (Format-WSSize ([double]$pm.CommitLimit))
+        } catch { }
+        try { $hw.MemTop = @(Get-WSMemoryTop) } catch { }
         $hw.RAMModules = @($mods | ForEach-Object {
                 [pscustomobject]@{
                     Slot  = ("$($_.DeviceLocator) $($_.BankLabel)").Trim()
@@ -1878,14 +2353,30 @@ function Get-WSHardwareInfo {
                     }
                 } catch { }
                 if (-not $vram -and $_.AdapterRAM) { $vram = [double][uint32]$_.AdapterRAM }
+                $nm = [string]$_.Name
+                if ($nm -match 'DisplayLink|Idd|Indirect|Mirror|Remote Display|Virtual') { $nm += "  (adaptador de tela USB/virtual, n$([char]0x00E3)o $([char]0x00E9) a placa de v$([char]0x00ED)deo)" }
                 [pscustomobject]@{
-                    Name    = [string]$_.Name
+                    Name    = $nm
                     VRAM    = if ($vram) { Format-WSSize $vram } else { '' }
                     Driver  = [string]$_.DriverVersion
                     Date    = if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('dd/MM/yyyy') } else { '' }
                     Mode    = if ($_.CurrentHorizontalResolution) { "$($_.CurrentHorizontalResolution) x $($_.CurrentVerticalResolution) a $($_.CurrentRefreshRate) Hz" } else { '' }
                 }
             })
+    } catch { }
+
+    # Placas de video sem driver ou com erro nao aparecem no Win32_VideoController
+    try {
+        foreach ($pd in @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" -ErrorAction Stop)) {
+            if ($hw.GPU | Where-Object { $_.Name -like "$($pd.Name)*" }) { continue }
+            $hw.GPU += [pscustomobject]@{ Name = "$($pd.Name)  (com problema: c$([char]0x00F3)digo $($pd.ConfigManagerErrorCode))"; VRAM = ''; Driver = ''; Date = ''; Mode = '' }
+        }
+        $real = @($hw.GPU | Where-Object { $_.Name -notmatch 'adaptador de tela USB' })
+        if ($real.Count -eq 0) {
+            $cpuName = [string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+            $hint = if ($cpuName -match '\d{4,5}F\b|\d{4,5}KF\b') { " O processador ($cpuName) n$([char]0x00E3)o tem v$([char]0x00ED)deo integrado, ent$([char]0x00E3)o deve haver uma placa de v$([char]0x00ED)deo que o Windows n$([char]0x00E3)o est$([char]0x00E1) listando: veja em Drivers se h$([char]0x00E1) dispositivo com problema." } else { '' }
+            $hw.GPU += [pscustomobject]@{ Name = "Nenhuma placa de v$([char]0x00ED)deo de verdade encontrada.$hint"; VRAM = ''; Driver = ''; Date = ''; Mode = '' }
+        }
     } catch { }
 
     # Bateria
@@ -2039,6 +2530,9 @@ function Invoke-WSDiskCheck {
     if ($vols.Count -eq 0) { $results.Add("O disco $Number n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es com letra para verificar."); return [pscustomobject]@{ Results = [string[]]$results; Reboot = $false; Problems = $false } }
     $problems = $false
     $i = 0
+    # O chkdsk escreve na pagina de codigo OEM (850 no Brasil): sem isso os acentos viram lixo
+    $oldEnc = $null
+    try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage) } catch { }
     foreach ($v in $vols) {
         $i++
         $fs = (Get-Volume -DriveLetter $v[0] -ErrorAction SilentlyContinue).FileSystemType
@@ -2073,7 +2567,9 @@ function Invoke-WSDiskCheck {
             default { $problems = $true; $results.Add("${v}: o chkdsk n$([char]0x00E3)o conseguiu corrigir tudo (c$([char]0x00F3)digo $code). Veja o registro.") }
         }
     }
+    if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } }
     if ($reboot) { $sync.RestartNeeded = $true }
+    $results.Add("O chkdsk confere o sistema de arquivos (pastas, $([char]0x00ED)ndices e setores marcados). A sa$([char]0x00FA)de f$([char]0x00ED)sica do disco (desgaste, setores realocados, erros do SMART) aparece no cart$([char]0x00E3)o do disco e n$([char]0x00E3)o muda com o chkdsk.")
     Set-WSStatus -Percent 100
     return [pscustomobject]@{ Results = [string[]]$results; Reboot = $reboot; Problems = $problems }
 }
@@ -2133,6 +2629,145 @@ function Backup-WSDiskFiles {
     Set-WSStatus -Percent 100
     Write-WSLog "Backup conclu$([char]0x00ED)do." -Level OK
     return [pscustomobject]@{ Copied = [string[]]$copied }
+}
+
+# ---------------------------------------------------------------------------
+#  Atributos SMART detalhados (discos SATA) e diagnostico especifico
+# ---------------------------------------------------------------------------
+
+$WSSmartNames = @{
+    1 = "Taxa de erros de leitura"; 5 = "Setores realocados"; 9 = "Horas ligado"; 10 = "Repeti$([char]0x00E7)$([char]0x00F5)es de giro"; 12 = "Liga$([char]0x00E7)$([char]0x00F5)es"
+    171 = "Falhas de programa$([char]0x00E7)$([char]0x00E3)o"; 172 = "Falhas de apagamento"; 177 = "Desgaste (nivelamento)"; 179 = "Blocos reserva usados"
+    181 = "Falhas de programa$([char]0x00E7)$([char]0x00E3)o"; 182 = "Falhas de apagamento"; 184 = "Erros ponta a ponta"; 187 = "Erros n$([char]0x00E3)o corrig$([char]0x00ED)veis relatados"
+    188 = "Tempo esgotado de comando"; 194 = "Temperatura"; 196 = "Eventos de realoca$([char]0x00E7)$([char]0x00E3)o"; 197 = "Setores pendentes"
+    198 = "Setores incorrig$([char]0x00ED)veis (offline)"; 199 = "Erros de transmiss$([char]0x00E3)o (cabo SATA)"; 202 = "Vida $([char]0x00FA)til usada"
+    231 = "Vida $([char]0x00FA)til restante (SSD)"; 233 = "Desgaste da mem$([char]0x00F3)ria (SSD)"; 169 = "Vida $([char]0x00FA)til restante"
+}
+
+function Get-WSSmartAttributes {
+    <#
+    .SYNOPSIS
+        Le os atributos SMART brutos (MSStorageDriver_FailurePredictData) por numero do disco.
+        Retorna @{ <numero> = @{ <id> = @{ Current; Worst; Raw } } }.
+    #>
+    $byPnp = @{}
+    try {
+        foreach ($p in Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop) {
+            $v = [byte[]]$p.VendorSpecific
+            if (-not $v -or $v.Length -lt 362) { continue }
+            $attrs = @{}
+            for ($i = 0; $i -lt 30; $i++) {
+                $o = 2 + $i * 12
+                $id = [int]$v[$o]
+                if ($id -eq 0) { continue }
+                $raw = [int64]0
+                for ($b = 5; $b -ge 0; $b--) { $raw = ($raw -shl 8) + [int64]$v[$o + 5 + $b] }
+                $attrs[$id] = @{ Current = [int]$v[$o + 3]; Worst = [int]$v[$o + 4]; Raw = $raw }
+            }
+            $byPnp[(([string]$p.InstanceName) -replace '_\d+$', '').ToUpperInvariant()] = $attrs
+        }
+    } catch { }
+    $result = @{}
+    if ($byPnp.Count -eq 0) { return $result }
+    foreach ($dd in (Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)) {
+        $k = ([string]$dd.PNPDeviceID).ToUpperInvariant()
+        if ($byPnp.ContainsKey($k)) { $result[[int]$dd.Index] = $byPnp[$k] }
+    }
+    return $result
+}
+
+function Get-WSDiskDiagnosis {
+    <#
+    .SYNOPSIS
+        Explica em portugues o que os numeros do disco significam e o que fazer.
+    #>
+    param($Disk, $Smart)
+    $ssd = $Disk.Media -match 'SSD'
+    $realloc = if ($Smart -and $Smart[5]) { $Smart[5].Raw } else { $null }
+    $pending = if ($Smart -and $Smart[197]) { $Smart[197].Raw } else { $null }
+    $offline = if ($Smart -and $Smart[198]) { $Smart[198].Raw } else { $null }
+    $crc = if ($Smart -and $Smart[199]) { $Smart[199].Raw } else { $null }
+    $reported = if ($Smart -and $Smart[187]) { $Smart[187].Raw } else { $null }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $level = 'ok'
+    $bump = { param($l) if ($l -eq 'bad' -or ($l -eq 'warn' -and $script:lvl -eq 'ok')) { $script:lvl = $l } }
+    $script:lvl = 'ok'
+    if ($null -ne $Disk.Life -and $Disk.Life -le 10) {
+        & $bump 'bad'
+        $lines.Add("Desgaste: as c$([char]0x00E9)lulas de mem$([char]0x00F3)ria do SSD chegaram ao limite de grava$([char]0x00E7)$([char]0x00F5)es previsto pelo fabricante (vida $([char]0x00FA)til $($Disk.Life)%). Isso n$([char]0x00E3)o $([char]0x00E9) erro de leitura: o disco ainda l$([char]0x00EA) e grava, mas pode passar a funcionar s$([char]0x00F3) para leitura ou parar sem aviso. Copie os arquivos importantes e planeje a troca; n$([char]0x00E3)o use como disco principal.")
+    } elseif ($null -ne $Disk.Life -and $Disk.Life -le 30) {
+        & $bump 'warn'
+        $lines.Add("Desgaste: restam $($Disk.Life)% da vida $([char]0x00FA)til das c$([char]0x00E9)lulas do SSD. Funciona normalmente, mas j$([char]0x00E1) vale manter backup em dia.")
+    }
+    if (($realloc -gt 0) -or ($pending -gt 0) -or ($offline -gt 0)) {
+        & $bump $(if ($pending -gt 0 -or $offline -gt 0 -or $realloc -gt 50) { 'bad' } else { 'warn' })
+        $lines.Add("Setores com defeito f$([char]0x00ED)sico: $([int64]$realloc) realocado(s), $([int64]$pending) pendente(s), $([int64]$offline) incorrig$([char]0x00ED)vel(is). Fa$([char]0x00E7)a backup e rode a Varredura de setores; se esses n$([char]0x00FA)meros subirem, troque o disco.")
+    }
+    if ($crc -gt 0) {
+        & $bump 'warn'
+        $lines.Add("Erros de transmiss$([char]0x00E3)o: $crc. N$([char]0x00E3)o $([char]0x00E9) defeito do disco, e sim do cabo SATA ou do conector: troque o cabo ou a porta SATA da placa-m$([char]0x00E3)e.")
+    }
+    if ($Disk.Errors -gt 0) {
+        $noDefect = ($Smart -and $realloc -eq 0 -and $pending -eq 0 -and -not ($offline -gt 0))
+        $growing = $Disk.Trend -match '^subiu'
+        if ($growing) {
+            & $bump 'bad'
+            $lines.Add("Erros n$([char]0x00E3)o corrigidos: $($Disk.Errors), e o n$([char]0x00FA)mero $($Disk.Trend). O disco est$([char]0x00E1) piorando: fa$([char]0x00E7)a backup agora.")
+        } elseif ($noDefect) {
+            & $bump 'warn'
+            $lines.Add("Erros n$([char]0x00E3)o corrigidos: $($Disk.Errors) registrado(s) pelo pr$([char]0x00F3)prio disco em algum momento dos $('{0:N0}' -f [int64]$Disk.Hours) horas de uso, mas sem setores realocados ou pendentes" + $(if ($Disk.Trend) { " e sem aumento ($($Disk.Trend))" } else { '' }) + ". Costuma vir de queda de energia ou mau contato no cabo; n$([char]0x00E3)o indica defeito ativo. O WINSPEED acompanha e avisa se o n$([char]0x00FA)mero subir.")
+        } else {
+            & $bump 'warn'
+            $lines.Add("Erros n$([char]0x00E3)o corrigidos: $($Disk.Errors). O disco n$([char]0x00E3)o informa os atributos de setores ao Windows, ent$([char]0x00E3)o n$([char]0x00E3)o d$([char]0x00E1) para separar defeito f$([char]0x00ED)sico de um erro antigo. Fa$([char]0x00E7)a backup e rode a Varredura de setores.")
+        }
+    }
+    if ($reported -gt 0 -and -not ($Disk.Errors -gt 0)) {
+        & $bump 'warn'
+        $lines.Add("O disco relatou $reported erro(s) de leitura n$([char]0x00E3)o corrig$([char]0x00ED)vel(is) ao sistema. Fa$([char]0x00E7)a backup e rode a Varredura de setores.")
+    }
+    if ($Disk.Temp -ge 70) { & $bump 'warn'; $lines.Add("Temperatura alta ($($Disk.Temp) $([char]0x00B0)C): melhore a ventila$([char]0x00E7)$([char]0x00E3)o do gabinete.") }
+    if ($Disk.Health -eq 'Unhealthy') { & $bump 'bad'; $lines.Add("O pr$([char]0x00F3)prio disco avisou falha iminente (SMART). Copie os arquivos agora.") }
+    $lines.Add("Importante: Verificar/Corrigir erros (chkdsk) confere o sistema de arquivos (pastas, $([char]0x00ED)ndices). A sa$([char]0x00FA)de f$([char]0x00ED)sica vem dos n$([char]0x00FA)meros acima, que o chkdsk n$([char]0x00E3)o muda.")
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty Level $script:lvl
+    $o | Add-Member NoteProperty Text ([string[]]$lines)
+    return $o
+}
+
+function Get-WSMemoryTop {
+    <#
+    .SYNOPSIS
+        Programas que mais usam memoria (conjunto de trabalho privado, como no Gerenciador de Tarefas),
+        somando os processos de mesmo nome, mais as maquinas virtuais do Hyper-V.
+    #>
+    param([int]$Top = 12)
+    $rows = @{}
+    $counts = @{}
+    try {
+        foreach ($p in (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop)) {
+            if ($p.Name -in '_Total', 'Idle') { continue }
+            $n = ([string]$p.Name) -replace '#\d+$', ''
+            $rows[$n] = [double]$rows[$n] + [double]$p.WorkingSetPrivate
+            $counts[$n] = [int]$counts[$n] + 1
+        }
+    } catch {
+        foreach ($p in (Get-Process)) { $rows[$p.ProcessName] = [double]$rows[$p.ProcessName] + [double]$p.WorkingSet64; $counts[$p.ProcessName] = [int]$counts[$p.ProcessName] + 1 }
+    }
+    $desc = @{}
+    try { foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) { if (-not $desc[$p.ProcessName] -and $p.Description) { $desc[$p.ProcessName] = [string]$p.Description } } } catch { }
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($k in $rows.Keys) {
+        $label = if ($k -match '^vmmem') { "M$([char]0x00E1)quinas virtuais (vmmem)" } elseif ($desc[$k] -and $desc[$k] -ne $k) { "$($desc[$k]) ($k)" } else { $k }
+        if ($label.Length -gt 48) { $label = $label.Substring(0, 45) + '...' }
+        if ($counts[$k] -gt 1) { $label += " - $($counts[$k]) processos" }
+        $list.Add([pscustomobject]@{ Name = $label; Bytes = $rows[$k] })
+    }
+    try {
+        foreach ($vm in @(Get-VM -ErrorAction Stop | Where-Object { [string]$_.State -in 'Running', '2' })) {
+            $list.Add([pscustomobject]@{ Name = "VM do Hyper-V: $($vm.Name)"; Bytes = [double]$vm.MemoryAssigned })
+        }
+    } catch { }
+    return @($list | Sort-Object Bytes -Descending | Select-Object -First $Top)
 }
 
 #endregion
@@ -5076,6 +5711,46 @@ function New-WSListRow {
     return $card
 }
 
+function Select-WSListItem {
+    <#
+    .SYNOPSIS
+        Janela simples para escolher um item de uma lista. Devolve o indice ou $null.
+    #>
+    param([string]$Title, [string]$Message, [string[]]$Items)
+    $w = New-Object System.Windows.Window
+    $w.Title = $Title
+    $w.Owner = $sync.Form
+    $w.WindowStartupLocation = 'CenterOwner'
+    $w.SizeToContent = 'Height'
+    $w.Width = 620
+    $w.ResizeMode = 'NoResize'
+    $w.Resources.MergedDictionaries.Add($sync.Form.Resources)
+    $w.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'BgBrush')
+    $s = New-WSStack -Margin '20'
+    [void]$s.Children.Add((New-WSText -Text $Message -Wrap -Margin '0,0,0,12'))
+    $lb = New-Object System.Windows.Controls.ListBox
+    $lb.MinHeight = 80
+    $lb.Padding = '4'
+    $lb.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'InputBrush')
+    $lb.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')
+    $lb.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, 'BorderBrush')
+    $lb.Margin = '0,0,0,14'
+    foreach ($i in $Items) { [void]$lb.Items.Add($i) }
+    if ($Items.Count) { $lb.SelectedIndex = 0 }
+    [void]$s.Children.Add($lb)
+    $row = New-WSStack -Orientation Horizontal
+    $row.HorizontalAlignment = 'Right'
+    $script:WSPick = $null
+    $okB = New-WSButton -Text "Escolher" -Kind Primary -Tag @{ W = $w; L = $lb } -OnClick { $script:WSPick = $this.Tag.L.SelectedIndex; $this.Tag.W.Close() }
+    $cancel = New-WSButton -Text "Cancelar" -Tag $w -OnClick { $script:WSPick = $null; $this.Tag.Close() }
+    [void]$row.Children.Add($okB); [void]$row.Children.Add($cancel)
+    [void]$s.Children.Add($row)
+    $w.Content = $s
+    [void]$w.ShowDialog()
+    if ($null -eq $script:WSPick -or $script:WSPick -lt 0) { return $null }
+    return [int]$script:WSPick
+}
+
 #endregion
 
 #region PagesMain.ps1
@@ -5454,8 +6129,19 @@ function Start-WSWindowsUpgrade {
     if ($r.State -eq 'feature') {
         $msg = "Atualizar o Windows $($r.Product) $($r.Version) para $($r.NewVersion).`n`nO WINSPEED baixa o Assistente de Instala$([char]0x00E7)$([char]0x00E3)o oficial da Microsoft e abre. Ele mant$([char]0x00E9)m seus arquivos, programas e configura$([char]0x00E7)$([char]0x00F5)es, leva de 30 minutos a 2 horas e reinicia o PC algumas vezes.`n`nAntes: crie um ponto de restaura$([char]0x00E7)$([char]0x00E3)o (A$([char]0x00E7)$([char]0x00F5)es r$([char]0x00E1)pidas) e deixe o notebook na tomada."
         if (-not $r.EnoughSpace) { $msg += "`n`nAten$([char]0x00E7)$([char]0x00E3)o: s$([char]0x00F3) h$([char]0x00E1) $($r.FreeGB) GB livres no $env:SystemDrive. A atualiza$([char]0x00E7)$([char]0x00E3)o precisa de uns 20 GB; fa$([char]0x00E7)a a Limpeza antes." }
+        $checks = @(Test-WSUpgradeSafety)
+        $blocks = @($checks | Where-Object Level -eq 'block')
+        $warns = @($checks | Where-Object Level -eq 'warn')
+        if ($checks.Count) { $msg += "`n`nVerifica$([char]0x00E7)$([char]0x00E3)o de seguran$([char]0x00E7)a:`n" + (($checks | ForEach-Object { $(switch ($_.Level) { 'block' { "[IMPEDE] " } 'warn' { "[ATEN$([char]0x00C7)$([char]0x00C3)O] " } default { "- " } }) + $_.Text }) -join "`n") }
+        if ($blocks.Count) {
+            Show-WSMessage -Message ($msg + "`n`nResolva os itens marcados com IMPEDE antes de atualizar.") -Title "Atualizar o Windows" -Icon Warning | Out-Null
+            return
+        }
+        if ($warns | Where-Object { $_.Text -match 'Corrigir inicializa' }) {
+            if (Confirm-WSAction -Message ($msg + "`n`nCorrigir a inicializa$([char]0x00E7)$([char]0x00E3)o agora (recomendado) antes de atualizar?") -Title "Atualizar o Windows") { Start-WSBootRepair; return }
+        }
         if (-not (Confirm-WSAction -Message ($msg + "`n`nContinuar?") -Title "Atualizar o Windows")) { return }
-        Start-WSJob -Name "Baixando o Assistente de Instala$([char]0x00E7)$([char]0x00E3)o do Windows" -ScriptBlock { Start-WSWindowsUpgradeAssistant } -OnComplete {
+        Start-WSJob -Name "Baixando o Assistente de Instala$([char]0x00E7)$([char]0x00E3)o do Windows" -ScriptBlock { New-WSRestorePoint -Description "Antes do upgrade do Windows (WINSPEED)"; Start-WSWindowsUpgradeAssistant } -OnComplete {
             Show-WSMessage -Message "O Assistente de Instala$([char]0x00E7)$([char]0x00E3)o do Windows foi aberto. Siga as telas dele; voc$([char]0x00EA) pode continuar usando o PC enquanto ele baixa." -Title "Atualizar o Windows" | Out-Null
         } | Out-Null
         return
@@ -6051,6 +6737,7 @@ function Build-WSRepairPage {
         @{ T = "Sincronizar o rel$([char]0x00F3)gio"; D = "Usa os servidores do NTP.br"; I = 0xE823; A = 'Ntp' },
         @{ T = "Criar ponto de restaura$([char]0x00E7)$([char]0x00E3)o"; D = "C$([char]0x00F3)pia de seguran$([char]0x00E7)a das configura$([char]0x00E7)$([char]0x00F5)es"; I = 0xE777; A = 'Restore' },
         @{ T = "Restaurar o sistema"; D = "Volta para um ponto de restaura$([char]0x00E7)$([char]0x00E3)o"; I = 0xE7A7; A = 'Rstrui' },
+        @{ T = "Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o"; D = "Grava o boot no disco do Windows (erros 0xc00000e9 / 0xc000000e)"; I = 0xE7E8; A = 'BootFix' },
         @{ T = "Ativar servidor SSH"; D = "Acesso remoto seguro pelo OpenSSH"; I = 0xE756; A = 'SSH' },
         @{ T = "Login autom$([char]0x00E1)tico"; D = "Autologon da Sysinternals"; I = 0xE77B; A = 'Autologon' },
         @{ T = "O&O ShutUp10++"; D = "Ajustes finos de privacidade"; I = 0xE72E; A = 'OOSU' },
@@ -6092,9 +6779,31 @@ function Build-WSRepairPage {
     [void]$body.Children.Add($panels)
 }
 
+function Start-WSBootRepair {
+    $lay = $null
+    try { $lay = Get-WSBootLayout } catch { }
+    $where = if ($lay) { "Windows no disco $($lay.WindowsDisk) ($($lay.WindowsDiskName)); inicializa$([char]0x00E7)$([char]0x00E3)o atual no disco $($lay.BootDisk) ($($lay.BootDiskName)); modo " + $(if ($lay.Uefi) { 'UEFI' } else { 'Legacy' }) + "." } else { '' }
+    if (-not (Confirm-WSAction -Message "Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o grava os arquivos de boot no pr$([char]0x00F3)prio disco do Windows (bcdboot), para o PC ligar mesmo que outro disco falhe ou seja removido. Resolve os erros 0xc00000e9 e 0xc000000e causados por boot em outro disco.`n`n$where`n`nContinuar?" -Title "Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o")) { return }
+    Start-WSJob -Name "Corrigindo a inicializa$([char]0x00E7)$([char]0x00E3)o" -ScriptBlock { New-WSRestorePoint -Description "Antes de corrigir a inicializa$([char]0x00E7)$([char]0x00E3)o (WINSPEED)"; Repair-WSBoot } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['BootFixed'] })[-1]
+        if (-not $r) { return }
+        if ($r.NeedShrink) {
+            if (Confirm-WSAction -Message (($r.Steps -join "`n") + "`n`nO WINSPEED pode encolher o $env:SystemDrive em 500 MB e criar a parti$([char]0x00E7)$([char]0x00E3)o EFI. Seus arquivos n$([char]0x00E3)o s$([char]0x00E3)o apagados. Continuar?") -Title "Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o") {
+                Start-WSJob -Name "Criando a parti$([char]0x00E7)$([char]0x00E3)o de inicializa$([char]0x00E7)$([char]0x00E3)o" -ScriptBlock { Repair-WSBoot -AllowShrink } -OnComplete {
+                    $r2 = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['BootFixed'] })[-1]
+                    if ($r2) { Show-WSMessage -Message (($r2.Steps | ForEach-Object { "- $_" }) -join "`n") -Title "Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o" | Out-Null }
+                } | Out-Null
+            }
+            return
+        }
+        Show-WSMessage -Message (($r.Steps | ForEach-Object { "- $_" }) -join "`n") -Title "Corrigir inicializa$([char]0x00E7)$([char]0x00E3)o" -Icon $(if ($r.BootFixed) { 'Information' } else { 'Warning' }) | Out-Null
+    } | Out-Null
+}
+
 function Invoke-WSRepairAction {
     param([string]$Action)
     switch ($Action) {
+        'BootFix' { Start-WSBootRepair }
         'SystemRepair' {
             if (Confirm-WSAction -Message "O reparo pode levar de 10 a 30 minutos. Deseja come$([char]0x00E7)ar agora?" -Title "Reparar o sistema") {
                 Start-WSJob -Name "Reparando o sistema" -ScriptBlock { Invoke-WSSystemRepair } | Out-Null
@@ -6929,6 +7638,7 @@ function Build-WSDriversPage {
                     }
                 } | Out-Null
             }))
+    [void]$actions.Children.Add((New-WSButton -Text "Backup completo" -Icon 0xE78C -ToolTip "Drivers + dados da BIOS + chave do Windows + inicializa$([char]0x00E7)$([char]0x00E3)o" -OnClick { Start-WSFullBackup }))
     [void]$actions.Children.Add((New-WSButton -Text "Restaurar backup" -Icon 0xE777 -OnClick {
                 $folder = Select-WSFolder -Description "Escolha a pasta do backup dos drivers" -Start ([Environment]::GetFolderPath('MyDocuments'))
                 if (-not $folder) { return }
@@ -6968,6 +7678,24 @@ function Build-WSDriversPage {
     $sync.UI.DriverInstallButton.HorizontalAlignment = 'Left'
     $sync.UI.DriverInstallButton.Visibility = 'Collapsed'
     [void]$body.Children.Add($sync.UI.DriverInstallButton)
+
+    [void]$body.Children.Add((New-WSSectionHeader -Title "BIOS / UEFI" -Subtitle "Vers$([char]0x00E3)o da BIOS da placa-m$([char]0x00E3)e, procura de atualiza$([char]0x00E7)$([char]0x00E3)o e backup completo (drivers + dados da BIOS) para reinstalar depois de formatar." -Icon 0xE977))
+    $bc = New-WSCard
+    $bs = New-WSStack
+    $sync.UI.BiosText = New-WSText -Text "Lendo a BIOS..." -Size 13 -Weight SemiBold -Wrap
+    [void]$bs.Children.Add($sync.UI.BiosText)
+    $sync.UI.BiosNote = New-WSText -Text "" -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,10'
+    [void]$bs.Children.Add($sync.UI.BiosNote)
+    $br = New-WSWrap
+    [void]$br.Children.Add((New-WSButton -Text "Procurar atualiza$([char]0x00E7)$([char]0x00E3)o da BIOS" -Icon 0xE895 -Kind Primary -OnClick { Start-WSBiosCheck }))
+    [void]$br.Children.Add((New-WSButton -Text "Site do fabricante" -Icon 0xE774 -OnClick {
+                if ($sync.BiosSupportUrl) { Start-Process $sync.BiosSupportUrl } else { Start-WSBiosCheck }
+            }))
+    [void]$br.Children.Add((New-WSButton -Text "Backup completo (drivers + BIOS)" -Icon 0xE78C -ToolTip "Todos os drivers, dados da BIOS e da placa, chave do Windows gravada na placa, configura$([char]0x00E7)$([char]0x00E3)o de inicializa$([char]0x00E7)$([char]0x00E3)o e lista de dispositivos" -OnClick { Start-WSFullBackup }))
+    [void]$bs.Children.Add($br)
+    $bc.Child = $bs
+    [void]$body.Children.Add($bc)
+    Update-WSBiosInfo
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Ferramentas dos fabricantes" -Subtitle "Para placa de v$([char]0x00ED)deo, o driver do fabricante costuma ser mais novo que o do Windows Update." -Icon 0xE7F4))
     $wrap = New-WSWrap
@@ -7433,17 +8161,36 @@ function New-WSDiskCard {
         $row++
     }
     [void]$s.Children.Add($g)
+    if ($Disk.Smart -and @($Disk.Smart.Keys).Count) {
+        [void]$s.Children.Add((New-WSText -Text "Atributos SMART" -Size 12 -Weight SemiBold -Margin '0,8,0,2'))
+        $g2 = New-Object System.Windows.Controls.Grid
+        $d0 = New-Object System.Windows.Controls.ColumnDefinition; $d0.Width = [System.Windows.GridLength]::Auto
+        $d1 = New-Object System.Windows.Controls.ColumnDefinition; $d1.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+        [void]$g2.ColumnDefinitions.Add($d0); [void]$g2.ColumnDefinitions.Add($d1)
+        $r2 = 0
+        foreach ($k in $Disk.Smart.Keys) {
+            $rd = New-Object System.Windows.Controls.RowDefinition; $rd.Height = [System.Windows.GridLength]::Auto
+            [void]$g2.RowDefinitions.Add($rd)
+            $val = [string]$Disk.Smart[$k]
+            $bad = ($k -match 'realocados|pendentes|incorrig|cabo|relatados') -and $val -ne '0'
+            $kt = New-WSText -Text $k -Size 12 -Brush SubTextBrush -Margin '0,1,16,1'
+            [System.Windows.Controls.Grid]::SetRow($kt, $r2); [void]$g2.Children.Add($kt)
+            $vt = New-WSText -Text $val -Size 12 -Weight SemiBold -Brush $(if ($bad) { 'WarningBrush' } else { 'TextBrush' }) -Margin '0,1,0,1'
+            [System.Windows.Controls.Grid]::SetRow($vt, $r2); [System.Windows.Controls.Grid]::SetColumn($vt, 1); [void]$g2.Children.Add($vt)
+            $r2++
+        }
+        [void]$s.Children.Add($g2)
+    }
     if ($Disk.Errors -gt 0) {
         $note = "O contador de erros $([char]0x00E9) gravado pelo pr$([char]0x00F3)prio disco e nunca volta a zero, mesmo depois de corrigir."
         if ($Disk.Trend) { $note += " Neste PC: $($Disk.Trend)." } else { $note += " O WINSPEED passa a acompanhar e avisa se ele subir." }
         [void]$s.Children.Add((New-WSText -Text $note -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,8,0,0'))
     }
-    if ($Disk.State -ne 'ok') {
-        $tip = if ($Disk.Media -match 'SSD') { "SSD" } else { "HD" }
-        $warn = "Fa$([char]0x00E7)a backup dos arquivos deste disco agora. Erros de leitura indicam setores com defeito f$([char]0x00ED)sico: o chkdsk isola os setores e recupera o que der, mas nenhum programa conserta o $tip. Se os erros continuarem subindo, troque o disco."
+    if ($Disk.State -ne 'ok' -or @($Disk.Diagnosis).Count -gt 1) {
+        $warn = if (@($Disk.Diagnosis).Count) { "Diagn$([char]0x00F3)stico:`n" + ((@($Disk.Diagnosis) | ForEach-Object { "- $_" }) -join "`n") } else { "Fa$([char]0x00E7)a backup dos arquivos deste disco." }
         $wb = New-Object System.Windows.Controls.Border
         $wb.CornerRadius = 8; $wb.Padding = '12,9'; $wb.Margin = '0,10,0,0'; $wb.BorderThickness = 1
-        $wb.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $brush)
+        $wb.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $(if ($Disk.State -eq 'ok') { 'SubTextBrush' } else { $brush }))
         $wb.Child = (New-WSText -Text $warn -Size 12 -Wrap)
         [void]$s.Children.Add($wb)
     }
@@ -7467,6 +8214,7 @@ function New-WSDiskCard {
     [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados leg$([char]0x00ED)veis (demora horas em HDs grandes)" 'Secondary'))
     [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimiza$([char]0x00E7)$([char]0x00E3)o do Windows: TRIM no SSD, desfragmenta$([char]0x00E7)$([char]0x00E3)o no HD" 'Secondary'))
     if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
+    [void]$acts.Children.Add((& $mk "Clonar disco inteiro" 0xE8C8 'Clone' "Copia o disco todo, setor por setor (parti$([char]0x00E7)$([char]0x00F5)es, Windows e arquivos), para outro disco do mesmo tamanho ou maior" $(if ($risk) { 'Primary' } else { 'Secondary' })))
     [void]$s.Children.Add($acts)
     $card.Child = $s
     return $card
@@ -7519,6 +8267,33 @@ function Start-WSDiskAction {
                 if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Otimizar disco" | Out-Null }
             } | Out-Null
         }
+        'Clone' {
+            $targets = @(Get-WSCloneTargets -Source $Disk.Number)
+            $ok = @($targets | Where-Object { -not $_.Blocked })
+            if ($ok.Count -eq 0) {
+                $why = if ($targets.Count) { "`n`n" + (($targets | ForEach-Object { "- Disco $($_.Number) $($_.Name) ($($_.SizeGB) GB): $($_.Blocked)" }) -join "`n") } else { '' }
+                Show-WSMessage -Message "N$([char]0x00E3)o h$([char]0x00E1) outro disco que possa receber o clone. Conecte um disco do mesmo tamanho ou maior que $($Disk.SizeGB) GB (interno ou externo USB).$why" -Title "Clonar disco" -Icon Warning | Out-Null
+                return
+            }
+            $items = @($targets | ForEach-Object { "Disco $($_.Number): $($_.Name)  |  $($_.SizeGB) GB" + $(if ($_.Letters) { "  |  $($_.Letters)" } else { '' }) + $(if ($_.Blocked) { "  (n$([char]0x00E3)o pode: $($_.Blocked))" } else { '' }) })
+            $pick = Select-WSListItem -Title "Clonar $($Disk.Name)" -Message "Escolha o disco que vai RECEBER a c$([char]0x00F3)pia. Tudo o que estiver nele ser$([char]0x00E1) apagado." -Items $items
+            if ($null -eq $pick) { return }
+            $t = $targets[$pick]
+            if ($t.Blocked) { Show-WSMessage -Message "Esse disco n$([char]0x00E3)o pode receber o clone: $($t.Blocked)." -Title "Clonar disco" -Icon Warning | Out-Null; return }
+            $extra = if ($Disk.IsSystem) { "`n`nA origem $([char]0x00E9) o disco do Windows em uso: feche todos os programas antes. No primeiro in$([char]0x00ED)cio pelo disco novo o Windows pode rodar uma verifica$([char]0x00E7)$([char]0x00E3)o r$([char]0x00E1)pida." } else { "`n`nDurante a c$([char]0x00F3)pia o disco de origem fica indispon$([char]0x00ED)vel ($vols)." }
+            if (-not (Confirm-WSAction -Message "TODOS OS DADOS do disco $($t.Number) ($($t.Name), $($t.SizeGB) GB$(if ($t.Letters) { ", unidades $($t.Letters)" })) ser$([char]0x00E3)o APAGADOS e substitu$([char]0x00ED)dos pela c$([char]0x00F3)pia de:`n$($Disk.Name) ($($Disk.SizeGB) GB).$extra`n`nContinuar?" -Title "Clonar disco")) { return }
+            if (-not (Confirm-WSAction -Message "$([char]0x00DA)ltima confirma$([char]0x00E7)$([char]0x00E3)o: apagar o disco $($t.Number) ($($t.Name)) e clonar agora?" -Title "Clonar disco")) { return }
+            Start-WSJob -Name "Clonando $name para o disco $($t.Number)" -Arguments @{ S = $Disk.Number; T = $t.Number } -ScriptBlock { param($S, $T) Invoke-WSDiskClone -Source $S -Target $T } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['CloneOk'] })[-1]
+                if (-not $r) { return }
+                if ($r.CloneOk) {
+                    $bad = if ($r.BadMB -gt 0) { "`n`nAten$([char]0x00E7)$([char]0x00E3)o: $($r.BadMB) MB n$([char]0x00E3)o puderam ser lidos na origem (setores com defeito) e foram gravados como zeros. Rode Corrigir erros no disco novo." } else { "`n`nNenhum setor ileg$([char]0x00ED)vel." }
+                    Show-WSMessage -Message "Clone conclu$([char]0x00ED)do em $($r.Minutes) min.$bad`n`nO disco novo ficou desligado no Windows para n$([char]0x00E3)o conflitar com o original (os dois t$([char]0x00EA)m a mesma identifica$([char]0x00E7)$([char]0x00E3)o). Para usar: desligue o PC, troque o disco antigo pelo novo (ou desconecte o antigo) e ligue. Se o disco novo for maior, aumente a parti$([char]0x00E7)$([char]0x00E3)o em Gerenciamento de disco." -Title "Clonar disco" | Out-Null
+                } else {
+                    Show-WSMessage -Message "O clone n$([char]0x00E3)o terminou: $($r.CloneError)" -Title "Clonar disco" -Icon Error | Out-Null
+                }
+            } | Out-Null
+        }
         'Backup' {
             $what = if ($Disk.IsSystem) { "a pasta Usu$([char]0x00E1)rios (documentos, fotos, $([char]0x00E1)rea de trabalho) e as outras parti$([char]0x00E7)$([char]0x00F5)es" } else { "todas as parti$([char]0x00E7)$([char]0x00F5)es ($vols)" }
             Show-WSMessage -Message "Escolha uma pasta em OUTRO disco (um HD externo, pendrive ou outro SSD) para receber a c$([char]0x00F3)pia de $what." -Title "Copiar arquivos" | Out-Null
@@ -7561,6 +8336,12 @@ function Update-WSHardwarePage {
             $i = 1
             foreach ($m in @($hw.RAMModules)) { $ram["Pente $i"] = (@($m.Size, $m.Speed, $m.Maker, $m.Part, $(if ($m.Slot) { "($($m.Slot))" })) | Where-Object { $_ }) -join '  '; $i++ }
             [void]$g.Children.Add((New-WSKeyValueCard -Title "Mem$([char]0x00F3)ria RAM" -Icon 0xE964 -Data $ram))
+            if (@($hw.MemTop).Count) {
+                $top = [ordered]@{}
+                $i = 1
+                foreach ($m in @($hw.MemTop)) { $top["$i. $($m.Name)"] = Format-WSSize $m.Bytes; $i++ }
+                [void]$g.Children.Add((New-WSKeyValueCard -Title "Quem est$([char]0x00E1) usando a mem$([char]0x00F3)ria (maior para menor)" -Icon 0xE964 -Data $top))
+            }
         }
         if ($hw.Board) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Placa-m$([char]0x00E3)e e BIOS" -Icon 0xE977 -Data $hw.Board)) }
         foreach ($v in @($hw.GPU)) {
@@ -7621,6 +8402,48 @@ function Build-WSHardwarePage {
     $sync.UI.HwInfo = New-WSStack
     [void]$body.Children.Add($sync.UI.HwInfo)
     Update-WSHardwarePage
+}
+
+
+function Update-WSBiosInfo {
+    Start-WSJob -Background -Name "Lendo a BIOS" -ScriptBlock { Get-WSBiosInfo } -OnComplete {
+        $b = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Version'] })[-1]
+        if (-not $b -or -not $sync.UI.BiosText) { return }
+        $sync.UI.BiosText.Text = "$($b.Vendor) $($b.Model): BIOS $($b.Version)" + $(if ($b.Date) { " de $($b.Date)" } else { '' })
+        $age = if ($b.AgeYears -ge 3) { "BIOS com $($b.AgeYears) anos: vale conferir se h$([char]0x00E1) vers$([char]0x00E3)o nova (corre$([char]0x00E7)$([char]0x00F5)es de seguran$([char]0x00E7)a, compatibilidade com mem$([char]0x00F3)rias e processadores)." } elseif ($b.AgeYears) { "BIOS com $($b.AgeYears) ano(s)." } else { '' }
+        $sync.UI.BiosNote.Text = ("Modo de inicializa$([char]0x00E7)$([char]0x00E3)o: " + $(if ($b.Firmware -eq 'UEFI') { 'UEFI' } else { 'Legacy (BIOS antiga)' }) + ". " + $age).Trim()
+    } | Out-Null
+}
+
+function Start-WSBiosCheck {
+    Start-WSJob -Name "Procurando atualiza$([char]0x00E7)$([char]0x00E3)o da BIOS" -ScriptBlock { Find-WSBiosUpdate } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['SupportUrl'] })[-1]
+        if (-not $r) { return }
+        $sync.BiosSupportUrl = $r.SupportUrl
+        $b = $r.BiosInfo
+        $msg = "Placa: $($b.Board)`nBIOS atual: $($b.Version)" + $(if ($b.Date) { " de $($b.Date)" } else { '' }) + "`n`n"
+        if ($r.CatalogDriver) {
+            $msg += "O Windows Update tem uma BIOS/UEFI mais nova: $($r.CatalogDriver.Title) (vers$([char]0x00E3)o $($r.CatalogDriver.Version)). Ela $([char]0x00E9) instalada pelo Windows Update no pr$([char]0x00F3)ximo rein$([char]0x00ED)cio (v$([char]0x00E1) em Atualiza$([char]0x00E7)$([char]0x00F5)es > Procurar).`n`n"
+        } else {
+            $msg += "$($r.Note)`n`n"
+        }
+        $msg += "Compare a vers$([char]0x00E3)o acima com a mais nova no site oficial. Para atualizar use $($r.Tool).`n`nCuidados: n$([char]0x00E3)o desligue o PC durante a atualiza$([char]0x00E7)$([char]0x00E3)o, use nobreak se tiver, e n$([char]0x00E3)o atualize em notebook sem o carregador.`n`nAbrir a p$([char]0x00E1)gina oficial do fabricante agora?"
+        if (Confirm-WSAction -Message $msg -Title "Atualiza$([char]0x00E7)$([char]0x00E3)o da BIOS") { Start-Process $r.SupportUrl }
+    } | Out-Null
+}
+
+function Start-WSFullBackup {
+    $start = [Environment]::GetFolderPath('MyDocuments')
+    $folder = Select-WSFolder -Description "Escolha onde salvar o backup completo (de prefer$([char]0x00EA)ncia um pendrive ou outro disco)" -Start $start
+    if (-not $folder) { return }
+    $dest = Join-Path $folder ("Backup_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+    Start-WSJob -Name "Fazendo backup completo" -Arguments @{ Destination = $dest } -ScriptBlock { param($Destination) Backup-WSFullSystem -Destination $Destination } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['FullPath'] })[-1]
+        if ($r) {
+            $k = if ($r.HasKey) { "`n- a chave do Windows gravada na placa" } else { '' }
+            Show-WSMessage -Message "Backup salvo em:`n$($r.FullPath)`n`n- $($r.DriverCount) drivers (pasta Drivers)`n- dados da BIOS e da placa-m$([char]0x00E3)e$k`n- configura$([char]0x00E7)$([char]0x00E3)o de inicializa$([char]0x00E7)$([char]0x00E3)o (BCD)`n- lista de todos os dispositivos`n`nO arquivo do chip da BIOS n$([char]0x00E3)o pode ser lido com seguran$([char]0x00E7)a pelo Windows; se precisar, o site do fabricante tem a BIOS original. Veja LEIA-ME.txt." -Title "Backup completo" | Out-Null
+        }
+    } | Out-Null
 }
 
 #endregion
