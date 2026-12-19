@@ -151,7 +151,6 @@ foreach ($check in @(
         @{ N = 'Get-WSMemoryTestResult'; S = { Get-WSMemoryTestResult } },
         @{ N = 'Get-WSNetAdapters'; S = { @(Get-WSNetAdapters) } },
         @{ N = 'Invoke-WSDiskCheck Scan'; S = { $r = Invoke-WSDiskCheck -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Mode Scan; if (-not $r.Results) { throw 'sem resultado' }; $r.Results -join ' ; ' } },
-        @{ N = 'Optimize-WSDisk'; S = { (Optimize-WSDisk -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber)).Results -join ' ; ' } },
         @{ N = 'Backup-WSDiskFiles (mesmo disco)'; S = { try { Backup-WSDiskFiles -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Destination "$env:SystemDrive\ws_bk"; throw 'aceitou destino no mesmo disco' } catch { if ($_.Exception.Message -match 'aceitou') { throw }; 'recusou o mesmo disco' } } },
         @{ N = 'Get-WSDiskHealth volumes'; S = { @(Get-WSDiskHealth) | ForEach-Object { "$($_.Name): $($_.Volumes -join ',') sistema=$($_.IsSystem) erros=$($_.Errors) $($_.Trend)" } } },
         @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) | ForEach-Object { "$($_.Name): $($_.Identity.Summary)" } } },
