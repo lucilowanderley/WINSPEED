@@ -231,6 +231,27 @@ try {
 finally { ${function:Show-WSMessage} = $origMsg }
 $sync.UI.NavHome.IsChecked = $true
 
+# Instalacao de dispositivo proibida por politica (codigo 28)
+try {
+    $rk = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+    New-Item -Path "$rk\DenyDeviceIDs" -Force | Out-Null
+    Set-ItemProperty $rk -Name DenyDeviceIDs -Value 1 -Type DWord
+    Set-ItemProperty "$rk\DenyDeviceIDs" -Name 1 -Value 'SWC\WS_TESTE_VOICECLARITY' -Type String
+    Set-ItemProperty "$rk\DenyDeviceIDs" -Name 2 -Value 'USB\VID_FFFF' -Type String
+    $b = Get-WSDeviceInstallBlock -InstanceId 'SWD\X\1' -HardwareIds @('SWC\WS_TESTE_VOICECLARITY')
+    $b2 = Get-WSDeviceInstallBlock -InstanceId 'SWD\Y\1' -HardwareIds @('SWC\OUTRO')
+    Write-Host "Politica: bloqueado=$($b.Blocked) ($($b.Reasons -join ';')) outro=$($b2.Blocked)"
+    if (-not $b.Blocked -or $b2.Blocked) { $failures.Add('Get-WSDeviceInstallBlock errado') }
+    $bak = Clear-WSDeviceInstallBlock -Block $b -InstanceId 'SWD\X\1' -HardwareIds @('SWC\WS_TESTE_VOICECLARITY')
+    $left = @(Get-WSPolicyList 'DenyDeviceIDs')
+    Write-Host "Depois de liberar: $($left -join ',') backup=$(Test-Path $bak)"
+    if ($left -contains 'SWC\WS_TESTE_VOICECLARITY' -or $left -notcontains 'USB\VID_FFFF' -or -not (Test-Path $bak)) { $failures.Add('Clear-WSDeviceInstallBlock errado') }
+    $any = Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -like 'PCI\*' } | Select-Object -First 1
+    $si = Get-WSSetupApiInfo -InstanceId $any.PNPDeviceID
+    Write-Host "SetupApi $($any.PNPDeviceID): driver=$($si.DriverName) inf=$($si.Inf) politica=$($si.PolicyBlocked)"
+} catch { $failures.Add("Politica de dispositivos: $($_.Exception.Message)") }
+finally { Remove-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall' -Recurse -Force -ErrorAction SilentlyContinue }
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true

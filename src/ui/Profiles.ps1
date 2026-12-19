@@ -33,7 +33,8 @@ function Set-WSTweakMarkers {
     param($States)
     if (-not $States -or -not $sync.Markers -or -not $sync.Markers['tweaks']) { return }
     foreach ($k in $sync.Markers['tweaks'].Keys) {
-        switch ([string]$States[$k]) {
+        $v = if ($k -eq 'TweakRestorePoint') { '' } else { [string]$States[$k] }
+        switch ($v) {
             'aplicado' { Set-WSMarker $sync.Markers['tweaks'][$k] "Já aplicado" 'SuccessBrush' }
             'parcial' { Set-WSMarker $sync.Markers['tweaks'][$k] "Parcial" 'WarningBrush' }
             'nao' { Set-WSMarker $sync.Markers['tweaks'][$k] "Não aplicado" 'SubTextBrush' }

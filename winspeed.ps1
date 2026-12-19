@@ -914,7 +914,26 @@ function Get-WSProblemDevices {
         $o | Add-Member -NotePropertyName HardwareIds -NotePropertyValue ([string[]]@($d.HardwareID))
         $o | Add-Member -NotePropertyName Missing -NotePropertyValue ($code -eq 28)
         $o | Add-Member -NotePropertyName Identity -NotePropertyValue $id
-        $o | Add-Member -NotePropertyName Advice -NotePropertyValue (Get-WSDeviceAdvice -Code $code -Usb:($id.Bus -eq 'USB'))
+        $advice = Get-WSDeviceAdvice -Code $code -Usb:($id.Bus -eq 'USB')
+        $block = $null; $setup = $null
+        if ($code -eq 28) {
+            $block = Get-WSDeviceInstallBlock -InstanceId ([string]$d.PNPDeviceID) -HardwareIds @($d.HardwareID) -ClassGuid ([string]$d.ClassGuid)
+            $setup = Get-WSSetupApiInfo -InstanceId ([string]$d.PNPDeviceID)
+            if ($setup.DriverName) {
+                $extra = "o Windows reconhece como '$($setup.DriverName)'" + $(if ($setup.Inf) { " ($($setup.Inf))" } else { '' })
+                $id.Summary = if ($id.Summary) { "$($id.Summary); $extra" } else { $extra.Substring(0, 1).ToUpper() + $extra.Substring(1) }
+                if (-not $id.SearchText -or $id.SearchText -eq [string]$d.PNPDeviceID) { $id.SearchText = $setup.DriverName }
+            }
+            if ($block.Blocked) {
+                $advice = "A instala$([char]0x00E7)$([char]0x00E3)o est$([char]0x00E1) proibida por uma pol$([char]0x00ED)tica do Windows: " + ($block.Reasons -join '; ') + ". O reparo salva uma c$([char]0x00F3)pia da pol$([char]0x00ED)tica, libera s$([char]0x00F3) este aparelho e instala o driver."
+            } elseif ($setup.PolicyBlocked) {
+                $advice = "O Windows registrou que a instala$([char]0x00E7)$([char]0x00E3)o foi barrada por pol$([char]0x00ED)tica, mas nenhuma restri$([char]0x00E7)$([char]0x00E3)o local foi encontrada; pode vir da empresa (dom$([char]0x00ED)nio/Intune) ou de outro otimizador. O reparo tenta reinstalar e mostra o que encontrar."
+            }
+        }
+        $o | Add-Member -NotePropertyName Advice -NotePropertyValue $advice
+        $o | Add-Member -NotePropertyName PolicyBlock -NotePropertyValue $block
+        $o | Add-Member -NotePropertyName DriverName -NotePropertyValue $(if ($setup) { $setup.DriverName } else { $null })
+        $o | Add-Member -NotePropertyName ClassGuid -NotePropertyValue ([string]$d.ClassGuid)
         $o
     }
 }
@@ -1084,6 +1103,23 @@ function Repair-WSDevice {
     if ($code -eq 14) { $sync.RestartNeeded = $true; $steps.Add("O Windows pede para reiniciar o computador."); }
     if ($code -eq 29) { $steps.Add("O dispositivo est$([char]0x00E1) desligado na BIOS/UEFI. Ative-o na configura$([char]0x00E7)$([char]0x00E3)o da placa-m$([char]0x00E3)e.") }
     if ($code -in 14, 29) { return [pscustomobject]@{ Fixed = $false; Code = $code; Steps = [string[]]$steps } }
+
+    if ($code -eq 28) {
+        $dev = Get-CimInstance Win32_PnPEntity -Filter ("PNPDeviceID='{0}'" -f ($InstanceId -replace '\\', '\\')) -ErrorAction SilentlyContinue
+        $classGuid = if ($dev) { [string]$dev.ClassGuid } else { '' }
+        $ids = if ($HardwareIds) { $HardwareIds } elseif ($dev) { [string[]]@($dev.HardwareID) } else { @() }
+        $block = Get-WSDeviceInstallBlock -InstanceId $InstanceId -HardwareIds $ids -ClassGuid $classGuid
+        if ($block.Blocked) {
+            Set-WSStatus -Text "Liberando a pol$([char]0x00ED)tica de instala$([char]0x00E7)$([char]0x00E3)o" -Percent 15
+            $bak = Clear-WSDeviceInstallBlock -Block $block -InstanceId $InstanceId -HardwareIds $ids -ClassGuid $classGuid
+            $steps.Add("Pol$([char]0x00ED)tica que proibia a instala$([char]0x00E7)$([char]0x00E3)o liberada (" + ($block.Reasons -join '; ') + "). C$([char]0x00F3)pia da pol$([char]0x00ED)tica original: $bak")
+            & pnputil.exe /scan-devices 2>&1 | Out-Null
+            Start-Sleep -Seconds 5
+            $code = Get-WSDeviceErrorCode -InstanceId $InstanceId
+        } elseif ((Get-WSSetupApiInfo -InstanceId $InstanceId).PolicyBlocked) {
+            $steps.Add("O Windows barrou a instala$([char]0x00E7)$([char]0x00E3)o por pol$([char]0x00ED)tica, mas n$([char]0x00E3)o h$([char]0x00E1) restri$([char]0x00E7)$([char]0x00E3)o local neste PC. Se o PC $([char]0x00E9) de empresa, a regra vem do dom$([char]0x00ED)nio/Intune; sen$([char]0x00E3)o, veja em gpedit.msc > Configura$([char]0x00E7)$([char]0x00E3)o do Computador > Modelos Administrativos > Sistema > Instala$([char]0x00E7)$([char]0x00E3)o de Dispositivo > Restri$([char]0x00E7)$([char]0x00F5)es.")
+        }
+    }
 
     if ($code -eq 22) {
         Set-WSStatus -Text "Reativando $label" -Percent 20
@@ -1559,6 +1595,111 @@ function Update-WSDeviceScan {
         return
     }
     Write-WSLog "Verifica$([char]0x00E7)$([char]0x00E3)o de hardware conclu$([char]0x00ED)da." -Level OK
+}
+
+# ---------------------------------------------------------------------------
+#  Instalacao proibida pela politica do sistema (codigo 28)
+# ---------------------------------------------------------------------------
+
+$WSDeviceRestrictionsKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+
+function Get-WSPolicyList {
+    param([string]$Name)
+    $k = Join-Path $WSDeviceRestrictionsKey $Name
+    if (-not (Test-Path $k)) { return @() }
+    $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+    return @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [string]$_.Value } | Where-Object { $_ })
+}
+
+function Get-WSDeviceInstallBlock {
+    <#
+    .SYNOPSIS
+        Diz se as politicas de "Restricoes de instalacao de dispositivo" impedem este aparelho
+        e por que (DenyAll, DenyUnspecified, lista de IDs, classe ou instancia).
+    #>
+    param([string]$InstanceId, [string[]]$HardwareIds, [string]$ClassGuid)
+    $reasons = New-Object System.Collections.Generic.List[string]
+    $fixes = New-Object System.Collections.Generic.List[string]
+    if (Test-Path $WSDeviceRestrictionsKey) {
+        $r = Get-ItemProperty -Path $WSDeviceRestrictionsKey -ErrorAction SilentlyContinue
+        $ids = @($HardwareIds | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
+        $match = { param($list) @($list | Where-Object { $ids -contains $_.ToUpperInvariant() -or ($InstanceId -and $_ -ieq $InstanceId) -or ($ClassGuid -and $_ -ieq $ClassGuid) }) }
+        if ($r.DenyAll -eq 1) { $reasons.Add("a pol$([char]0x00ED)tica 'Impedir a instala$([char]0x00E7)$([char]0x00E3)o de todos os dispositivos' est$([char]0x00E1) ligada"); $fixes.Add('DenyAll') }
+        if ($r.DenyUnspecified -eq 1) {
+            $allowed = @(& $match (Get-WSPolicyList 'AllowDeviceIDs')) + @(& $match (Get-WSPolicyList 'AllowDeviceClasses')) + @(& $match (Get-WSPolicyList 'AllowInstanceIDs'))
+            if ($allowed.Count -eq 0) { $reasons.Add("a pol$([char]0x00ED)tica 'Impedir dispositivos n$([char]0x00E3)o descritos por outras configura$([char]0x00E7)$([char]0x00F5)es' est$([char]0x00E1) ligada"); $fixes.Add('DenyUnspecified') }
+        }
+        foreach ($pair in @(@('DenyDeviceIDs', "o ID do aparelho est$([char]0x00E1) na lista de bloqueio"), @('DenyDeviceClasses', "a classe do aparelho est$([char]0x00E1) na lista de bloqueio"), @('DenyInstanceIDs', "este aparelho est$([char]0x00E1) na lista de bloqueio"))) {
+            if ($r.($pair[0]) -eq 1) {
+                $hit = @(& $match (Get-WSPolicyList $pair[0]))
+                if ($hit.Count) { $reasons.Add("$($pair[1]) ($($hit -join ', '))"); $fixes.Add($pair[0]) }
+            }
+        }
+    }
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty Blocked ($reasons.Count -gt 0)
+    $o | Add-Member NoteProperty Reasons ([string[]]$reasons)
+    $o | Add-Member NoteProperty Fixes ([string[]]$fixes)
+    return $o
+}
+
+function Get-WSSetupApiInfo {
+    <#
+    .SYNOPSIS
+        Le o setupapi.dev.log: qual driver o Windows escolheu para o aparelho e se a
+        ultima tentativa foi barrada por politica.
+    #>
+    param([Parameter(Mandatory)][string]$InstanceId)
+    $log = Join-Path $env:windir 'INF\setupapi.dev.log'
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty DriverName $null
+    $o | Add-Member NoteProperty Inf $null
+    $o | Add-Member NoteProperty PolicyBlocked $false
+    if (-not (Test-Path $log)) { return $o }
+    try { $text = [IO.File]::ReadAllText($log) } catch { return $o }
+    $idx = $text.LastIndexOf($InstanceId, [StringComparison]::OrdinalIgnoreCase)
+    if ($idx -lt 0) { return $o }
+    $start = $text.LastIndexOf('>>>  [', $idx)
+    if ($start -lt 0) { $start = $idx }
+    $end = $text.IndexOf('<<<  [Exit status', $idx)
+    if ($end -lt 0) { $end = [Math]::Min($text.Length, $idx + 20000) }
+    $section = $text.Substring($start, $end - $start)
+    $m = [regex]::Matches($section, 'Description\s*-\s*\[([^\]]+)\]')
+    if ($m.Count) { $o.DriverName = $m[$m.Count - 1].Groups[1].Value.Trim() }
+    $m = [regex]::Matches($section, '(?i)\b(\w+\.inf)\b')
+    if ($m.Count) { $o.Inf = $m[$m.Count - 1].Groups[1].Value }
+    $o.PolicyBlocked = [bool]($section -match '(?i)(polic|0xe0000248|forbidden|prohibited)')
+    return $o
+}
+
+function Clear-WSDeviceInstallBlock {
+    <#
+    .SYNOPSIS
+        Faz backup da politica (.reg) e libera so o que impede este aparelho.
+    #>
+    param([Parameter(Mandatory)]$Block, [string]$InstanceId, [string[]]$HardwareIds, [string]$ClassGuid)
+    $ErrorActionPreference = 'Continue'
+    New-Item -Path $sync.dir -ItemType Directory -Force | Out-Null
+    $bak = Join-Path $sync.dir ("politica-dispositivos-{0}.reg" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    & reg.exe export 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions' "$bak" /y 2>&1 | Out-Null
+    $ids = @($HardwareIds | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
+    foreach ($f in $Block.Fixes) {
+        if ($f -in 'DenyAll', 'DenyUnspecified') {
+            Set-ItemProperty -Path $WSDeviceRestrictionsKey -Name $f -Value 0 -Type DWord
+            Write-WSLog "Pol$([char]0x00ED)tica $f desligada (backup em $bak)." -Level OK
+            continue
+        }
+        $k = Join-Path $WSDeviceRestrictionsKey $f
+        $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+        foreach ($prop in @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
+            $v = [string]$prop.Value
+            if ($ids -contains $v.ToUpperInvariant() -or ($InstanceId -and $v -ieq $InstanceId) -or ($ClassGuid -and $v -ieq $ClassGuid)) {
+                Remove-ItemProperty -Path $k -Name $prop.Name -ErrorAction SilentlyContinue
+                Write-WSLog "Removido da lista de bloqueio ${f}: $v (backup em $bak)" -Level OK
+            }
+        }
+    }
+    return $bak
 }
 
 #endregion
@@ -7520,7 +7661,8 @@ function Set-WSTweakMarkers {
     param($States)
     if (-not $States -or -not $sync.Markers -or -not $sync.Markers['tweaks']) { return }
     foreach ($k in $sync.Markers['tweaks'].Keys) {
-        switch ([string]$States[$k]) {
+        $v = if ($k -eq 'TweakRestorePoint') { '' } else { [string]$States[$k] }
+        switch ($v) {
             'aplicado' { Set-WSMarker $sync.Markers['tweaks'][$k] "J$([char]0x00E1) aplicado" 'SuccessBrush' }
             'parcial' { Set-WSMarker $sync.Markers['tweaks'][$k] "Parcial" 'WarningBrush' }
             'nao' { Set-WSMarker $sync.Markers['tweaks'][$k] "N$([char]0x00E3)o aplicado" 'SubTextBrush' }
