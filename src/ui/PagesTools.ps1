@@ -31,6 +31,9 @@ function Update-WSDriverProblems {
             }
             $web.Padding = '10,5'; $web.FontWeight = 'Normal'
             [void]$buttons.Children.Add($web)
+            $ign = New-WSButton -Text "Ignorar" -Icon 0xE7BA -Tag $d -Margin '0,6,0,0' -ToolTip "Remove o aviso deste dispositivo e para de mostrá-lo aqui" -OnClick { Start-WSIgnoreDevice -Device $this.Tag }
+            $ign.Padding = '10,5'; $ign.FontWeight = 'Normal'
+            [void]$buttons.Children.Add($ign)
             $row = New-WSListRow -Icon 0xE7BA -IconBrush $brush -Title $title -Detail $d.Message -Badge $cls -Right $buttons
             $text = $row.Child.Children[1]
             if ($d.Identity.Summary) { [void]$text.Children.Add((New-WSText -Text ("Identificado: " + $d.Identity.Summary) -Size 11.5 -Wrap -Margin '0,4,0,0')) }
@@ -39,6 +42,13 @@ function Update-WSDriverProblems {
             [void]$h.Children.Add($row)
         }
     } | Out-Null
+}
+
+function Start-WSIgnoreDevice {
+    param($Device)
+    $extra = if ($Device.SoftwareComponent) { "`n`nEste item não é uma peça do PC: é um componente de software que o Windows Update tenta instalar. Se o PC não for compatível, ele fica com código 28 sem causar nenhum problema." } else { '' }
+    if (-not (Confirm-WSAction -Message "Ignorar $($Device.Name)?`n`nO WINSPEED remove o dispositivo do Gerenciador de Dispositivos e para de avisar sobre ele. Se o Windows o recriar, ele continua oculto aqui. Dá para desfazer em Drivers > Mostrar ignorados.$extra" -Title "Ignorar dispositivo")) { return }
+    Start-WSJob -Name "Ignorando $($Device.Name)" -Arguments @{ Id = $Device.DeviceId; Name = $Device.Name } -ScriptBlock { param($Id, $Name) Add-WSIgnoredDevice -InstanceId $Id -Name $Name } -OnComplete { Update-WSDriverProblems } | Out-Null
 }
 
 function Start-WSDeviceRepair {
@@ -233,6 +243,11 @@ function Build-WSDriversPage {
                 } | Out-Null
             }))
     [void]$actions.Children.Add((New-WSButton -Text "Gerenciador de Dispositivos" -Icon 0xE7F8 -OnClick { Start-Process devmgmt.msc }))
+    [void]$actions.Children.Add((New-WSButton -Text "Mostrar ignorados" -Icon 0xE7B3 -ToolTip "Volta a mostrar os dispositivos que você mandou ignorar" -OnClick {
+                $n = @(Get-WSIgnoredDevices).Count
+                if ($n -eq 0) { Show-WSMessage -Message "Nenhum dispositivo ignorado." -Title "Dispositivos ignorados" | Out-Null; return }
+                if (Confirm-WSAction -Message "$n dispositivo(s) ignorado(s). Voltar a mostrar todos?" -Title "Dispositivos ignorados") { Clear-WSIgnoredDevices; Update-WSDriverProblems }
+            }))
     [void]$Page.Toolbar.Children.Add($actions)
     $sync.UI.DriverSummary = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '0,4,0,0'
     [void]$Page.Toolbar.Children.Add($sync.UI.DriverSummary)

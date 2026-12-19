@@ -58,11 +58,12 @@ function Get-WSDiskHealth {
         } catch { }
         $smart = $smartAll[[int]$d.DeviceId]
         $smartRows = [ordered]@{}
+        $smartNames = Get-WSSmartNames
         if ($smart) {
             foreach ($id in 5, 197, 198, 187, 199, 196, 177, 231, 233, 202, 169) {
                 if (-not $smart[$id]) { continue }
                 $a = $smart[$id]
-                $smartRows[$WSSmartNames[$id]] = if ($id -in 177, 231, 233, 202, 169) { "$($a.Current) (normalizado; bruto $($a.Raw))" } else { [string]$a.Raw }
+                $smartRows[$smartNames[$id]] = if ($id -in 177, 231, 233, 202, 169) { "$($a.Current) (normalizado; bruto $($a.Raw))" } else { [string]$a.Raw }
             }
         }
         $diskObj = [pscustomobject]@{ Media = $media; Life = $(if ($null -ne $wear) { 100 - $wear } else { $null }); Errors = $errors; Trend = $trend; Hours = $(if ($rc -and $rc.PowerOnHours) { [int64]$rc.PowerOnHours } else { 0 }); Temp = $temp; Health = $health }
@@ -488,13 +489,15 @@ function Backup-WSDiskFiles {
 #  Atributos SMART detalhados (discos SATA) e diagnostico especifico
 # ---------------------------------------------------------------------------
 
-$WSSmartNames = @{
+function Get-WSSmartNames {
+    return @{
     1 = "Taxa de erros de leitura"; 5 = "Setores realocados"; 9 = "Horas ligado"; 10 = "Repetições de giro"; 12 = "Ligações"
     171 = "Falhas de programação"; 172 = "Falhas de apagamento"; 177 = "Desgaste (nivelamento)"; 179 = "Blocos reserva usados"
     181 = "Falhas de programação"; 182 = "Falhas de apagamento"; 184 = "Erros ponta a ponta"; 187 = "Erros não corrigíveis relatados"
     188 = "Tempo esgotado de comando"; 194 = "Temperatura"; 196 = "Eventos de realocação"; 197 = "Setores pendentes"
     198 = "Setores incorrigíveis (offline)"; 199 = "Erros de transmissão (cabo SATA)"; 202 = "Vida útil usada"
     231 = "Vida útil restante (SSD)"; 233 = "Desgaste da memória (SSD)"; 169 = "Vida útil restante"
+    }
 }
 
 function Get-WSSmartAttributes {

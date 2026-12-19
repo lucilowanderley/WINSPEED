@@ -3,7 +3,7 @@
 #  e "Corrigir inicializacao" (bcdboot no proprio disco do Windows)
 # ============================================================================
 
-$WSEfiGuid = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+function Get-WSEfiGuid { '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' }
 
 function Get-WSBootLayout {
     <#
@@ -14,7 +14,7 @@ function Get-WSBootLayout {
     $winDisk = Get-Disk -Number $winPart.DiskNumber
     $uefi = ($env:firmware_type -eq 'UEFI')
     $all = @(Get-Partition -ErrorAction SilentlyContinue)
-    $boot = if ($uefi) { @($all | Where-Object { $_.GptType -eq $WSEfiGuid }) } else { @($all | Where-Object { $_.IsActive }) }
+    $boot = if ($uefi) { @($all | Where-Object { $_.GptType -eq (Get-WSEfiGuid) }) } else { @($all | Where-Object { $_.IsActive }) }
     # A particao que o Windows usou para iniciar (IsSystem) tem prioridade
     $sys = @($all | Where-Object { $_.IsSystem }) | Select-Object -First 1
     if (-not $sys) { $sys = $boot | Select-Object -First 1 }
@@ -85,7 +85,7 @@ function Repair-WSBoot {
             Set-WSStatus -Text "Criando a partição de inicialização" -Percent 30
             $cp = Get-Partition -DriveLetter $env:SystemDrive[0]
             Resize-Partition -DiskNumber $cp.DiskNumber -PartitionNumber $cp.PartitionNumber -Size ($cp.Size - 500MB) -ErrorAction Stop
-            $efi = New-Partition -DiskNumber $cp.DiskNumber -Size 300MB -GptType $WSEfiGuid -ErrorAction Stop
+            $efi = New-Partition -DiskNumber $cp.DiskNumber -Size 300MB -GptType (Get-WSEfiGuid) -ErrorAction Stop
             & format.com "$($efi.AccessPaths[0])" /FS:FAT32 /Q /Y 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 $tmpL = (Get-WSFreeLetter)

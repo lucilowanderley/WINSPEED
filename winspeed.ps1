@@ -425,7 +425,7 @@ function Uninstall-WSProgram {
 #  e "Corrigir inicializacao" (bcdboot no proprio disco do Windows)
 # ============================================================================
 
-$WSEfiGuid = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+function Get-WSEfiGuid { '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' }
 
 function Get-WSBootLayout {
     <#
@@ -436,7 +436,7 @@ function Get-WSBootLayout {
     $winDisk = Get-Disk -Number $winPart.DiskNumber
     $uefi = ($env:firmware_type -eq 'UEFI')
     $all = @(Get-Partition -ErrorAction SilentlyContinue)
-    $boot = if ($uefi) { @($all | Where-Object { $_.GptType -eq $WSEfiGuid }) } else { @($all | Where-Object { $_.IsActive }) }
+    $boot = if ($uefi) { @($all | Where-Object { $_.GptType -eq (Get-WSEfiGuid) }) } else { @($all | Where-Object { $_.IsActive }) }
     # A particao que o Windows usou para iniciar (IsSystem) tem prioridade
     $sys = @($all | Where-Object { $_.IsSystem }) | Select-Object -First 1
     if (-not $sys) { $sys = $boot | Select-Object -First 1 }
@@ -507,7 +507,7 @@ function Repair-WSBoot {
             Set-WSStatus -Text "Criando a parti$([char]0x00E7)$([char]0x00E3)o de inicializa$([char]0x00E7)$([char]0x00E3)o" -Percent 30
             $cp = Get-Partition -DriveLetter $env:SystemDrive[0]
             Resize-Partition -DiskNumber $cp.DiskNumber -PartitionNumber $cp.PartitionNumber -Size ($cp.Size - 500MB) -ErrorAction Stop
-            $efi = New-Partition -DiskNumber $cp.DiskNumber -Size 300MB -GptType $WSEfiGuid -ErrorAction Stop
+            $efi = New-Partition -DiskNumber $cp.DiskNumber -Size 300MB -GptType (Get-WSEfiGuid) -ErrorAction Stop
             & format.com "$($efi.AccessPaths[0])" /FS:FAT32 /Q /Y 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 $tmpL = (Get-WSFreeLetter)
@@ -1287,8 +1287,10 @@ function Get-WSProblemDevices {
         48 = "Driver bloqueado por incompatibilidade"
         52 = "A assinatura digital do driver n$([char]0x00E3)o foi verificada"
     }
+    $ignored = @(Get-WSIgnoredDevices | ForEach-Object { [string]$_.Id })
+    $ignHw = @($ignored | Where-Object { $_ -like 'HW:*' } | ForEach-Object { $_.Substring(3) })
     $devices = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop |
-        Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 0, 45 }
+        Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 0, 45 -and $ignored -notcontains [string]$_.PNPDeviceID -and -not (@($_.HardwareID) | Where-Object { $ignHw -contains $_ }) }
     foreach ($d in $devices) {
         $code = [int]$d.ConfigManagerErrorCode
         $msg = if ($messages.ContainsKey($code)) { $messages[$code] } else { "Problema no dispositivo" }
@@ -1318,6 +1320,13 @@ function Get-WSProblemDevices {
                 $advice = "O Windows registrou que a instala$([char]0x00E7)$([char]0x00E3)o foi barrada por pol$([char]0x00ED)tica, mas nenhuma restri$([char]0x00E7)$([char]0x00E3)o local foi encontrada; pode vir da empresa (dom$([char]0x00ED)nio/Intune) ou de outro otimizador. O reparo tenta reinstalar e mostra o que encontrar."
             }
         }
+        $swc = ([string]$d.PNPDeviceID -match '^SWD\\' -or (@($d.HardwareID) -match '^SWC\\').Count -gt 0)
+        if ($code -eq 28 -and $setup -and $setup.DriverName -match 'Voice Clarity|Clareza') {
+            $advice = "Voice Clarity $([char]0x00E9) um efeito de $([char]0x00E1)udio da Microsoft (reduz ru$([char]0x00ED)do e eco do microfone) que o Windows Update instala como componente de software; n$([char]0x00E3)o $([char]0x00E9) uma pe$([char]0x00E7)a do PC. " + $(if ($block -and $block.Blocked) { "Uma pol$([char]0x00ED)tica est$([char]0x00E1) bloqueando a instala$([char]0x00E7)$([char]0x00E3)o: o Reparar libera s$([char]0x00F3) este item. " } else { '' }) + "Se continuar com c$([char]0x00F3)digo 28, este PC n$([char]0x00E3)o $([char]0x00E9) compat$([char]0x00ED)vel com ele e o aviso $([char]0x00E9) inofensivo: use Ignorar."
+        } elseif ($code -eq 28 -and $swc -and -not ($block -and $block.Blocked)) {
+            $advice += " $([char]0x00C9) um componente de software do Windows (n$([char]0x00E3)o uma pe$([char]0x00E7)a do PC); se o reparo n$([char]0x00E3)o resolver, $([char]0x00E9) seguro usar Ignorar."
+        }
+        $o | Add-Member -NotePropertyName SoftwareComponent -NotePropertyValue $swc
         $o | Add-Member -NotePropertyName Advice -NotePropertyValue $advice
         $o | Add-Member -NotePropertyName PolicyBlock -NotePropertyValue $block
         $o | Add-Member -NotePropertyName DriverName -NotePropertyValue $(if ($setup) { $setup.DriverName } else { $null })
@@ -1989,11 +1998,12 @@ function Update-WSDeviceScan {
 #  Instalacao proibida pela politica do sistema (codigo 28)
 # ---------------------------------------------------------------------------
 
-$WSDeviceRestrictionsKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+# Funcao (e nao variavel): as tarefas em segundo plano so enxergam funcoes
+function Get-WSDeviceRestrictionsKey { 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions' }
 
 function Get-WSPolicyList {
     param([string]$Name)
-    $k = Join-Path $WSDeviceRestrictionsKey $Name
+    $k = Join-Path (Get-WSDeviceRestrictionsKey) $Name
     if (-not (Test-Path $k)) { return @() }
     $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
     return @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [string]$_.Value } | Where-Object { $_ })
@@ -2008,8 +2018,8 @@ function Get-WSDeviceInstallBlock {
     param([string]$InstanceId, [string[]]$HardwareIds, [string]$ClassGuid)
     $reasons = New-Object System.Collections.Generic.List[string]
     $fixes = New-Object System.Collections.Generic.List[string]
-    if (Test-Path $WSDeviceRestrictionsKey) {
-        $r = Get-ItemProperty -Path $WSDeviceRestrictionsKey -ErrorAction SilentlyContinue
+    if (Test-Path (Get-WSDeviceRestrictionsKey)) {
+        $r = Get-ItemProperty -Path (Get-WSDeviceRestrictionsKey) -ErrorAction SilentlyContinue
         $ids = @($HardwareIds | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
         $match = { param($list) @($list | Where-Object { $ids -contains $_.ToUpperInvariant() -or ($InstanceId -and $_ -ieq $InstanceId) -or ($ClassGuid -and $_ -ieq $ClassGuid) }) }
         if ($r.DenyAll -eq 1) { $reasons.Add("a pol$([char]0x00ED)tica 'Impedir a instala$([char]0x00E7)$([char]0x00E3)o de todos os dispositivos' est$([char]0x00E1) ligada"); $fixes.Add('DenyAll') }
@@ -2073,11 +2083,11 @@ function Clear-WSDeviceInstallBlock {
     $ids = @($HardwareIds | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
     foreach ($f in $Block.Fixes) {
         if ($f -in 'DenyAll', 'DenyUnspecified') {
-            Set-ItemProperty -Path $WSDeviceRestrictionsKey -Name $f -Value 0 -Type DWord
+            Set-ItemProperty -Path (Get-WSDeviceRestrictionsKey) -Name $f -Value 0 -Type DWord
             Write-WSLog "Pol$([char]0x00ED)tica $f desligada (backup em $bak)." -Level OK
             continue
         }
-        $k = Join-Path $WSDeviceRestrictionsKey $f
+        $k = Join-Path (Get-WSDeviceRestrictionsKey) $f
         $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
         foreach ($prop in @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
             $v = [string]$prop.Value
@@ -2224,6 +2234,39 @@ function Backup-WSFullSystem {
     return $o
 }
 
+
+# ---------------------------------------------------------------------------
+#  Dispositivos ignorados (avisos inofensivos que o usuario escolheu esconder)
+# ---------------------------------------------------------------------------
+
+function Get-WSIgnoredDevicesPath { Join-Path $sync.dir 'dispositivos-ignorados.json' }
+
+function Get-WSIgnoredDevices {
+    $p = Get-WSIgnoredDevicesPath
+    if (-not (Test-Path $p)) { return @() }
+    try { return @(Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return @() }
+}
+
+function Add-WSIgnoredDevice {
+    param([Parameter(Mandatory)][string]$InstanceId, [string]$Name)
+    $ErrorActionPreference = 'Continue'
+    $list = New-Object System.Collections.ArrayList
+    foreach ($i in @(Get-WSIgnoredDevices)) { [void]$list.Add($i) }
+    # Guarda tambem os IDs de hardware: componentes de software voltam com outro ID de instancia
+    $dev = Get-CimInstance Win32_PnPEntity -Filter ("PNPDeviceID='{0}'" -f ($InstanceId -replace '\\', '\\')) -ErrorAction SilentlyContinue
+    [void]$list.Add([pscustomobject]@{ Id = $InstanceId; Name = $Name; Date = (Get-Date).ToString('dd/MM/yyyy') })
+    if ($dev -and @($dev.HardwareID).Count) { [void]$list.Add([pscustomobject]@{ Id = "HW:$(@($dev.HardwareID)[0])"; Name = $Name; Date = (Get-Date).ToString('dd/MM/yyyy') }) }
+    New-Item -Path $sync.dir -ItemType Directory -Force | Out-Null
+    $list | ConvertTo-Json -Depth 3 | Set-Content -Path (Get-WSIgnoredDevicesPath) -Encoding UTF8
+    & pnputil.exe /remove-device "$InstanceId" 2>&1 | Out-Null
+    Write-WSLog "$Name ignorado e removido do Gerenciador de Dispositivos." -Level OK
+}
+
+function Clear-WSIgnoredDevices {
+    Remove-Item -LiteralPath (Get-WSIgnoredDevicesPath) -Force -ErrorAction SilentlyContinue
+    Write-WSLog "Dispositivos ignorados voltaram a aparecer." -Level OK
+}
+
 #endregion
 
 #region Hardware.ps1
@@ -2287,11 +2330,12 @@ function Get-WSDiskHealth {
         } catch { }
         $smart = $smartAll[[int]$d.DeviceId]
         $smartRows = [ordered]@{}
+        $smartNames = Get-WSSmartNames
         if ($smart) {
             foreach ($id in 5, 197, 198, 187, 199, 196, 177, 231, 233, 202, 169) {
                 if (-not $smart[$id]) { continue }
                 $a = $smart[$id]
-                $smartRows[$WSSmartNames[$id]] = if ($id -in 177, 231, 233, 202, 169) { "$($a.Current) (normalizado; bruto $($a.Raw))" } else { [string]$a.Raw }
+                $smartRows[$smartNames[$id]] = if ($id -in 177, 231, 233, 202, 169) { "$($a.Current) (normalizado; bruto $($a.Raw))" } else { [string]$a.Raw }
             }
         }
         $diskObj = [pscustomobject]@{ Media = $media; Life = $(if ($null -ne $wear) { 100 - $wear } else { $null }); Errors = $errors; Trend = $trend; Hours = $(if ($rc -and $rc.PowerOnHours) { [int64]$rc.PowerOnHours } else { 0 }); Temp = $temp; Health = $health }
@@ -2717,13 +2761,15 @@ function Backup-WSDiskFiles {
 #  Atributos SMART detalhados (discos SATA) e diagnostico especifico
 # ---------------------------------------------------------------------------
 
-$WSSmartNames = @{
+function Get-WSSmartNames {
+    return @{
     1 = "Taxa de erros de leitura"; 5 = "Setores realocados"; 9 = "Horas ligado"; 10 = "Repeti$([char]0x00E7)$([char]0x00F5)es de giro"; 12 = "Liga$([char]0x00E7)$([char]0x00F5)es"
     171 = "Falhas de programa$([char]0x00E7)$([char]0x00E3)o"; 172 = "Falhas de apagamento"; 177 = "Desgaste (nivelamento)"; 179 = "Blocos reserva usados"
     181 = "Falhas de programa$([char]0x00E7)$([char]0x00E3)o"; 182 = "Falhas de apagamento"; 184 = "Erros ponta a ponta"; 187 = "Erros n$([char]0x00E3)o corrig$([char]0x00ED)veis relatados"
     188 = "Tempo esgotado de comando"; 194 = "Temperatura"; 196 = "Eventos de realoca$([char]0x00E7)$([char]0x00E3)o"; 197 = "Setores pendentes"
     198 = "Setores incorrig$([char]0x00ED)veis (offline)"; 199 = "Erros de transmiss$([char]0x00E3)o (cabo SATA)"; 202 = "Vida $([char]0x00FA)til usada"
     231 = "Vida $([char]0x00FA)til restante (SSD)"; 233 = "Desgaste da mem$([char]0x00F3)ria (SSD)"; 169 = "Vida $([char]0x00FA)til restante"
+    }
 }
 
 function Get-WSSmartAttributes {
@@ -7623,6 +7669,9 @@ function Update-WSDriverProblems {
             }
             $web.Padding = '10,5'; $web.FontWeight = 'Normal'
             [void]$buttons.Children.Add($web)
+            $ign = New-WSButton -Text "Ignorar" -Icon 0xE7BA -Tag $d -Margin '0,6,0,0' -ToolTip "Remove o aviso deste dispositivo e para de mostr$([char]0x00E1)-lo aqui" -OnClick { Start-WSIgnoreDevice -Device $this.Tag }
+            $ign.Padding = '10,5'; $ign.FontWeight = 'Normal'
+            [void]$buttons.Children.Add($ign)
             $row = New-WSListRow -Icon 0xE7BA -IconBrush $brush -Title $title -Detail $d.Message -Badge $cls -Right $buttons
             $text = $row.Child.Children[1]
             if ($d.Identity.Summary) { [void]$text.Children.Add((New-WSText -Text ("Identificado: " + $d.Identity.Summary) -Size 11.5 -Wrap -Margin '0,4,0,0')) }
@@ -7631,6 +7680,13 @@ function Update-WSDriverProblems {
             [void]$h.Children.Add($row)
         }
     } | Out-Null
+}
+
+function Start-WSIgnoreDevice {
+    param($Device)
+    $extra = if ($Device.SoftwareComponent) { "`n`nEste item n$([char]0x00E3)o $([char]0x00E9) uma pe$([char]0x00E7)a do PC: $([char]0x00E9) um componente de software que o Windows Update tenta instalar. Se o PC n$([char]0x00E3)o for compat$([char]0x00ED)vel, ele fica com c$([char]0x00F3)digo 28 sem causar nenhum problema." } else { '' }
+    if (-not (Confirm-WSAction -Message "Ignorar $($Device.Name)?`n`nO WINSPEED remove o dispositivo do Gerenciador de Dispositivos e para de avisar sobre ele. Se o Windows o recriar, ele continua oculto aqui. D$([char]0x00E1) para desfazer em Drivers > Mostrar ignorados.$extra" -Title "Ignorar dispositivo")) { return }
+    Start-WSJob -Name "Ignorando $($Device.Name)" -Arguments @{ Id = $Device.DeviceId; Name = $Device.Name } -ScriptBlock { param($Id, $Name) Add-WSIgnoredDevice -InstanceId $Id -Name $Name } -OnComplete { Update-WSDriverProblems } | Out-Null
 }
 
 function Start-WSDeviceRepair {
@@ -7825,6 +7881,11 @@ function Build-WSDriversPage {
                 } | Out-Null
             }))
     [void]$actions.Children.Add((New-WSButton -Text "Gerenciador de Dispositivos" -Icon 0xE7F8 -OnClick { Start-Process devmgmt.msc }))
+    [void]$actions.Children.Add((New-WSButton -Text "Mostrar ignorados" -Icon 0xE7B3 -ToolTip "Volta a mostrar os dispositivos que voc$([char]0x00EA) mandou ignorar" -OnClick {
+                $n = @(Get-WSIgnoredDevices).Count
+                if ($n -eq 0) { Show-WSMessage -Message "Nenhum dispositivo ignorado." -Title "Dispositivos ignorados" | Out-Null; return }
+                if (Confirm-WSAction -Message "$n dispositivo(s) ignorado(s). Voltar a mostrar todos?" -Title "Dispositivos ignorados") { Clear-WSIgnoredDevices; Update-WSDriverProblems }
+            }))
     [void]$Page.Toolbar.Children.Add($actions)
     $sync.UI.DriverSummary = New-WSText -Text "" -Size 14 -Weight SemiBold -Brush AccentBrush -Margin '0,4,0,0'
     [void]$Page.Toolbar.Children.Add($sync.UI.DriverSummary)

@@ -249,6 +249,19 @@ try {
     $any = Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -like 'PCI\*' } | Select-Object -First 1
     $si = Get-WSSetupApiInfo -InstanceId $any.PNPDeviceID
     Write-Host "SetupApi $($any.PNPDeviceID): driver=$($si.DriverName) inf=$($si.Inf) politica=$($si.PolicyBlocked)"
+    # Lista de ignorados
+    Add-WSIgnoredDevice -InstanceId 'SWD\WS\TESTE' -Name 'Teste'
+    $ig = @(Get-WSIgnoredDevices)
+    Write-Host "Ignorados: $(($ig | ForEach-Object Id) -join ',')"
+    if (-not ($ig | Where-Object Id -eq 'SWD\WS\TESTE')) { $failures.Add('Ignorar dispositivo nao gravou') }
+    Clear-WSIgnoredDevices
+    $pd = @(Get-WSProblemDevices)
+    Write-Host "Problemas: $(($pd | ForEach-Object { "$($_.Name) [$($_.Code)] swc=$($_.SoftwareComponent)" }) -join '; ')"
+    # Funcoes que rodam em segundo plano nao podem depender de variaveis do script
+    $ps = [PowerShell]::Create(); $ps.RunspacePool = $sync.RunspacePool
+    [void]$ps.AddScript('(Get-WSDeviceInstallBlock -InstanceId X -HardwareIds @("Y")).Blocked; Get-WSEfiGuid; (Get-WSSmartNames)[5]')
+    $bg = $ps.Invoke(); Write-Host "Em segundo plano: $($bg -join ' | ') erros: $($ps.Streams.Error -join ';')"
+    if ($ps.Streams.Error.Count) { $failures.Add("Funcao falha em segundo plano: $($ps.Streams.Error[0])") }
 } catch { $failures.Add("Politica de dispositivos: $($_.Exception.Message)") }
 finally { Remove-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall' -Recurse -Force -ErrorAction SilentlyContinue }
 
