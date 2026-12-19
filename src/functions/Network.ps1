@@ -396,7 +396,7 @@ function Get-WSSpeedtestCli {
 
 function Get-WSSpeedtestHashes {
     # SHA256 do ookla-speedtest-1.2.0-win64.zip oficial (usado se o .exe vier sem assinatura digital)
-    @()
+    @('13E3D888B845D301A556419E31F14AB9BFF57E3F06089EF2FD3BDC9BA6841EFA')
 }
 
 function Invoke-WSSpeedtestProcess {
