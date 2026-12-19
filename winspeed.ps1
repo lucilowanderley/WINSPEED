@@ -4909,6 +4909,7 @@ function Set-WSDNS {
     foreach ($adapter in $adapters) {
         try {
             if ($Provider -eq 'DHCP') {
+                Remove-WSSplitDns -Quiet
                 Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction Stop
                 Write-WSLog "$($adapter.Name): DNS autom$([char]0x00E1)tico (DHCP)" -Level OK
                 continue
@@ -5151,6 +5152,63 @@ function New-WSReport {
     } else {
         Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel gerar o relat$([char]0x00F3)rio (computadores sem bateria n$([char]0x00E3)o geram relat$([char]0x00F3)rio de bateria)." -Level WARN
     }
+}
+
+# ---------------------------------------------------------------------------
+#  DNS publico + dominios internos do provedor (NRPT: regra por sufixo)
+# ---------------------------------------------------------------------------
+
+function Get-WSIspDnsInfo {
+    <#
+    .SYNOPSIS
+        DNS entregues pelo provedor/roteador (DHCP) e sufixos de dominio da rede, mesmo que o DNS ja tenha sido trocado.
+    #>
+    $servers = New-Object System.Collections.Generic.List[string]
+    $suffixes = New-Object System.Collections.Generic.List[string]
+    foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($a.InterfaceGuid)"
+        $p = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+        foreach ($ip in (([string]$p.DhcpNameServer) -split '[ ,]+')) { if ($ip -and -not $servers.Contains($ip)) { $servers.Add($ip) } }
+        if ($p.DhcpDomain -and -not $suffixes.Contains([string]$p.DhcpDomain)) { $suffixes.Add([string]$p.DhcpDomain) }
+        $c = Get-DnsClient -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue
+        if ($c.ConnectionSpecificSuffix -and -not $suffixes.Contains([string]$c.ConnectionSpecificSuffix)) { $suffixes.Add([string]$c.ConnectionSpecificSuffix) }
+        if ($servers.Count -eq 0 -and -not $p.NameServer) {
+            foreach ($ip in @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses)) { if (-not $servers.Contains($ip)) { $servers.Add($ip) } }
+        }
+    }
+    foreach ($s in @((Get-DnsClientGlobalSetting -ErrorAction SilentlyContinue).SuffixSearchList)) { if ($s -and -not $suffixes.Contains($s)) { $suffixes.Add($s) } }
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty IspServers ([string[]]$servers)
+    $o | Add-Member NoteProperty Suffixes ([string[]]@($suffixes | Where-Object { $_ -notmatch '^(home|lan|local|localdomain|reddog\.microsoft\.com)$|cloudapp\.net$|internal\.cloudapp' }))
+    $o | Add-Member NoteProperty Rules @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'WINSPEED' } | ForEach-Object { "$(@($_.Namespace) -join ',') -> $(@($_.NameServers) -join ',')" })
+    return $o
+}
+
+function Set-WSSplitDns {
+    <#
+    .SYNOPSIS
+        Usa um DNS publico (ex.: Cloudflare) para tudo e manda so os dominios internos informados
+        para os DNS do provedor (regras NRPT). Primario/secundario nao resolve: o DNS publico
+        responde "nao existe" para nomes internos e o Windows nao pergunta ao secundario.
+    #>
+    param([string]$Provider = 'Cloudflare', [Parameter(Mandatory)][string[]]$Suffixes, [Parameter(Mandatory)][string[]]$IspServers)
+    Remove-WSSplitDns -Quiet
+    Set-WSDNS -Provider $Provider
+    foreach ($s in $Suffixes) {
+        $ns = '.' + $s.Trim().TrimStart('.')
+        if ($ns -eq '.') { continue }
+        Add-DnsClientNrptRule -Namespace $ns -NameServers $IspServers -Comment 'WINSPEED' -ErrorAction Stop
+        Write-WSLog "Dom$([char]0x00ED)nio interno $ns -> DNS do provedor ($($IspServers -join ', '))" -Level OK
+    }
+    Clear-DnsClientCache -ErrorAction SilentlyContinue
+}
+
+function Remove-WSSplitDns {
+    param([switch]$Quiet)
+    $rules = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'WINSPEED' })
+    foreach ($r in $rules) { Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction SilentlyContinue }
+    if (-not $Quiet) { Write-WSLog "$($rules.Count) regra(s) de dom$([char]0x00ED)nio interno removida(s)." -Level OK }
+    Clear-DnsClientCache -ErrorAction SilentlyContinue
 }
 
 #endregion
@@ -6195,6 +6253,33 @@ function Confirm-WSTyped {
     $w.Content = $s
     [void]$w.ShowDialog()
     return [bool]$script:WSTypedOk
+}
+
+function Read-WSText {
+    <#
+    .SYNOPSIS
+        Janela para digitar um texto. Devolve o texto ou $null (cancelado).
+    #>
+    param([string]$Title, [string]$Message, [string]$Default = '', [string]$Action = "OK")
+    $w = New-Object System.Windows.Window
+    $w.Title = $Title; $w.Owner = $sync.Form; $w.WindowStartupLocation = 'CenterOwner'
+    $w.SizeToContent = 'Height'; $w.Width = 560; $w.ResizeMode = 'NoResize'
+    $w.Resources.MergedDictionaries.Add($sync.Form.Resources)
+    $w.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'BgBrush')
+    $s = New-WSStack -Margin '20'
+    [void]$s.Children.Add((New-WSText -Text $Message -Wrap -Margin '0,0,0,10'))
+    $tb = New-Object System.Windows.Controls.TextBox
+    $tb.Padding = '6,4'; $tb.Margin = '0,0,0,14'; $tb.FontSize = 13; $tb.Text = $Default
+    [void]$s.Children.Add($tb)
+    $row = New-WSStack -Orientation Horizontal
+    $row.HorizontalAlignment = 'Right'
+    $script:WSReadText = $null
+    [void]$row.Children.Add((New-WSButton -Text $Action -Kind Primary -Tag @{ W = $w; T = $tb } -OnClick { $script:WSReadText = $this.Tag.T.Text; $this.Tag.W.Close() }))
+    [void]$row.Children.Add((New-WSButton -Text "Cancelar" -Tag $w -OnClick { $script:WSReadText = $null; $this.Tag.Close() }))
+    [void]$s.Children.Add($row)
+    $w.Content = $s
+    [void]$w.ShowDialog()
+    return $script:WSReadText
 }
 
 #endregion
@@ -7701,6 +7786,7 @@ function Build-WSNetworkPage {
                 $key = $sync.DnsKeys[$sync.UI.DnsCombo.SelectedIndex]
                 Start-WSJob -Name "Alterando o DNS" -Arguments @{ Provider = $key } -ScriptBlock { param($Provider) Set-WSDNS -Provider $Provider } | Out-Null
             }))
+    [void]$row.Children.Add((New-WSButton -Text "Cloudflare + dom$([char]0x00ED)nios internos" -Icon 0xE968 -ToolTip "Cloudflare para a internet e os DNS do provedor s$([char]0x00F3) para os dom$([char]0x00ED)nios internos (intranet)" -OnClick { Start-WSSplitDns }))
     [void]$row.Children.Add((New-WSButton -Text "Testar velocidade dos DNS" -Icon 0xEC4A -OnClick {
                 $sync.DnsResults.Children.Clear()
                 [void]$sync.DnsResults.Children.Add((New-WSText -Text "Testando..." -Brush SubTextBrush))
@@ -7965,6 +8051,32 @@ function Build-WSSettingsPage {
     [void]$s5.Children.Add($r5)
     $card5.Child = $s5
     [void]$body.Children.Add($card5)
+}
+
+
+function Start-WSSplitDns {
+    Start-WSJob -Background -Name "Lendo os DNS do provedor" -ScriptBlock { Get-WSIspDnsInfo } -OnComplete {
+        $i = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['IspServers'] })[-1]
+        if (-not $i) { return }
+        if (@($i.IspServers).Count -eq 0) { Show-WSMessage -Message "N$([char]0x00E3)o encontrei os DNS entregues pelo provedor/roteador (a conex$([char]0x00E3)o parece estar com IP fixo). Volte o DNS para Autom$([char]0x00E1)tico, conecte de novo e tente outra vez." -Title "Dom$([char]0x00ED)nios internos" -Icon Warning | Out-Null; return }
+        $cur = if (@($i.Rules).Count) { "`n`nRegras atuais: " + (@($i.Rules) -join '; ') } else { '' }
+        $msg = "A internet passa a usar o DNS da Cloudflare, e s$([char]0x00F3) os dom$([char]0x00ED)nios internos abaixo continuam indo para o DNS do provedor ($(@($i.IspServers) -join ', ')).`n`nPrim$([char]0x00E1)rio Cloudflare + secund$([char]0x00E1)rio do provedor n$([char]0x00E3)o funciona: a Cloudflare responde que o nome interno n$([char]0x00E3)o existe e o Windows n$([char]0x00E3)o pergunta ao secund$([char]0x00E1)rio. Por isso o WINSPEED cria uma regra por dom$([char]0x00ED)nio.`n`nDigite os dom$([char]0x00ED)nios internos separados por v$([char]0x00ED)rgula (ex.: intranet.provedor.com.br, empresa.local). Para desfazer, deixe em branco.$cur"
+        $memo = Join-Path $sync.dir 'dns-dominios-internos.txt'
+        $def = @($i.Suffixes)
+        if (Test-Path $memo) { $def = @((Get-Content $memo -Raw -Encoding UTF8) -split '[,; \r\n]+' | Where-Object { $_ }) + $def }
+        $def = @($def | Select-Object -Unique)
+        $txt = Read-WSText -Title "Cloudflare + dom$([char]0x00ED)nios internos" -Message $msg -Default ($def -join ', ') -Action "Aplicar"
+        if ($null -eq $txt) { return }
+        $suf = @($txt -split '[,; ]+' | Where-Object { $_ })
+        try { New-Item -Path $sync.dir -ItemType Directory -Force | Out-Null; Set-Content -Path $memo -Value ($suf -join ', ') -Encoding UTF8 } catch { }
+        if ($suf.Count -eq 0) {
+            Start-WSJob -Name "Removendo regras de dom$([char]0x00ED)nio interno" -ScriptBlock { Remove-WSSplitDns } | Out-Null
+            return
+        }
+        Start-WSJob -Name "Aplicando Cloudflare + dom$([char]0x00ED)nios internos" -Arguments @{ S = [string[]]$suf; I = [string[]]$i.IspServers } -ScriptBlock { param($S, $I) Set-WSSplitDns -Provider Cloudflare -Suffixes $S -IspServers $I } -OnComplete {
+            Show-WSMessage -Message "Pronto. A internet usa a Cloudflare e os dom$([char]0x00ED)nios internos usam o DNS do provedor. Para desfazer, abra de novo e deixe a lista em branco, ou escolha Autom$([char]0x00E1)tico e clique em Aplicar DNS." -Title "Dom$([char]0x00ED)nios internos" | Out-Null
+        } | Out-Null
+    } | Out-Null
 }
 
 #endregion

@@ -356,6 +356,20 @@ try {
 } catch { $failures.Add("Apps inventario: $($_.Exception.Message)") }
 $sync.UI.NavHome.IsChecked = $true
 
+# DNS: Cloudflare + dominios internos (NRPT)
+try {
+    $di = Get-WSIspDnsInfo
+    Write-Host "DNS provedor: $(@($di.IspServers) -join ',') sufixos: $(@($di.Suffixes) -join ',')"
+    $isp = if (@($di.IspServers).Count) { [string[]]$di.IspServers } else { [string[]]@('168.63.129.16') }
+    Set-WSSplitDns -Provider Cloudflare -Suffixes @('intranet.teste.example') -IspServers $isp
+    $rules = @(Get-DnsClientNrptRule | Where-Object Comment -eq 'WINSPEED')
+    Write-Host "Regras NRPT: $(($rules | ForEach-Object { "$($_.Namespace) -> $($_.NameServers)" }) -join '; ')"
+    if ($rules.Count -ne 1) { $failures.Add('Regra NRPT nao criada') }
+    Set-WSDNS -Provider DHCP
+    if (@(Get-DnsClientNrptRule | Where-Object Comment -eq 'WINSPEED').Count) { $failures.Add('Regra NRPT nao removida') }
+    Write-Host "Resolve depois de voltar: $((Resolve-DnsName github.com -Type A -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress)"
+} catch { $failures.Add("DNS dominios internos: $($_.Exception.Message)") }
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true

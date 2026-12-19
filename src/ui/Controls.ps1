@@ -466,3 +466,30 @@ function Confirm-WSTyped {
     [void]$w.ShowDialog()
     return [bool]$script:WSTypedOk
 }
+
+function Read-WSText {
+    <#
+    .SYNOPSIS
+        Janela para digitar um texto. Devolve o texto ou $null (cancelado).
+    #>
+    param([string]$Title, [string]$Message, [string]$Default = '', [string]$Action = "OK")
+    $w = New-Object System.Windows.Window
+    $w.Title = $Title; $w.Owner = $sync.Form; $w.WindowStartupLocation = 'CenterOwner'
+    $w.SizeToContent = 'Height'; $w.Width = 560; $w.ResizeMode = 'NoResize'
+    $w.Resources.MergedDictionaries.Add($sync.Form.Resources)
+    $w.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'BgBrush')
+    $s = New-WSStack -Margin '20'
+    [void]$s.Children.Add((New-WSText -Text $Message -Wrap -Margin '0,0,0,10'))
+    $tb = New-Object System.Windows.Controls.TextBox
+    $tb.Padding = '6,4'; $tb.Margin = '0,0,0,14'; $tb.FontSize = 13; $tb.Text = $Default
+    [void]$s.Children.Add($tb)
+    $row = New-WSStack -Orientation Horizontal
+    $row.HorizontalAlignment = 'Right'
+    $script:WSReadText = $null
+    [void]$row.Children.Add((New-WSButton -Text $Action -Kind Primary -Tag @{ W = $w; T = $tb } -OnClick { $script:WSReadText = $this.Tag.T.Text; $this.Tag.W.Close() }))
+    [void]$row.Children.Add((New-WSButton -Text "Cancelar" -Tag $w -OnClick { $script:WSReadText = $null; $this.Tag.Close() }))
+    [void]$s.Children.Add($row)
+    $w.Content = $s
+    [void]$w.ShowDialog()
+    return $script:WSReadText
+}

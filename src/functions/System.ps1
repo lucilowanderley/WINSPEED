@@ -209,6 +209,7 @@ function Set-WSDNS {
     foreach ($adapter in $adapters) {
         try {
             if ($Provider -eq 'DHCP') {
+                Remove-WSSplitDns -Quiet
                 Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction Stop
                 Write-WSLog "$($adapter.Name): DNS automático (DHCP)" -Level OK
                 continue
@@ -451,4 +452,61 @@ function New-WSReport {
     } else {
         Write-WSLog "Não foi possível gerar o relatório (computadores sem bateria não geram relatório de bateria)." -Level WARN
     }
+}
+
+# ---------------------------------------------------------------------------
+#  DNS publico + dominios internos do provedor (NRPT: regra por sufixo)
+# ---------------------------------------------------------------------------
+
+function Get-WSIspDnsInfo {
+    <#
+    .SYNOPSIS
+        DNS entregues pelo provedor/roteador (DHCP) e sufixos de dominio da rede, mesmo que o DNS ja tenha sido trocado.
+    #>
+    $servers = New-Object System.Collections.Generic.List[string]
+    $suffixes = New-Object System.Collections.Generic.List[string]
+    foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($a.InterfaceGuid)"
+        $p = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+        foreach ($ip in (([string]$p.DhcpNameServer) -split '[ ,]+')) { if ($ip -and -not $servers.Contains($ip)) { $servers.Add($ip) } }
+        if ($p.DhcpDomain -and -not $suffixes.Contains([string]$p.DhcpDomain)) { $suffixes.Add([string]$p.DhcpDomain) }
+        $c = Get-DnsClient -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue
+        if ($c.ConnectionSpecificSuffix -and -not $suffixes.Contains([string]$c.ConnectionSpecificSuffix)) { $suffixes.Add([string]$c.ConnectionSpecificSuffix) }
+        if ($servers.Count -eq 0 -and -not $p.NameServer) {
+            foreach ($ip in @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses)) { if (-not $servers.Contains($ip)) { $servers.Add($ip) } }
+        }
+    }
+    foreach ($s in @((Get-DnsClientGlobalSetting -ErrorAction SilentlyContinue).SuffixSearchList)) { if ($s -and -not $suffixes.Contains($s)) { $suffixes.Add($s) } }
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty IspServers ([string[]]$servers)
+    $o | Add-Member NoteProperty Suffixes ([string[]]@($suffixes | Where-Object { $_ -notmatch '^(home|lan|local|localdomain|reddog\.microsoft\.com)$|cloudapp\.net$|internal\.cloudapp' }))
+    $o | Add-Member NoteProperty Rules @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'WINSPEED' } | ForEach-Object { "$(@($_.Namespace) -join ',') -> $(@($_.NameServers) -join ',')" })
+    return $o
+}
+
+function Set-WSSplitDns {
+    <#
+    .SYNOPSIS
+        Usa um DNS publico (ex.: Cloudflare) para tudo e manda so os dominios internos informados
+        para os DNS do provedor (regras NRPT). Primario/secundario nao resolve: o DNS publico
+        responde "nao existe" para nomes internos e o Windows nao pergunta ao secundario.
+    #>
+    param([string]$Provider = 'Cloudflare', [Parameter(Mandatory)][string[]]$Suffixes, [Parameter(Mandatory)][string[]]$IspServers)
+    Remove-WSSplitDns -Quiet
+    Set-WSDNS -Provider $Provider
+    foreach ($s in $Suffixes) {
+        $ns = '.' + $s.Trim().TrimStart('.')
+        if ($ns -eq '.') { continue }
+        Add-DnsClientNrptRule -Namespace $ns -NameServers $IspServers -Comment 'WINSPEED' -ErrorAction Stop
+        Write-WSLog "Domínio interno $ns -> DNS do provedor ($($IspServers -join ', '))" -Level OK
+    }
+    Clear-DnsClientCache -ErrorAction SilentlyContinue
+}
+
+function Remove-WSSplitDns {
+    param([switch]$Quiet)
+    $rules = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'WINSPEED' })
+    foreach ($r in $rules) { Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction SilentlyContinue }
+    if (-not $Quiet) { Write-WSLog "$($rules.Count) regra(s) de domínio interno removida(s)." -Level OK }
+    Clear-DnsClientCache -ErrorAction SilentlyContinue
 }

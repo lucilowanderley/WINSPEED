@@ -706,6 +706,7 @@ function Build-WSNetworkPage {
                 $key = $sync.DnsKeys[$sync.UI.DnsCombo.SelectedIndex]
                 Start-WSJob -Name "Alterando o DNS" -Arguments @{ Provider = $key } -ScriptBlock { param($Provider) Set-WSDNS -Provider $Provider } | Out-Null
             }))
+    [void]$row.Children.Add((New-WSButton -Text "Cloudflare + domínios internos" -Icon 0xE968 -ToolTip "Cloudflare para a internet e os DNS do provedor só para os domínios internos (intranet)" -OnClick { Start-WSSplitDns }))
     [void]$row.Children.Add((New-WSButton -Text "Testar velocidade dos DNS" -Icon 0xEC4A -OnClick {
                 $sync.DnsResults.Children.Clear()
                 [void]$sync.DnsResults.Children.Add((New-WSText -Text "Testando..." -Brush SubTextBrush))
@@ -970,4 +971,30 @@ function Build-WSSettingsPage {
     [void]$s5.Children.Add($r5)
     $card5.Child = $s5
     [void]$body.Children.Add($card5)
+}
+
+
+function Start-WSSplitDns {
+    Start-WSJob -Background -Name "Lendo os DNS do provedor" -ScriptBlock { Get-WSIspDnsInfo } -OnComplete {
+        $i = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['IspServers'] })[-1]
+        if (-not $i) { return }
+        if (@($i.IspServers).Count -eq 0) { Show-WSMessage -Message "Não encontrei os DNS entregues pelo provedor/roteador (a conexão parece estar com IP fixo). Volte o DNS para Automático, conecte de novo e tente outra vez." -Title "Domínios internos" -Icon Warning | Out-Null; return }
+        $cur = if (@($i.Rules).Count) { "`n`nRegras atuais: " + (@($i.Rules) -join '; ') } else { '' }
+        $msg = "A internet passa a usar o DNS da Cloudflare, e só os domínios internos abaixo continuam indo para o DNS do provedor ($(@($i.IspServers) -join ', ')).`n`nPrimário Cloudflare + secundário do provedor não funciona: a Cloudflare responde que o nome interno não existe e o Windows não pergunta ao secundário. Por isso o WINSPEED cria uma regra por domínio.`n`nDigite os domínios internos separados por vírgula (ex.: intranet.provedor.com.br, empresa.local). Para desfazer, deixe em branco.$cur"
+        $memo = Join-Path $sync.dir 'dns-dominios-internos.txt'
+        $def = @($i.Suffixes)
+        if (Test-Path $memo) { $def = @((Get-Content $memo -Raw -Encoding UTF8) -split '[,; \r\n]+' | Where-Object { $_ }) + $def }
+        $def = @($def | Select-Object -Unique)
+        $txt = Read-WSText -Title "Cloudflare + domínios internos" -Message $msg -Default ($def -join ', ') -Action "Aplicar"
+        if ($null -eq $txt) { return }
+        $suf = @($txt -split '[,; ]+' | Where-Object { $_ })
+        try { New-Item -Path $sync.dir -ItemType Directory -Force | Out-Null; Set-Content -Path $memo -Value ($suf -join ', ') -Encoding UTF8 } catch { }
+        if ($suf.Count -eq 0) {
+            Start-WSJob -Name "Removendo regras de domínio interno" -ScriptBlock { Remove-WSSplitDns } | Out-Null
+            return
+        }
+        Start-WSJob -Name "Aplicando Cloudflare + domínios internos" -Arguments @{ S = [string[]]$suf; I = [string[]]$i.IspServers } -ScriptBlock { param($S, $I) Set-WSSplitDns -Provider Cloudflare -Suffixes $S -IspServers $I } -OnComplete {
+            Show-WSMessage -Message "Pronto. A internet usa a Cloudflare e os domínios internos usam o DNS do provedor. Para desfazer, abra de novo e deixe a lista em branco, ou escolha Automático e clique em Aplicar DNS." -Title "Domínios internos" | Out-Null
+        } | Out-Null
+    } | Out-Null
 }
