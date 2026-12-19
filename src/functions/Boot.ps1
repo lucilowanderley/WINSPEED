@@ -59,7 +59,7 @@ function Test-WSUpgradeSafety {
     if ($free -and $free -lt 20GB) { & $add 'block' ("Só há {0:N1} GB livres no {1}. A atualização precisa de uns 20 GB: faça a Limpeza antes." -f ($free / 1GB), $env:SystemDrive) }
     try { if (Test-WSPendingReboot) { & $add 'warn' "Há um reinício pendente. Reinicie o PC antes de começar o upgrade." } } catch { }
     & $add 'info' "Um ponto de restauração será criado antes de abrir o instalador."
-    return , $items.ToArray()
+    return $items.ToArray()
 }
 
 function Repair-WSBoot {

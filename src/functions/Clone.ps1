@@ -23,7 +23,7 @@ namespace WSNative {
     static FileStream Open(int n, bool write) {
       SafeFileHandle h = CreateFile(@"\\.\PhysicalDrive" + n, write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, SHARE_RW, IntPtr.Zero, OPEN_EXISTING, (write ? WRITE_THROUGH : 0), IntPtr.Zero);
       if (h.IsInvalid) throw new IOException("Nao foi possivel abrir o disco " + n + " (erro " + Marshal.GetLastWin32Error() + ")");
-      return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 0, false);
+      return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 1, false);
     }
     public static void Start(int src, int dst, long size, int sector) {
       Total = size; Done = 0; BadBytes = 0; BadBlocks = 0; Error = ""; Cancel = false; Running = true;

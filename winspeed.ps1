@@ -481,7 +481,7 @@ function Test-WSUpgradeSafety {
     if ($free -and $free -lt 20GB) { & $add 'block' ("S$([char]0x00F3) h$([char]0x00E1) {0:N1} GB livres no {1}. A atualiza$([char]0x00E7)$([char]0x00E3)o precisa de uns 20 GB: fa$([char]0x00E7)a a Limpeza antes." -f ($free / 1GB), $env:SystemDrive) }
     try { if (Test-WSPendingReboot) { & $add 'warn' "H$([char]0x00E1) um rein$([char]0x00ED)cio pendente. Reinicie o PC antes de come$([char]0x00E7)ar o upgrade." } } catch { }
     & $add 'info' "Um ponto de restaura$([char]0x00E7)$([char]0x00E3)o ser$([char]0x00E1) criado antes de abrir o instalador."
-    return , $items.ToArray()
+    return $items.ToArray()
 }
 
 function Repair-WSBoot {
@@ -853,7 +853,7 @@ namespace WSNative {
     static FileStream Open(int n, bool write) {
       SafeFileHandle h = CreateFile(@"\\.\PhysicalDrive" + n, write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, SHARE_RW, IntPtr.Zero, OPEN_EXISTING, (write ? WRITE_THROUGH : 0), IntPtr.Zero);
       if (h.IsInvalid) throw new IOException("Nao foi possivel abrir o disco " + n + " (erro " + Marshal.GetLastWin32Error() + ")");
-      return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 0, false);
+      return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 1, false);
     }
     public static void Start(int src, int dst, long size, int sector) {
       Total = size; Done = 0; BadBytes = 0; BadBlocks = 0; Error = ""; Cancel = false; Running = true;

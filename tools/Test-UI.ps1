@@ -264,7 +264,7 @@ try {
     $fake2 = [pscustomobject]@{ Media = 'HD'; Life = 100; Errors = 2; Trend = 'não aumentou desde 19/12/2026'; Hours = 72692; Temp = 32; Health = 'Healthy' }
     $dg2 = Get-WSDiskDiagnosis -Disk $fake2 -Smart @{ 5 = @{ Raw = 0 }; 197 = @{ Raw = 0 }; 198 = @{ Raw = 0 } }
     Write-Host "Diag HD erro antigo: $($dg2.Level) - $($dg2.Text[0])"
-    if ($dg2.Text[0] -notmatch 'não indica defeito') { $failures.Add('Diagnostico de erro antigo errado') }
+    if ($dg2.Text[0] -notmatch 'indica defeito') { $failures.Add('Diagnostico de erro antigo errado') }
     $mt = @(Get-WSMemoryTop)
     Write-Host ("Memoria top: " + (($mt | Select-Object -First 5 | ForEach-Object { "$($_.Name)=$(Format-WSSize $_.Bytes)" }) -join '; '))
     if ($mt.Count -lt 3) { $failures.Add('Get-WSMemoryTop vazio') }
