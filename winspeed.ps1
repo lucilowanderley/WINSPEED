@@ -3386,7 +3386,7 @@ function Invoke-WSRobocopy {
     $ErrorActionPreference = 'Continue'   # programas externos escrevem no stderr
     $src = ConvertTo-WSRobocopyPath $Source
     $dst = ConvertTo-WSRobocopyPath $Destination
-    $args_ = @("`"$src`"", "`"$dst`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
+    $args_ = @($src, $dst, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1') + $Extra
     $out = & robocopy.exe @args_ 2>&1 | Out-String
     $code = $LASTEXITCODE
     if ($code -ge 8) {
