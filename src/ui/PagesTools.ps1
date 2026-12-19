@@ -891,6 +891,30 @@ function Build-WSIsoPage {
 
 
 # -------------------------------------------------------------- Hardware ----
+function New-WSBrowserMemoryRow {
+    <#
+    .SYNOPSIS
+        Botoes "Economizar memoria no Chrome/Edge" e "Desfazer" (ajuste TweakBrowserMemory, por politica).
+    #>
+    $st = New-WSStack -Margin '0,12,0,0'
+    $state = try { Get-WSTweakState -Key TweakBrowserMemory } catch { 'desconhecido' }
+    $txt = if ($state -eq 'aplicado') { "Chrome e Edge: economia de memória LIGADA (máxima, sem segundo plano)." } else { "Chrome e Edge: dá para economizar memória suspendendo guias paradas e impedindo que fiquem rodando depois de fechados." }
+    [void]$st.Children.Add((New-WSText -Text $txt -Size 12 -Brush $(if ($state -eq 'aplicado') { 'SuccessBrush' } else { 'SubTextBrush' }) -Wrap -Margin '0,0,0,8'))
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Economizar memória no Chrome/Edge" -Icon 0xE945 -Kind Primary -ToolTip $sync.configs.tweaks.TweakBrowserMemory.description -OnClick { Start-WSBrowserMemory }))
+    [void]$row.Children.Add((New-WSButton -Text "Desfazer" -Icon 0xE7A7 -OnClick { Start-WSBrowserMemory -Undo }))
+    [void]$st.Children.Add($row)
+    return $st
+}
+
+function Start-WSBrowserMemory {
+    param([switch]$Undo)
+    $name = if ($Undo) { "Desfazendo a economia de memória do Chrome/Edge" } else { "Economizando memória no Chrome/Edge" }
+    Start-WSJob -Name $name -Arguments @{ U = [bool]$Undo } -ScriptBlock { param($U) Invoke-WSTweak -Key TweakBrowserMemory -Undo:$U } -OnComplete {
+        Show-WSMessage -Message "Pronto. Feche e abra o Chrome e o Edge para valer.`n`nNas configurações deles vai aparecer 'Gerenciado pela organização': é a política do WINSPEED. Para tirar, use Desfazer." -Title "Chrome e Edge" | Out-Null
+    } | Out-Null
+}
+
 function New-WSKeyValueCard {
     param([string]$Title, [int]$Icon, $Data, [string]$Margin = '0,0,12,12')
     $card = New-WSCard -Padding '18,16' -Margin $Margin
@@ -1186,7 +1210,9 @@ function Update-WSHardwarePage {
                 $top = [ordered]@{}
                 $i = 1
                 foreach ($m in @($hw.MemTop)) { $top["$i. $($m.Name)"] = Format-WSSize $m.Bytes; $i++ }
-                [void]$g.Children.Add((New-WSKeyValueCard -Title "Quem está usando a memória (maior para menor)" -Icon 0xE964 -Data $top))
+                $memCard = New-WSKeyValueCard -Title "Quem está usando a memória (maior para menor)" -Icon 0xE964 -Data $top
+                [void]$memCard.Child.Children.Add((New-WSBrowserMemoryRow))
+                [void]$g.Children.Add($memCard)
             }
         }
         if ($hw.Board) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Placa-mãe e BIOS" -Icon 0xE977 -Data $hw.Board)) }

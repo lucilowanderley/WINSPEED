@@ -1226,6 +1226,62 @@
       }
     ]
   },
+  "TweakBrowserMemory": {
+    "name": "Chrome e Edge: economizar memória",
+    "description": "Liga a Economia de memória do Chrome no modo máximo e as guias em suspensão do Edge (5 minutos), e impede que os dois continuem rodando em segundo plano depois de fechados. Aplicado por política: aparece 'Gerenciado pela organização' nas configurações do navegador. Reabra o navegador para valer.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+        "Name": "HighEfficiencyModeEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+        "Name": "MemorySaverModeSavings",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+        "Name": "BackgroundModeEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "SleepingTabsEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "SleepingTabsTimeout",
+        "Value": "300",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "BackgroundModeEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "StartupBoostEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
   "TweakBraveDebloat": {
     "name": "Limpar o navegador Brave",
     "description": "Desativa Brave Rewards, Leo IA, carteira cripto e VPN do Brave.",

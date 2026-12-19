@@ -411,6 +411,17 @@ finally {
     Remove-Item $cloneDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Chrome/Edge: economia de memoria por politica (aplica e desfaz)
+Invoke-WSTweak -Key TweakBrowserMemory
+$cp = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
+$ep = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue
+Write-Host "Chrome: HighEfficiency=$($cp.HighEfficiencyModeEnabled) Savings=$($cp.MemorySaverModeSavings) Background=$($cp.BackgroundModeEnabled); Edge: Sleeping=$($ep.SleepingTabsEnabled) Background=$($ep.BackgroundModeEnabled) Estado=$(Get-WSTweakState -Key TweakBrowserMemory)"
+if ($cp.MemorySaverModeSavings -ne 2 -or $cp.BackgroundModeEnabled -ne 0 -or $ep.SleepingTabsEnabled -ne 1) { $failures.Add('Politicas de memoria do Chrome/Edge nao aplicadas') }
+if ((Get-WSTweakState -Key TweakBrowserMemory) -ne 'aplicado') { $failures.Add('Estado do ajuste Chrome/Edge') }
+Invoke-WSTweak -Key TweakBrowserMemory -Undo
+$cp = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
+if ($null -ne $cp.MemorySaverModeSavings) { $failures.Add('Desfazer Chrome/Edge nao removeu a politica') }
+
 # DNS: Cloudflare + dominios internos (NRPT)
 try {
     $di = Get-WSIspDnsInfo

@@ -9041,6 +9041,30 @@ function Build-WSIsoPage {
 
 
 # -------------------------------------------------------------- Hardware ----
+function New-WSBrowserMemoryRow {
+    <#
+    .SYNOPSIS
+        Botoes "Economizar memoria no Chrome/Edge" e "Desfazer" (ajuste TweakBrowserMemory, por politica).
+    #>
+    $st = New-WSStack -Margin '0,12,0,0'
+    $state = try { Get-WSTweakState -Key TweakBrowserMemory } catch { 'desconhecido' }
+    $txt = if ($state -eq 'aplicado') { "Chrome e Edge: economia de mem$([char]0x00F3)ria LIGADA (m$([char]0x00E1)xima, sem segundo plano)." } else { "Chrome e Edge: d$([char]0x00E1) para economizar mem$([char]0x00F3)ria suspendendo guias paradas e impedindo que fiquem rodando depois de fechados." }
+    [void]$st.Children.Add((New-WSText -Text $txt -Size 12 -Brush $(if ($state -eq 'aplicado') { 'SuccessBrush' } else { 'SubTextBrush' }) -Wrap -Margin '0,0,0,8'))
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Economizar mem$([char]0x00F3)ria no Chrome/Edge" -Icon 0xE945 -Kind Primary -ToolTip $sync.configs.tweaks.TweakBrowserMemory.description -OnClick { Start-WSBrowserMemory }))
+    [void]$row.Children.Add((New-WSButton -Text "Desfazer" -Icon 0xE7A7 -OnClick { Start-WSBrowserMemory -Undo }))
+    [void]$st.Children.Add($row)
+    return $st
+}
+
+function Start-WSBrowserMemory {
+    param([switch]$Undo)
+    $name = if ($Undo) { "Desfazendo a economia de mem$([char]0x00F3)ria do Chrome/Edge" } else { "Economizando mem$([char]0x00F3)ria no Chrome/Edge" }
+    Start-WSJob -Name $name -Arguments @{ U = [bool]$Undo } -ScriptBlock { param($U) Invoke-WSTweak -Key TweakBrowserMemory -Undo:$U } -OnComplete {
+        Show-WSMessage -Message "Pronto. Feche e abra o Chrome e o Edge para valer.`n`nNas configura$([char]0x00E7)$([char]0x00F5)es deles vai aparecer 'Gerenciado pela organiza$([char]0x00E7)$([char]0x00E3)o': $([char]0x00E9) a pol$([char]0x00ED)tica do WINSPEED. Para tirar, use Desfazer." -Title "Chrome e Edge" | Out-Null
+    } | Out-Null
+}
+
 function New-WSKeyValueCard {
     param([string]$Title, [int]$Icon, $Data, [string]$Margin = '0,0,12,12')
     $card = New-WSCard -Padding '18,16' -Margin $Margin
@@ -9336,7 +9360,9 @@ function Update-WSHardwarePage {
                 $top = [ordered]@{}
                 $i = 1
                 foreach ($m in @($hw.MemTop)) { $top["$i. $($m.Name)"] = Format-WSSize $m.Bytes; $i++ }
-                [void]$g.Children.Add((New-WSKeyValueCard -Title "Quem est$([char]0x00E1) usando a mem$([char]0x00F3)ria (maior para menor)" -Icon 0xE964 -Data $top))
+                $memCard = New-WSKeyValueCard -Title "Quem est$([char]0x00E1) usando a mem$([char]0x00F3)ria (maior para menor)" -Icon 0xE964 -Data $top
+                [void]$memCard.Child.Children.Add((New-WSBrowserMemoryRow))
+                [void]$g.Children.Add($memCard)
             }
         }
         if ($hw.Board) { [void]$g.Children.Add((New-WSKeyValueCard -Title "Placa-m$([char]0x00E3)e e BIOS" -Icon 0xE977 -Data $hw.Board)) }
@@ -14860,6 +14886,62 @@ $sync.configs.tweaks = @'
       {
         "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
         "Name": "DefaultBrowserSettingsCampaignEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakBrowserMemory": {
+    "name": "Chrome e Edge: economizar mem\u00f3ria",
+    "description": "Liga a Economia de mem\u00f3ria do Chrome no modo m\u00e1ximo e as guias em suspens\u00e3o do Edge (5 minutos), e impede que os dois continuem rodando em segundo plano depois de fechados. Aplicado por pol\u00edtica: aparece 'Gerenciado pela organiza\u00e7\u00e3o' nas configura\u00e7\u00f5es do navegador. Reabra o navegador para valer.",
+    "category": "essencial",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+        "Name": "HighEfficiencyModeEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+        "Name": "MemorySaverModeSavings",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+        "Name": "BackgroundModeEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "SleepingTabsEnabled",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "SleepingTabsTimeout",
+        "Value": "300",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "BackgroundModeEnabled",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+        "Name": "StartupBoostEnabled",
         "Value": "0",
         "Type": "DWord",
         "OriginalValue": "<RemoveEntry>"
