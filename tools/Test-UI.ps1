@@ -412,7 +412,12 @@ finally {
 }
 
 # Upgrade: o Assistente exige o app Verificacao de Integridade do PC
-try { $pc = Install-WSPcHealthCheck; Write-Host "PC Health Check: $pc existe=$(Test-Path $pc)"; if (-not (Test-Path $pc)) { $failures.Add('PC Health Check nao instalado') } }
+try {
+    $pc = Install-WSPcHealthCheck; $okPc = Test-WSPcHealthCheck
+    $server = (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1
+    Write-Host "PC Health Check: instalado=$okPc servidor=$server"
+    if (-not $okPc -and -not $server) { $failures.Add('PC Health Check nao instalado') }
+}
 catch { $failures.Add("PC Health Check: $($_.Exception.Message)") }
 
 # Chrome/Edge: economia de memoria por politica (aplica e desfaz)

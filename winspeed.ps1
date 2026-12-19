@@ -5749,6 +5749,14 @@ function Install-WSFeatureUpdateViaWU {
     return $result
 }
 
+function Test-WSPcHealthCheck {
+    if (Test-Path (Join-Path $env:ProgramFiles 'PCHealthCheck\PCHealthCheck.exe')) { return $true }
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+        if (Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'PC Health Check|Integridade do PC' }) { return $true }
+    }
+    return $false
+}
+
 function Install-WSPcHealthCheck {
     <#
     .SYNOPSIS
@@ -5757,7 +5765,7 @@ function Install-WSPcHealthCheck {
     #>
     $ErrorActionPreference = 'Continue'
     $exe = Join-Path $env:ProgramFiles 'PCHealthCheck\PCHealthCheck.exe'
-    if (Test-Path $exe) { return $exe }
+    if (Test-WSPcHealthCheck) { return $exe }
     $msi = Join-Path $sync.dir 'WindowsPCHealthCheckSetup.msi'
     Write-WSLog "Instalando o app Verifica$([char]0x00E7)$([char]0x00E3)o de Integridade do PC (exigido pelo Assistente)..."
     Save-WSDownload -Url 'https://aka.ms/GetPCHealthCheckApp' -Path $msi
@@ -5769,6 +5777,7 @@ function Install-WSPcHealthCheck {
     $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
     Remove-Item $msi -Force -ErrorAction SilentlyContinue
     if ($p.ExitCode -notin 0, 3010, 1638) { throw "A instala$([char]0x00E7)$([char]0x00E3)o da Verifica$([char]0x00E7)$([char]0x00E3)o de Integridade do PC falhou (c$([char]0x00F3)digo $($p.ExitCode))." }
+    if (-not (Test-WSPcHealthCheck)) { Write-WSLog "O instalador terminou (c$([char]0x00F3)digo $($p.ExitCode)), mas o app n$([char]0x00E3)o aparece como instalado." -Level WARN }
     Write-WSLog "Verifica$([char]0x00E7)$([char]0x00E3)o de Integridade do PC instalada." -Level OK
     return $exe
 }
