@@ -48,8 +48,8 @@ function Set-WSFeatureMarkers {
     if (-not $States -or -not $sync.Markers -or -not $sync.Markers['features']) { return }
     foreach ($k in $sync.Markers['features'].Keys) {
         if ($null -eq $States[$k]) { Set-WSMarker $sync.Markers['features'][$k] $null $null }
-        elseif ($States[$k]) { Set-WSMarker $sync.Markers['features'][$k] "Ativado" 'SuccessBrush' }
-        else { Set-WSMarker $sync.Markers['features'][$k] "Desativado" 'SubTextBrush' }
+        elseif ($States[$k]) { Set-WSMarker $sync.Markers['features'][$k] "Instalado" 'SuccessBrush' }
+        else { Set-WSMarker $sync.Markers['features'][$k] "Não instalado" 'SubTextBrush' }
     }
 }
 

@@ -110,7 +110,7 @@ function Get-WSHardwareInfo {
     try {
         $c = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
         $arch = switch ([int]$c.Architecture) { 0 { 'x86' } 9 { 'x64' } 12 { 'ARM64' } default { '' } }
-        $virt = if ($c.VirtualizationFirmwareEnabled) { 'Ativada' } elseif ((Get-CimInstance Win32_ComputerSystem).HypervisorPresent) { 'Em uso (Hyper-V)' } else { 'Desativada na BIOS' }
+        $virt = if ($c.VirtualizationFirmwareEnabled) { 'Ativada' } elseif ((Get-CimInstance Win32_ComputerSystem).HypervisorPresent) { Get-WSHypervisorReason } else { 'Desativada na BIOS' }
         $hw.CPU = [ordered]@{
             "Modelo"            = ($c.Name -replace '\s+', ' ').Trim()
             "Fabricante"        = [string]$c.Manufacturer
@@ -621,4 +621,33 @@ function Get-WSMemoryTop {
         }
     } catch { }
     return @($list | Sort-Object Bytes -Descending | Select-Object -First $Top)
+}
+
+
+function Get-WSHypervisorReason {
+    <#
+    .SYNOPSIS
+        Com o hipervisor do Windows ligado a BIOS informa a virtualizacao como "desligada";
+        descobre quem ligou o hipervisor (nem sempre e o recurso Hyper-V).
+    #>
+    $who = New-Object System.Collections.Generic.List[string]
+    $names = [ordered]@{
+        'Microsoft-Hyper-V-All'            = "recurso Hyper-V"
+        'VirtualMachinePlatform'           = "Plataforma de Máquina Virtual (WSL 2 / Android)"
+        'HypervisorPlatform'               = "Plataforma do Hipervisor do Windows (VirtualBox/VMware)"
+        'Containers-DisposableClientVM'    = "Área Restrita do Windows (Sandbox)"
+    }
+    foreach ($f in $names.Keys) {
+        try {
+            $st = (Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop).State
+            if ([string]$st -in 'Enabled', '2') { $who.Add($names[$f]) }
+        } catch { }
+    }
+    try {
+        $dg = Get-CimInstance -Namespace root/Microsoft/Windows/DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
+        if (@($dg.SecurityServicesRunning) -contains 2) { $who.Add("Integridade de memória (Segurança do Windows > Isolamento de núcleo)") }
+        elseif ([int]$dg.VirtualizationBasedSecurityStatus -eq 2) { $who.Add("Segurança baseada em virtualização (VBS)") }
+    } catch { }
+    if ($who.Count) { return "Ligada na BIOS e em uso pelo Windows: " + ($who -join ', ') }
+    return "Ligada na BIOS e em uso pelo hipervisor do Windows"
 }
