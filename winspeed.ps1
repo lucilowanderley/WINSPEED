@@ -1196,7 +1196,8 @@ function Update-WSJobs {
             $result = $job.PowerShell.EndInvoke($job.Handle)
         } catch {
             $failed = $true
-            Write-WSLog "Falha em '$($job.Name)': $($_.Exception.InnerException.Message) $($_.Exception.Message)" -Level ERROR
+            $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+            Write-WSLog "Falha em '$($job.Name)': $($ex.Message)" -Level ERROR
         }
         $job | Add-Member -NotePropertyName Errors -NotePropertyValue @($job.PowerShell.Streams.Error) -Force
         foreach ($err in $job.PowerShell.Streams.Error) {
