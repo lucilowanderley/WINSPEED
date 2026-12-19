@@ -138,13 +138,88 @@ function Install-WSWindowsUpdates {
     return [pscustomobject]@{ Installed = $ok; Total = $coll.Count; Reboot = [bool]$out.RebootRequired; Titles = [string[]]$titles }
 }
 
+function Install-WSFeatureUpdateViaWU {
+    <#
+    .SYNOPSIS
+        Tenta a versao nova pelo proprio Windows Update (caminho oficial para 25H2 -> 26H2:
+        pacote de ativacao pequeno, uma reinicializacao). Usa por alguns minutos a politica
+        "versao de destino" e depois remove, para nao travar o PC nessa versao.
+    #>
+    param([Parameter(Mandatory)][string]$Version)
+    $ErrorActionPreference = 'Continue'
+    $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    $had = Get-ItemProperty $key -ErrorAction SilentlyContinue
+    $result = [pscustomobject]@{ Found = $false; Installed = $false; Reboot = $false; Title = $null; Error = $null }
+    try {
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+        Set-ItemProperty $key -Name TargetReleaseVersion -Value 1 -Type DWord
+        Set-ItemProperty $key -Name ProductVersion -Value 'Windows 11' -Type String
+        Set-ItemProperty $key -Name TargetReleaseVersionInfo -Value $Version -Type String
+        Set-WSStatus -Text "Procurando a versão $Version no Windows Update" -Percent -1
+        Write-WSLog "Procurando a versão $Version no Windows Update (caminho oficial, mais rápido)..."
+        $session = New-Object -ComObject Microsoft.Update.Session
+        $session.ClientApplicationID = 'WINSPEED'
+        $res = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
+        $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+        foreach ($u in $res.Updates) {
+            if ($u.Title -match [regex]::Escape($Version) -or $u.Title -match 'Feature update|Atualiza.{1,3}o de recursos|enablement|habilita') {
+                if (-not $u.EulaAccepted) { $u.AcceptEula() }
+                [void]$coll.Add($u); Write-WSLog "  $($u.Title)"; $result.Title = $u.Title
+            }
+        }
+        if ($coll.Count -eq 0) { Write-WSLog "O Windows Update ainda não oferece a $Version para este PC." -Level WARN; return $result }
+        $result.Found = $true
+        Set-WSStatus -Text "Baixando a versão $Version" -Percent -1
+        $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
+        Set-WSStatus -Text "Instalando a versão $Version" -Percent -1
+        $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
+        $out = $inst.Install()
+        $result.Installed = ($out.ResultCode -in 2, 3)
+        $result.Reboot = [bool]$out.RebootRequired
+        if ($result.Reboot) { $sync.RestartNeeded = $true }
+        if ($result.Installed) { Write-WSLog "Versão $Version instalada pelo Windows Update. Reinicie para concluir." -Level OK }
+        else { Write-WSLog "O Windows Update não conseguiu instalar (código $($out.ResultCode))." -Level WARN }
+    } catch { $result.Error = $_.Exception.Message; Write-WSLog "Windows Update: $($result.Error)" -Level WARN }
+    finally {
+        foreach ($n in 'TargetReleaseVersion', 'ProductVersion', 'TargetReleaseVersionInfo') {
+            if ($had -and $null -ne $had.$n) { Set-ItemProperty $key -Name $n -Value $had.$n } else { Remove-ItemProperty $key -Name $n -ErrorAction SilentlyContinue }
+        }
+    }
+    return $result
+}
+
+function Install-WSPcHealthCheck {
+    <#
+    .SYNOPSIS
+        Instala o app "Verificacao de Integridade do PC" (Microsoft). Sem ele o Assistente de
+        Instalacao do Windows 11 fica pedindo o app em loop.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $exe = Join-Path $env:ProgramFiles 'PCHealthCheck\PCHealthCheck.exe'
+    if (Test-Path $exe) { return $exe }
+    $msi = Join-Path $sync.dir 'WindowsPCHealthCheckSetup.msi'
+    Write-WSLog "Instalando o app Verificação de Integridade do PC (exigido pelo Assistente)..."
+    Save-WSDownload -Url 'https://aka.ms/GetPCHealthCheckApp' -Path $msi
+    $sig = Get-AuthenticodeSignature -FilePath $msi
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
+        Remove-Item $msi -Force -ErrorAction SilentlyContinue
+        throw "A assinatura do instalador da Verificação de Integridade do PC não confere."
+    }
+    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
+    Remove-Item $msi -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -notin 0, 3010, 1638) { throw "A instalação da Verificação de Integridade do PC falhou (código $($p.ExitCode))." }
+    Write-WSLog "Verificação de Integridade do PC instalada." -Level OK
+    return $exe
+}
+
 function Start-WSWindowsUpgradeAssistant {
     <#
     .SYNOPSIS
         Baixa o Assistente de Instalação do Windows 11 (oficial da Microsoft) e abre.
-        Ele instala a versão mais nova mantendo arquivos e programas.
+        Instala antes a Verificacao de Integridade do PC, que o Assistente exige.
     #>
     $ErrorActionPreference = 'Continue'
+    [void](Install-WSPcHealthCheck)
     $file = Join-Path $sync.dir 'Windows11InstallationAssistant.exe'
     Write-WSLog "Baixando o Assistente de Instalação do Windows 11 (Microsoft)..."
     Save-WSDownload -Url 'https://go.microsoft.com/fwlink/?linkid=2171764' -Path $file
@@ -153,6 +228,7 @@ function Start-WSWindowsUpgradeAssistant {
         Remove-Item $file -Force -ErrorAction SilentlyContinue
         throw "A assinatura digital do assistente não confere. Download descartado."
     }
+    Get-Process Windows11InstallationAssistant -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Process -FilePath $file
     Write-WSLog "Assistente aberto. Siga as telas dele: a instalação mantém arquivos e programas e reinicia o PC algumas vezes." -Level OK
     return $true

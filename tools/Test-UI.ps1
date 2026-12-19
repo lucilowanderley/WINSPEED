@@ -411,6 +411,10 @@ finally {
     Remove-Item $cloneDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Upgrade: o Assistente exige o app Verificacao de Integridade do PC
+try { $pc = Install-WSPcHealthCheck; Write-Host "PC Health Check: $pc existe=$(Test-Path $pc)"; if (-not (Test-Path $pc)) { $failures.Add('PC Health Check nao instalado') } }
+catch { $failures.Add("PC Health Check: $($_.Exception.Message)") }
+
 # Chrome/Edge: economia de memoria por politica (aplica e desfaz)
 Invoke-WSTweak -Key TweakBrowserMemory
 $cp = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue

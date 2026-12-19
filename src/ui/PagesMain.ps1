@@ -371,7 +371,7 @@ function Start-WSWindowsUpgrade {
     $r = $sync.WindowsUpgrade
     if (-not $r) { return }
     if ($r.State -eq 'feature') {
-        $msg = "Atualizar o Windows $($r.Product) $($r.Version) para $($r.NewVersion).`n`nO WINSPEED baixa o Assistente de Instalação oficial da Microsoft e abre. Ele mantém seus arquivos, programas e configurações, leva de 30 minutos a 2 horas e reinicia o PC algumas vezes.`n`nAntes: crie um ponto de restauração (Ações rápidas) e deixe o notebook na tomada."
+        $msg = "Atualizar o Windows $($r.Product) $($r.Version) para $($r.NewVersion).`n`nO WINSPEED tenta primeiro pelo Windows Update (mais rápido) e, se ainda não estiver liberada para este PC, usa o Assistente de Instalação oficial da Microsoft. Os dois mantêm seus arquivos, programas e configurações, leva de 30 minutos a 2 horas e reinicia o PC algumas vezes.`n`nAntes: crie um ponto de restauração (Ações rápidas) e deixe o notebook na tomada."
         if (-not $r.EnoughSpace) { $msg += "`n`nAtenção: só há $($r.FreeGB) GB livres no $env:SystemDrive. A atualização precisa de uns 20 GB; faça a Limpeza antes." }
         $checks = @(Test-WSUpgradeSafety)
         $blocks = @($checks | Where-Object Level -eq 'block')
@@ -385,8 +385,19 @@ function Start-WSWindowsUpgrade {
             if (Confirm-WSAction -Message ($msg + "`n`nCorrigir a inicialização agora (recomendado) antes de atualizar?") -Title "Atualizar o Windows") { Start-WSBootRepair; return }
         }
         if (-not (Confirm-WSAction -Message ($msg + "`n`nContinuar?") -Title "Atualizar o Windows")) { return }
-        Start-WSJob -Name "Baixando o Assistente de Instalação do Windows" -ScriptBlock { New-WSRestorePoint -Description "Antes do upgrade do Windows (WINSPEED)"; Start-WSWindowsUpgradeAssistant } -OnComplete {
-            Show-WSMessage -Message "O Assistente de Instalação do Windows foi aberto. Siga as telas dele; você pode continuar usando o PC enquanto ele baixa." -Title "Atualizar o Windows" | Out-Null
+        $isWin11 = ($r.Product -eq '11')
+        Start-WSJob -Name "Atualizando o Windows para $($r.NewVersion)" -Arguments @{ V = [string]$r.NewVersion; W11 = $isWin11 } -ScriptBlock {
+            param($V, $W11)
+            New-WSRestorePoint -Description "Antes do upgrade do Windows (WINSPEED)"
+            if ($W11 -and $V -match '^\d{2}H\d$') {
+                $wu = Install-WSFeatureUpdateViaWU -Version $V
+                if ($wu.Installed) { return "A versão $V foi instalada pelo Windows Update. Reinicie o PC para concluir (botão Reiniciar, embaixo)." }
+            }
+            [void](Start-WSWindowsUpgradeAssistant)
+            return "O Windows Update ainda não oferece a $V para este PC, então abri o Assistente de Instalação oficial. O app Verificação de Integridade do PC já foi instalado, então ele não vai mais ficar pedindo. Clique em Atualizar/Aceitar e instalar nele."
+        } -OnComplete {
+            $m = @($args[0] | Where-Object { $_ -is [string] })[-1]
+            if ($m) { Show-WSMessage -Message $m -Title "Atualizar o Windows" | Out-Null }
         } | Out-Null
         return
     }
