@@ -33,15 +33,516 @@ function Get-WSProblemDevices {
     foreach ($d in $devices) {
         $code = [int]$d.ConfigManagerErrorCode
         $msg = if ($messages.ContainsKey($code)) { $messages[$code] } else { "Problema no dispositivo" }
-        [pscustomobject]@{
-            Name     = if ($d.Name) { $d.Name } else { "Dispositivo desconhecido" }
-            Class    = [string]$d.PNPClass
-            Code     = $code
-            Message  = "$msg (código $code)"
-            DeviceId = [string]$d.PNPDeviceID
-            Missing  = ($code -eq 28)
+        $id = Get-WSDeviceIdentity -InstanceId ([string]$d.PNPDeviceID) -Name ([string]$d.Name) -Manufacturer ([string]$d.Manufacturer)
+        $o = New-Object PSObject
+        $o | Add-Member -NotePropertyName Name -NotePropertyValue $(if ($d.Name) { [string]$d.Name } else { "Dispositivo desconhecido" })
+        $o | Add-Member -NotePropertyName Class -NotePropertyValue ([string]$d.PNPClass)
+        $o | Add-Member -NotePropertyName Code -NotePropertyValue $code
+        $o | Add-Member -NotePropertyName Message -NotePropertyValue "$msg (código $code)"
+        $o | Add-Member -NotePropertyName DeviceId -NotePropertyValue ([string]$d.PNPDeviceID)
+        $o | Add-Member -NotePropertyName HardwareIds -NotePropertyValue ([string[]]@($d.HardwareID))
+        $o | Add-Member -NotePropertyName Missing -NotePropertyValue ($code -eq 28)
+        $o | Add-Member -NotePropertyName Identity -NotePropertyValue $id
+        $o | Add-Member -NotePropertyName Advice -NotePropertyValue (Get-WSDeviceAdvice -Code $code -Usb:($id.Bus -eq 'USB'))
+        $o
+    }
+}
+
+function Get-WSVendorName {
+    <#
+    .SYNOPSIS
+        Nome do fabricante a partir do codigo VID (USB) ou VEN (PCI).
+    #>
+    param([string]$Id, [string]$Bus)
+    $usb = @{
+        '045E' = 'Microsoft'; '046D' = 'Logitech'; '0BDA' = 'Realtek'; '8087' = 'Intel'; '0A12' = 'Cambridge Silicon Radio (Bluetooth)'; '1532' = 'Razer'
+        '0781' = 'SanDisk'; '05AC' = 'Apple'; '04E8' = 'Samsung'; '2717' = 'Xiaomi'; '18D1' = 'Google/Android'; '0E8D' = 'MediaTek'; '1A86' = 'QinHeng (CH340)'
+        '10C4' = 'Silicon Labs'; '0403' = 'FTDI'; '067B' = 'Prolific'; '0951' = 'Kingston'; '054C' = 'Sony'; '2109' = 'VIA Labs'; '0CF3' = 'Qualcomm Atheros'
+        '13D3' = 'AzureWave'; '04CA' = 'Lite-On'; '0489' = 'Foxconn'; '0B05' = 'ASUS'; '1038' = 'SteelSeries'; '1B1C' = 'Corsair'; '046A' = 'Cherry'
+        '093A' = 'PixArt'; '258A' = 'Sinowealth'; '3434' = 'Keychron'; '04F2' = 'Chicony'; '5986' = 'Bison (webcam)'; '0C45' = 'Microdia'; '1BCF' = 'Sunplus'
+        '1D6B' = 'Linux Foundation'; '05E3' = 'Genesys Logic'; '0BB4' = 'HTC'; '22B8' = 'Motorola'; '12D1' = 'Huawei'; '2A70' = 'OnePlus'; '1004' = 'LG'
+        '0FCE' = 'Sony Ericsson'; '17EF' = 'Lenovo'; '03F0' = 'HP'; '413C' = 'Dell'; '04A9' = 'Canon'; '04B8' = 'Epson'; '04F9' = 'Brother'; '0D8C' = 'C-Media (audio)'
+        '1395' = 'Sennheiser/EPOS'; '0B0E' = 'Jabra'; '047F' = 'Plantronics'; '2357' = 'TP-Link'; '0846' = 'Netgear'; '0E0F' = 'VMware'; '0A5C' = 'Broadcom'
+        '1209' = 'pid.codes (generico)'; '0483' = 'STMicroelectronics'; '2341' = 'Arduino'; '1A40' = 'Terminus (hub USB)'; '0424' = 'Microchip/SMSC'; '0451' = 'Texas Instruments'
+        '174C' = 'ASMedia'; '152D' = 'JMicron'; '0BC2' = 'Seagate'; '1058' = 'Western Digital'; '0930' = 'Toshiba'; '048D' = 'ITE'; '0E6F' = 'PDP (controle)'
+        '28DE' = 'Valve (Steam)'; '057E' = 'Nintendo'; '044F' = 'Thrustmaster'; '1430' = 'RedOctane'; '24AE' = 'Rapoo'; '1EA7' = 'SHARKOON'; '04D9' = 'Holtek'
+    }
+    $pci = @{
+        '8086' = 'Intel'; '10DE' = 'NVIDIA'; '1002' = 'AMD'; '1022' = 'AMD'; '10EC' = 'Realtek'; '14E4' = 'Broadcom'; '168C' = 'Qualcomm Atheros'; '17CB' = 'Qualcomm'
+        '1B21' = 'ASMedia'; '1969' = 'Qualcomm Atheros (Killer)'; '144D' = 'Samsung'; '15B7' = 'SanDisk/WD'; '1E0F' = 'Kioxia'; '1C5C' = 'SK hynix'; '126F' = 'Silicon Motion'
+        '1987' = 'Phison'; '2646' = 'Kingston'; '1912' = 'Renesas'; '1106' = 'VIA'; '1814' = 'Ralink/MediaTek'; '14C3' = 'MediaTek'; '1217' = 'O2Micro'; '1180' = 'Ricoh'
+        '1B4B' = 'Marvell'; '1D6A' = 'Aquantia'; '1AE0' = 'Google'; '1414' = 'Microsoft (Hyper-V)'; '15AD' = 'VMware'; '80EE' = 'VirtualBox'; '1AF4' = 'Red Hat (VirtIO)'
+        '1C00' = 'ENE'; '1D97' = 'Shenzhen Longsys'; '1CC1' = 'ADATA'; '1DBE' = 'INNOGRIT'; '1E4B' = 'MAXIO'; '197B' = 'JMicron'
+    }
+    $Id = "$Id".ToUpper()
+    if ($Bus -eq 'USB') { if ($usb.ContainsKey($Id)) { return $usb[$Id] } }
+    elseif ($pci.ContainsKey($Id)) { return $pci[$Id] }
+    return $null
+}
+
+function Get-WSDeviceIdentity {
+    <#
+    .SYNOPSIS
+        Descobre qual e o aparelho de verdade por tras de um nome generico
+        (ex.: "USB Composite Device"): fabricante, VID/PID, nome que o aparelho
+        informa, porta USB e dispositivos filhos.
+    #>
+    param([string]$InstanceId, [string]$Name, [string]$Manufacturer)
+    $ErrorActionPreference = 'Continue'
+    $bus = ($InstanceId -split '\\')[0].ToUpper()
+    $vendorId = $null; $productId = $null
+    if ($InstanceId -match 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { $vendorId = $Matches[1]; $productId = $Matches[2]; $busKind = 'USB' }
+    elseif ($InstanceId -match 'VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})') { $vendorId = $Matches[1]; $productId = $Matches[2]; $busKind = 'PCI' }
+    else { $busKind = $bus }
+    if ($bus -in 'USB', 'USBSTOR', 'HID') { $busKind = 'USB' }
+    $vendor = if ($vendorId) { Get-WSVendorName -Id $vendorId -Bus $busKind } else { $null }
+    $reported = $null; $location = $null; $children = @()
+    if (Get-Command Get-PnpDeviceProperty -ErrorAction SilentlyContinue) {
+        try {
+            $props = Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc', 'DEVPKEY_Device_LocationInfo', 'DEVPKEY_Device_Children' -ErrorAction SilentlyContinue
+            foreach ($p in $props) {
+                switch ($p.KeyName) {
+                    'DEVPKEY_Device_BusReportedDeviceDesc' { $reported = [string]$p.Data }
+                    'DEVPKEY_Device_LocationInfo' { $location = [string]$p.Data }
+                    'DEVPKEY_Device_Children' { $children = @($p.Data) }
+                }
+            }
+        } catch { }
+    }
+    $childNames = @()
+    foreach ($c in ($children | Select-Object -First 4)) {
+        $cn = (Get-CimInstance Win32_PnPEntity -Filter ("PNPDeviceID='{0}'" -f ($c -replace '\\', '\\')) -ErrorAction SilentlyContinue).Name
+        if ($cn) { $childNames += $cn }
+    }
+    if ($location -match 'Port_#0*(\d+)\.Hub_#0*(\d+)') { $location = "porta USB $($Matches[1]) do hub $($Matches[2])" }
+    $parts = @()
+    if ($reported -and $reported -ne $Name) { $parts += $reported }
+    if ($vendor) { $parts += $vendor }
+    elseif ($Manufacturer -and $Manufacturer -notmatch '^\(|Standard|Microsoft|Padr') { $parts += $Manufacturer }
+    if ($vendorId) { $parts += $(if ($busKind -eq 'USB') { "VID $vendorId / PID $productId" } else { "fabricante $vendorId / modelo $productId" }) }
+    if ($location) { $parts += $location }
+    if ($childNames.Count) { $parts += "inclui: " + ($childNames -join ', ') }
+    $r = New-Object PSObject
+    $r | Add-Member -NotePropertyName Bus -NotePropertyValue $busKind
+    $r | Add-Member -NotePropertyName VendorId -NotePropertyValue $vendorId
+    $r | Add-Member -NotePropertyName ProductId -NotePropertyValue $productId
+    $r | Add-Member -NotePropertyName Vendor -NotePropertyValue $vendor
+    $r | Add-Member -NotePropertyName ReportedName -NotePropertyValue $reported
+    $r | Add-Member -NotePropertyName Location -NotePropertyValue $location
+    $r | Add-Member -NotePropertyName Children -NotePropertyValue ([string[]]$childNames)
+    $r | Add-Member -NotePropertyName Summary -NotePropertyValue ($parts -join '  |  ')
+    $r | Add-Member -NotePropertyName SearchText -NotePropertyValue $(if ($vendorId) { if ($busKind -eq 'USB') { "VID_$vendorId PID_$productId" } else { "VEN_$vendorId DEV_$productId" } } else { $InstanceId })
+    return $r
+}
+
+function Get-WSDeviceAdvice {
+    <#
+    .SYNOPSIS
+        O que o botao Reparar vai tentar, conforme o codigo de erro.
+    #>
+    param([int]$Code, [switch]$Usb)
+    switch ($Code) {
+        22 { return "O reparo reativa o dispositivo." }
+        28 { return "O reparo procura o driver no Windows e no catálogo do fabricante e instala." }
+        14 { return "Reinicie o computador para o dispositivo voltar a funcionar." }
+        29 { return "Está desligado na BIOS/UEFI. Entre na configuração da placa-mãe e ative o recurso." }
+        12 { return "O reparo reinstala o dispositivo para o Windows redistribuir os recursos." }
+        { $_ -in 48, 52 } { return "O reparo procura uma versão compatível e assinada do driver e instala." }
+        default {
+            if ($Usb) { return "O reparo desliga a economia de energia do USB, reinicia o aparelho, reinstala o driver e, se preciso, baixa um driver novo. Se não resolver: troque de porta (de preferência atrás do gabinete, sem hub) e teste o cabo." }
+            return "O reparo reinicia o dispositivo, reinstala o driver e, se preciso, baixa um driver novo do fabricante."
         }
     }
+}
+
+function Get-WSDeviceErrorCode {
+    param([string]$InstanceId)
+    $d = Get-CimInstance Win32_PnPEntity -Filter ("PNPDeviceID='{0}'" -f ($InstanceId -replace '\\', '\\')) -ErrorAction SilentlyContinue
+    if (-not $d) { return -1 }
+    return [int]$d.ConfigManagerErrorCode
+}
+
+function Disable-WSUsbPowerSaving {
+    <#
+    .SYNOPSIS
+        Desliga a suspensao seletiva do USB e o "permitir que o computador desligue
+        este dispositivo" no aparelho e nos hubs USB.
+    #>
+    param([string]$InstanceId)
+    $ErrorActionPreference = 'Continue'
+    $usbGroup = '2a737441-1930-4402-8d77-b2bebba308a3'; $suspend = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
+    & powercfg.exe /setacvalueindex SCHEME_CURRENT $usbGroup $suspend 0 2>&1 | Out-Null
+    & powercfg.exe /setdcvalueindex SCHEME_CURRENT $usbGroup $suspend 0 2>&1 | Out-Null
+    & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
+    $n = 0
+    foreach ($p in (Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue)) {
+        $iid = ($p.InstanceName -replace '_\d+$', '')
+        if ($iid -like 'USB\*' -or ($InstanceId -and $iid -eq $InstanceId)) {
+            if ($p.Enable) { try { Set-CimInstance -InputObject $p -Property @{ Enable = $false } -ErrorAction Stop; $n++ } catch { } }
+        }
+    }
+    Write-WSLog "Economia de energia do USB desligada ($n dispositivo(s) USB não serão mais desligados pelo Windows)." -Level OK
+}
+
+function Restart-WSDevice {
+    param([string]$InstanceId)
+    $ErrorActionPreference = 'Continue'
+    $out = & pnputil.exe /restart-device "$InstanceId" 2>&1
+    if ($LASTEXITCODE -eq 0) { return }
+    # Windows sem /restart-device: desativa e ativa
+    Disable-PnpDevice -InstanceId $InstanceId -Confirm:$false -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    Enable-PnpDevice -InstanceId $InstanceId -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Repair-WSDevice {
+    <#
+    .SYNOPSIS
+        Tenta consertar um dispositivo com erro, do passo mais leve ao mais forte,
+        conferindo depois de cada passo se o erro sumiu.
+    #>
+    param([Parameter(Mandatory)][string]$InstanceId, [string[]]$HardwareIds, [string]$Name)
+    $ErrorActionPreference = 'Continue'
+    $steps = New-Object System.Collections.Generic.List[string]
+    $code = Get-WSDeviceErrorCode -InstanceId $InstanceId
+    $label = if ($Name) { $Name } else { $InstanceId }
+    Write-WSLog "Reparando $label (código $code)"
+    $ok = { param($c) $c -eq 0 -or $c -eq -1 }
+    $isUsb = $InstanceId -match '^(USB|HID|USBSTOR)\\'
+
+    if ($code -eq 14) { $sync.RestartNeeded = $true; $steps.Add("O Windows pede para reiniciar o computador."); }
+    if ($code -eq 29) { $steps.Add("O dispositivo está desligado na BIOS/UEFI. Ative-o na configuração da placa-mãe.") }
+    if ($code -in 14, 29) { return [pscustomobject]@{ Fixed = $false; Code = $code; Steps = [string[]]$steps } }
+
+    if ($code -eq 22) {
+        Set-WSStatus -Text "Reativando $label" -Percent 20
+        Enable-PnpDevice -InstanceId $InstanceId -Confirm:$false -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        $code = Get-WSDeviceErrorCode -InstanceId $InstanceId
+        $steps.Add("Dispositivo reativado.")
+    }
+    if (-not (& $ok $code) -and $isUsb) {
+        Set-WSStatus -Text "Desligando a economia de energia do USB" -Percent 25
+        Disable-WSUsbPowerSaving -InstanceId $InstanceId
+        $steps.Add("Economia de energia do USB desligada.")
+    }
+    if (-not (& $ok $code) -and $code -ne 28) {
+        Set-WSStatus -Text "Reiniciando $label" -Percent 40
+        Restart-WSDevice -InstanceId $InstanceId
+        Start-Sleep -Seconds 3
+        $code = Get-WSDeviceErrorCode -InstanceId $InstanceId
+        $steps.Add("Dispositivo reiniciado.")
+    }
+    if (-not (& $ok $code)) {
+        Set-WSStatus -Text "Reinstalando $label" -Percent 55
+        & pnputil.exe /remove-device "$InstanceId" 2>&1 | Out-Null
+        Start-Sleep -Seconds 2
+        & pnputil.exe /scan-devices 2>&1 | Out-Null
+        Start-Sleep -Seconds 5
+        $code = Get-WSDeviceErrorCode -InstanceId $InstanceId
+        $steps.Add("Dispositivo removido e detectado de novo (driver reinstalado).")
+    }
+    if (-not (& $ok $code) -and $HardwareIds) {
+        Set-WSStatus -Text "Procurando driver do fabricante" -Percent 70
+        $drv = Find-WSCatalogDriver -HardwareIds $HardwareIds
+        if ($drv) {
+            $r = Install-WSCatalogDriver -Driver $drv
+            if ($r.Installed) {
+                $steps.Add("Driver do fabricante instalado: $($drv.Title).")
+                Start-Sleep -Seconds 3
+                $code = Get-WSDeviceErrorCode -InstanceId $InstanceId
+            } else { $steps.Add("O driver $($drv.Title) foi baixado, mas o Windows não o aceitou para este aparelho.") }
+        } else { $steps.Add("Nenhum driver deste aparelho no catálogo do fabricante.") }
+    }
+    $fixed = & $ok $code
+    if ($fixed) { Write-WSLog "$label voltou a funcionar." -Level OK }
+    else {
+        if ($isUsb) { $steps.Add("Ainda com erro (código $code). Troque de porta USB (prefira as de trás do gabinete, sem hub), teste outro cabo e reinicie o computador. Se o erro seguir em outro PC, o aparelho está com defeito.") }
+        else { $steps.Add("Ainda com erro (código $code). Reinicie o computador e tente de novo; se continuar, atualize a BIOS e o chipset pelo site do fabricante.") }
+        Write-WSLog "$label continua com erro (código $code)." -Level WARN
+    }
+    Set-WSStatus -Percent 100
+    return [pscustomobject]@{ Fixed = [bool]$fixed; Code = $code; Steps = [string[]]$steps }
+}
+
+# ---------------------------------------------------------------------------
+#  Drivers direto do fabricante: Catalogo do Microsoft Update e NVIDIA
+# ---------------------------------------------------------------------------
+
+function Get-WSCatalogQueries {
+    <#
+    .SYNOPSIS
+        Transforma IDs de hardware em buscas para o catalogo, da mais especifica a mais geral.
+    #>
+    param([string[]]$HardwareIds)
+    $q = New-Object System.Collections.Generic.List[string]
+    foreach ($h in $HardwareIds) {
+        if (-not $h) { continue }
+        $h = $h.ToUpper()
+        if ($h -match 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { $c = "VID_$($Matches[1])&PID_$($Matches[2])" }
+        elseif ($h -match '(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}&SUBSYS_[0-9A-F]{8})') { $c = $Matches[1] }
+        elseif ($h -match '(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})') { $c = $Matches[1] }
+        elseif ($h -match '^ACPI\\(?:VEN_)?([A-Z0-9]{3,4})&?(?:DEV_)?([0-9A-F]{4})') { $c = "ACPI\$($Matches[1])$($Matches[2])" }
+        else { $c = $h -replace '&REV_[0-9A-F]+', '' }
+        if (-not $q.Contains($c)) { $q.Add($c) }
+        if ($q.Count -ge 3) { break }
+    }
+    return [string[]]$q
+}
+
+function Search-WSCatalog {
+    <#
+    .SYNOPSIS
+        Busca no Catalogo do Microsoft Update (onde os fabricantes publicam os drivers).
+    #>
+    param([string]$Query)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $url = 'https://www.catalog.update.microsoft.com/Search.aspx?q=' + [uri]::EscapeDataString($Query)
+    $html = (Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WINSPEED' -TimeoutSec 40 -ErrorAction Stop).Content
+    $rows = [regex]::Matches($html, '<tr id="([0-9a-f-]{36})_R\d+"[^>]*>(.*?)</tr>', 'Singleline')
+    foreach ($m in $rows) {
+        $cells = [regex]::Matches($m.Groups[2].Value, '<td[^>]*>(.*?)</td>', 'Singleline') | ForEach-Object { ([regex]::Replace(([regex]::Replace($_.Groups[1].Value, '<[^>]+>', ' ')), '\s+', ' ')).Trim() }
+        $cells = @($cells)
+        if ($cells.Count -lt 7) { continue }
+        $ver = $null; try { $ver = [version]$cells[5] } catch { }
+        $date = $null; try { $date = [datetime]::ParseExact($cells[4], 'M/d/yyyy', [Globalization.CultureInfo]::InvariantCulture) } catch { }
+        $o = New-Object PSObject
+        $o | Add-Member -NotePropertyName Id -NotePropertyValue $m.Groups[1].Value
+        $o | Add-Member -NotePropertyName Title -NotePropertyValue ([System.Net.WebUtility]::HtmlDecode($cells[1]))
+        $o | Add-Member -NotePropertyName Products -NotePropertyValue ([System.Net.WebUtility]::HtmlDecode($cells[2]))
+        $o | Add-Member -NotePropertyName Classification -NotePropertyValue $cells[3]
+        $o | Add-Member -NotePropertyName Date -NotePropertyValue $date
+        $o | Add-Member -NotePropertyName Version -NotePropertyValue $ver
+        $o | Add-Member -NotePropertyName Size -NotePropertyValue (($cells[6] -split ' ')[0..1] -join ' ')
+        $o
+    }
+}
+
+function Find-WSCatalogDriver {
+    <#
+    .SYNOPSIS
+        Encontra o driver mais novo para Windows 10/11 (x64) que serve nos IDs de hardware informados.
+        Com -NewerThan, so devolve se for mais novo que a versao instalada.
+    #>
+    param([string[]]$HardwareIds, [string]$NewerThan)
+    $ErrorActionPreference = 'Continue'
+    $installed = $null; if ($NewerThan) { try { $installed = [version]$NewerThan } catch { } }
+    foreach ($q in (Get-WSCatalogQueries -HardwareIds $HardwareIds)) {
+        try { $found = @(Search-WSCatalog -Query $q) } catch { Write-WSLog "Catálogo do Microsoft Update indisponível: $($_.Exception.Message)" -Level WARN; return $null }
+        $ok = @($found | Where-Object {
+                $_.Version -and $_.Classification -like 'Drivers*' -and $_.Products -match 'Windows 1[01]' -and
+                $_.Title -notmatch 'ARM64' -and $_.Products -notmatch 'ARM64'
+            } | Sort-Object Version, Date -Descending)
+        if ($ok.Count -eq 0) { continue }
+        $best = $ok[0]
+        if ($installed -and $best.Version -le $installed) { return $null }
+        return $best
+    }
+    return $null
+}
+
+function Get-WSCatalogDownloadUrl {
+    param([string]$Id)
+    $body = 'updateIDs=' + [uri]::EscapeDataString('[{"size":0,"languages":"","uidInfo":"' + $Id + '","updateID":"' + $Id + '"}]')
+    $html = (Invoke-WebRequest -Uri 'https://www.catalog.update.microsoft.com/DownloadDialog.aspx' -Method Post -Body $body -ContentType 'application/x-www-form-urlencoded' -UseBasicParsing -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WINSPEED' -TimeoutSec 40 -ErrorAction Stop).Content
+    $m = [regex]::Matches($html, "files\[\d+\]\.url = '([^']+)'")
+    return @($m | ForEach-Object { $_.Groups[1].Value })
+}
+
+function Save-WSDownload {
+    <#
+    .SYNOPSIS
+        Baixa um arquivo (BITS, com WebClient como alternativa).
+    #>
+    param([string]$Url, [string]$Path)
+    New-Item -Path (Split-Path $Path) -ItemType Directory -Force | Out-Null
+    try { Start-BitsTransfer -Source $Url -Destination $Path -ErrorAction Stop }
+    catch {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        (New-Object System.Net.WebClient).DownloadFile($Url, $Path)
+    }
+    if (-not (Test-Path $Path)) { throw "Download falhou: $Url" }
+}
+
+function Install-WSCatalogDriver {
+    <#
+    .SYNOPSIS
+        Baixa o pacote do catalogo, extrai e instala com o pnputil. O Windows so troca
+        o driver se o novo servir no aparelho e for melhor que o atual.
+    #>
+    param([Parameter(Mandatory)]$Driver)
+    $ErrorActionPreference = 'Continue'
+    $dir = Join-Path $sync.dir "drivers\$($Driver.Id)"
+    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item $dir -ItemType Directory -Force | Out-Null
+    Write-WSLog "Baixando do fabricante: $($Driver.Title) ($($Driver.Size))"
+    $urls = @(Get-WSCatalogDownloadUrl -Id $Driver.Id)
+    if ($urls.Count -eq 0) { Write-WSLog "O catálogo não devolveu o link de download." -Level WARN; return [pscustomobject]@{ Installed = $false } }
+    $i = 0
+    foreach ($u in $urls) {
+        $i++
+        $file = Join-Path $dir ("pacote$i" + [IO.Path]::GetExtension(([uri]$u).AbsolutePath))
+        Save-WSDownload -Url $u -Path $file
+        $x = Join-Path $dir "x$i"
+        New-Item $x -ItemType Directory -Force | Out-Null
+        & expand.exe -F:* "$file" "$x" 2>&1 | Out-Null
+        # Alguns pacotes trazem outro .cab dentro
+        foreach ($inner in (Get-ChildItem $x -Filter *.cab -Recurse -ErrorAction SilentlyContinue)) { & expand.exe -F:* "$($inner.FullName)" "$($inner.DirectoryName)" 2>&1 | Out-Null }
+    }
+    if (-not (Get-ChildItem $dir -Filter *.inf -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        Write-WSLog "O pacote baixado não tem drivers (.inf)." -Level WARN
+        return [pscustomobject]@{ Installed = $false }
+    }
+    $out = & pnputil.exe /add-driver "$dir\*.inf" /subdirs /install 2>&1
+    $code = $LASTEXITCODE
+    foreach ($l in $out) { if ("$l".Trim()) { Write-WSLog "  $l" } }
+    # 0 = ok; 3010 = ok, reiniciar; 259 = nada a fazer (driver atual ja e melhor)
+    if ($code -eq 3010) { $sync.RestartNeeded = $true }
+    $installed = $code -in 0, 3010
+    if ($installed) { Write-WSLog "Driver instalado: $($Driver.Title)" -Level OK } else { Write-WSLog "O Windows não trocou o driver (código $code)." -Level WARN }
+    return [pscustomobject]@{ Installed = $installed; ExitCode = $code }
+}
+
+function ConvertTo-WSNvidiaVersion {
+    # 32.0.15.6094 -> 560.94
+    param([string]$DriverVersion)
+    $d = ($DriverVersion -replace '\D', '')
+    if ($d.Length -lt 5) { return $null }
+    $d = $d.Substring($d.Length - 5)
+    return "{0}.{1}" -f $d.Substring(0, 3), $d.Substring(3)
+}
+
+function Find-WSNvidiaDriver {
+    <#
+    .SYNOPSIS
+        Consulta o site da NVIDIA pelo driver Game Ready mais novo da placa instalada.
+    #>
+    param([string]$GpuName)
+    $ErrorActionPreference = 'Continue'
+    $gpu = if ($GpuName) { [pscustomobject]@{ Name = $GpuName; DriverVersion = '' } } else { Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1 }
+    if (-not $gpu) { return $null }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $name = ($gpu.Name -replace '^NVIDIA\s+', '').Trim()
+    $xml = [xml](Invoke-WebRequest -Uri 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3' -UseBasicParsing -TimeoutSec 40 -ErrorAction Stop).Content
+    $entry = $xml.LookupValueSearch.LookupValues.LookupValue | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+    if (-not $entry) { $entry = $xml.LookupValueSearch.LookupValues.LookupValue | Where-Object { $name -like "$($_.Name)*" } | Sort-Object { $_.Name.Length } -Descending | Select-Object -First 1 }
+    if (-not $entry) { Write-WSLog "Placa $name não encontrada na lista da NVIDIA." -Level WARN; return $null }
+    $api = "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid=$($entry.ParentID)&pfid=$($entry.Value)&osID=57&languageCode=1033&isWHQL=1&dch=1&sort1=0&numberOfResults=1"
+    $json = (Invoke-WebRequest -Uri $api -UseBasicParsing -TimeoutSec 40 -ErrorAction Stop).Content | ConvertFrom-Json
+    $info = @($json.IDS)[0].downloadInfo
+    if (-not $info -or -not $info.DownloadURL) { return $null }
+    $current = ConvertTo-WSNvidiaVersion -DriverVersion $gpu.DriverVersion
+    $newer = $true
+    if ($current) { try { $newer = ([version]$info.Version -gt [version]$current) } catch { } }
+    $o = New-Object PSObject
+    $o | Add-Member -NotePropertyName Gpu -NotePropertyValue $gpu.Name
+    $o | Add-Member -NotePropertyName Version -NotePropertyValue ([string]$info.Version)
+    $o | Add-Member -NotePropertyName Installed -NotePropertyValue $current
+    $o | Add-Member -NotePropertyName Newer -NotePropertyValue $newer
+    $o | Add-Member -NotePropertyName Url -NotePropertyValue ([string]$info.DownloadURL)
+    $o | Add-Member -NotePropertyName Size -NotePropertyValue ([string]$info.DownloadURLFileSize)
+    return $o
+}
+
+function Install-WSNvidiaDriver {
+    <#
+    .SYNOPSIS
+        Baixa o instalador oficial da NVIDIA e instala em modo silencioso (sem reiniciar).
+    #>
+    param([Parameter(Mandatory)]$Driver)
+    $ErrorActionPreference = 'Continue'
+    if ($Driver.Url -notmatch '^https://[a-z0-9.-]+\.nvidia\.com/') { throw "Link de download inesperado: $($Driver.Url)" }
+    $file = Join-Path $sync.dir "drivers\nvidia-$($Driver.Version).exe"
+    if (-not (Test-Path $file)) {
+        Write-WSLog "Baixando o driver NVIDIA $($Driver.Version) ($($Driver.Size)). Pode demorar..."
+        Set-WSStatus -Text "Baixando o driver NVIDIA $($Driver.Version) ($($Driver.Size))" -Percent -1
+        Save-WSDownload -Url $Driver.Url -Path $file
+    }
+    $sig = Get-AuthenticodeSignature -FilePath $file
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'NVIDIA') {
+        Remove-Item $file -Force -ErrorAction SilentlyContinue
+        throw "A assinatura digital do instalador da NVIDIA não confere. Download descartado."
+    }
+    Set-WSStatus -Text "Instalando o driver NVIDIA $($Driver.Version) (a tela pode piscar)" -Percent -1
+    Write-WSLog "Instalando o driver NVIDIA $($Driver.Version). A tela pode piscar algumas vezes."
+    $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot', '-noeula' -Wait -PassThru
+    $ok = $p.ExitCode -in 0, 1
+    $sync.RestartNeeded = $true
+    if ($ok) { Write-WSLog "Driver NVIDIA $($Driver.Version) instalado." -Level OK } else { Write-WSLog "O instalador da NVIDIA terminou com código $($p.ExitCode)." -Level WARN }
+    return [pscustomobject]@{ Installed = $ok; ExitCode = $p.ExitCode }
+}
+
+function Update-WSDriverFromVendor {
+    <#
+    .SYNOPSIS
+        Atualiza um driver direto da fonte do fabricante: NVIDIA pelo site da NVIDIA,
+        os demais pelo Catalogo do Microsoft Update. Devolve Status updated/current/notfound/failed.
+    #>
+    param([Parameter(Mandatory)]$Driver)
+    $ErrorActionPreference = 'Continue'
+    $r = New-Object PSObject
+    $r | Add-Member -NotePropertyName Name -NotePropertyValue $Driver.Name
+    $r | Add-Member -NotePropertyName Status -NotePropertyValue 'notfound'
+    $r | Add-Member -NotePropertyName Version -NotePropertyValue $null
+    $r | Add-Member -NotePropertyName Source -NotePropertyValue $null
+    try {
+        if ($Driver.Class -eq 'DISPLAY' -and "$($Driver.Provider) $($Driver.Name)" -match 'NVIDIA') {
+            $nv = Find-WSNvidiaDriver -GpuName $Driver.Name
+            if ($nv) {
+                $nv.Installed = ConvertTo-WSNvidiaVersion -DriverVersion $Driver.Version
+                try { $nv.Newer = ([version]$nv.Version -gt [version]$nv.Installed) } catch { }
+                $r.Source = 'NVIDIA'; $r.Version = $nv.Version
+                if (-not $nv.Newer) { $r.Status = 'current'; return $r }
+                $i = Install-WSNvidiaDriver -Driver $nv
+                $r.Status = if ($i.Installed) { 'updated' } else { 'failed' }
+                return $r
+            }
+        }
+        $ids = @($Driver.HardwareId) | Where-Object { $_ }
+        if (-not $ids) { return $r }
+        $any = Find-WSCatalogDriver -HardwareIds $ids
+        if (-not $any) { return $r }
+        $r.Source = "Catálogo do Microsoft Update"
+        $r.Version = [string]$any.Version
+        $cur = $null; try { $cur = [version]$Driver.Version } catch { }
+        if ($cur -and $any.Version -le $cur) { $r.Status = 'current'; return $r }
+        $i = Install-WSCatalogDriver -Driver $any
+        # Confere no aparelho: o Windows so troca se o driver novo for o mais adequado
+        $now = if ($Driver.DeviceId) { Get-WSDeviceDriverVersion -DeviceId $Driver.DeviceId } else { $null }
+        if ($now -and $cur) {
+            $r.Status = if ([version]$now -gt $cur) { 'updated' } else { 'kept' }
+            if ($r.Status -eq 'kept') { Write-WSLog "$($Driver.Name): o Windows manteve a versão $($Driver.Version), que é a mais adequada para este aparelho." }
+        } else {
+            $r.Status = if ($i.Installed) { 'updated' } else { 'failed' }
+        }
+    } catch {
+        Write-WSLog "Falha ao atualizar $($Driver.Name): $($_.Exception.Message)" -Level WARN
+        $r.Status = 'failed'
+    }
+    return $r
+}
+
+function Get-WSDeviceDriverVersion {
+    param([string]$DeviceId)
+    $d = Get-CimInstance Win32_PnPSignedDriver -Filter ("DeviceID='{0}'" -f ($DeviceId -replace '\\', '\\')) -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($d) { return [string]$d.DriverVersion }
+    return $null
+}
+
+function Update-WSAllVendorDrivers {
+    <#
+    .SYNOPSIS
+        Confere todos os drivers de fabricantes e instala as versoes mais novas.
+    #>
+    $list = @(Get-WSInstalledDrivers | Where-Object { $_.HardwareId })
+    $results = @()
+    $i = 0
+    foreach ($d in $list) {
+        $i++
+        Set-WSStatus -Text "Conferindo no fabricante: $($d.Name) ($i de $($list.Count))" -Percent ([int]($i / [Math]::Max(1, $list.Count) * 100))
+        $results += Update-WSDriverFromVendor -Driver $d
+    }
+    return $results
 }
 
 function Get-WSInstalledDrivers {
@@ -64,6 +565,8 @@ function Get-WSInstalledDrivers {
                 Date     = if ($date) { $date.ToString('dd/MM/yyyy') } else { '' }
                 Years    = $age
                 Inf      = [string]$_.InfName
+                HardwareId = [string]$_.HardWareID
+                DeviceId = [string]$_.DeviceID
             }
         }
 }

@@ -139,6 +139,49 @@ foreach ($check in @(
         @{ N = 'Get-WSHardwareInfo'; S = { $h = Get-WSHardwareInfo; if (-not $h.CPU -or -not $h.RAM) { throw 'sem CPU/RAM' }; $h } },
         @{ N = 'Get-WSMemoryTestResult'; S = { Get-WSMemoryTestResult } },
         @{ N = 'Get-WSNetAdapters'; S = { @(Get-WSNetAdapters) } },
+        @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) | ForEach-Object { "$($_.Name): $($_.Identity.Summary)" } } },
+        @{ N = 'Get-WSDeviceIdentity'; S = {
+                $dev = Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -match '^(PCI|USB)\\' } | Select-Object -First 3
+                if (-not $dev) { return 'sem dispositivos PCI/USB' }
+                $dev | ForEach-Object { $i = Get-WSDeviceIdentity -InstanceId $_.PNPDeviceID -Name $_.Name -Manufacturer $_.Manufacturer; "$($_.Name) => $($i.Summary)" }
+            } },
+        @{ N = 'Get-WSCatalogQueries'; S = {
+                $q = Get-WSCatalogQueries -HardwareIds @('PCI\VEN_10EC&DEV_8168&SUBSYS_86771043&REV_15', 'PCI\VEN_10EC&DEV_8168&SUBSYS_86771043', 'PCI\VEN_10EC&DEV_8168')
+                if ($q[0] -ne 'VEN_10EC&DEV_8168&SUBSYS_86771043' -or $q[1] -ne 'VEN_10EC&DEV_8168') { throw "Buscas erradas: $($q -join ' ; ')" }
+                $u = Get-WSCatalogQueries -HardwareIds @('USB\VID_046D&PID_C52B&REV_2411&MI_00')
+                if ($u[0] -ne 'VID_046D&PID_C52B') { throw "Busca USB errada: $u" }
+                ($q + $u) -join ' ; '
+            } },
+        @{ N = 'Find-WSCatalogDriver'; S = {
+                $d = Find-WSCatalogDriver -HardwareIds @('PCI\VEN_10EC&DEV_8168')
+                if (-not $d -or -not $d.Version) { throw 'Catalogo nao devolveu driver para a placa Realtek 8168' }
+                $urls = @(Get-WSCatalogDownloadUrl -Id $d.Id)
+                if ($urls.Count -eq 0 -or $urls[0] -notmatch '^https?://') { throw 'Sem link de download' }
+                "$($d.Title) | $($d.Version) | $($d.Date) | $($urls[0])"
+            } },
+        @{ N = 'Install-WSCatalogDriver'; S = {
+                # Baixa, extrai e passa pelo pnputil (no executor nao ha placa Realtek, entao nada e trocado)
+                $d = Find-WSCatalogDriver -HardwareIds @('PCI\VEN_10EC&DEV_8168')
+                $r = Install-WSCatalogDriver -Driver $d
+                $infs = @(Get-ChildItem (Join-Path $sync.dir "drivers\$($d.Id)") -Filter *.inf -Recurse).Count
+                if ($infs -eq 0) { throw 'Pacote extraido sem .inf' }
+                "$infs inf, pnputil $($r.ExitCode)"
+            } },
+        @{ N = 'Find-WSNvidiaDriver'; S = {
+                $out = foreach ($g in 'NVIDIA GeForce RTX 3060', 'NVIDIA GeForce RTX 4060 Laptop GPU', 'NVIDIA GeForce GTX 1650') {
+                    $n = Find-WSNvidiaDriver -GpuName $g
+                    if (-not $n -or $n.Url -notmatch '^https://[a-z0-9.-]+\.nvidia\.com/') { throw "NVIDIA nao devolveu driver para $g" }
+                    "$g => $($n.Version) $($n.Size)"
+                }
+                $out -join ' ; '
+            } },
+        @{ N = 'ConvertTo-WSNvidiaVersion'; S = { $v = ConvertTo-WSNvidiaVersion '32.0.15.6094'; if ($v -ne '560.94') { throw "veio $v" }; $v } },
+        @{ N = 'Update-WSDriverFromVendor (informativo)'; S = {
+                $d = @(Get-WSInstalledDrivers | Where-Object HardwareId | Select-Object -First 1)
+                if (-not $d) { return 'sem drivers de fabricante no executor' }
+                $r = Update-WSDriverFromVendor -Driver $d[0]
+                "$($r.Name): $($r.Status) $($r.Version)"
+            } },
         @{ N = 'Get-WSNetTuningPlan'; S = { $a = @(Get-WSNetAdapters); $p = @(Get-WSNetTuningPlan -Adapters @($a.Name)); "$($p.Count) alteracoes: " + (($p | ForEach-Object { "$($_.Keyword) $($_.Current)->$($_.Target)" }) -join '; ') } },
         @{ N = 'Get-WSHealthCheck'; S = { $h = Get-WSHealthCheck; if ($h.Checks.Count -lt 6) { throw "Check-up com so $($h.Checks.Count) verificacoes" }; "nota $($h.Score), $($h.Checks.Count) verificacoes: " + (($h.Checks | ForEach-Object { "$($_.Title)=$($_.State)" }) -join '; ') } },
         @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) } },
