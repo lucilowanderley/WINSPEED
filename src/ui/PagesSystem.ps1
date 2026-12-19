@@ -449,6 +449,143 @@ function Start-WSHideUpdates {
     Start-WSJob -Name $(if ($Hidden) { "Bloqueando atualizações" } else { "Liberando atualizações" }) -Arguments @{ Ids = [string[]]@($sel | ForEach-Object Id); H = $Hidden } -ScriptBlock { param($Ids, $H) Set-WSUpdateHidden -Ids $Ids -Hidden $H } -OnComplete { Update-WSPendingUpdateList } | Out-Null
 }
 
+# ------------------------------------------------- Teste de velocidade ----
+function ConvertTo-WSGaugeFraction {
+    # Escala igual a do teste do Windows: 0, 1, 5, 10, 50, 100, 500, 1000 Mbps em distancias iguais
+    param([double]$Mbps)
+    $ticks = 0, 1, 5, 10, 50, 100, 500, 1000
+    if ($Mbps -le 0) { return 0 }
+    if ($Mbps -ge 1000) { return 1 }
+    for ($i = 1; $i -lt $ticks.Count; $i++) {
+        if ($Mbps -le $ticks[$i]) {
+            $a = $ticks[$i - 1]; $b = $ticks[$i]
+            $f = if ($a -eq 0) { $Mbps / $b } else { [Math]::Log($Mbps / $a) / [Math]::Log($b / $a) }
+            return (($i - 1) + $f) / ($ticks.Count - 1)
+        }
+    }
+    return 1
+}
+
+function Get-WSGaugePoint {
+    param([double]$Fraction, [double]$Radius, [double]$Cx = 150, [double]$Cy = 140)
+    $a = [Math]::PI * (1 - $Fraction)
+    return New-Object System.Windows.Point(($Cx + $Radius * [Math]::Cos($a)), ($Cy - $Radius * [Math]::Sin($a)))
+}
+
+function Set-WSGaugeValue {
+    param([double]$Mbps)
+    $f = [Math]::Max(0.001, (ConvertTo-WSGaugeFraction -Mbps $Mbps))
+    $fig = New-Object System.Windows.Media.PathFigure
+    $fig.StartPoint = Get-WSGaugePoint -Fraction 0 -Radius 118
+    $seg = New-Object System.Windows.Media.ArcSegment((Get-WSGaugePoint -Fraction $f -Radius 118), (New-Object System.Windows.Size(118, 118)), 0, $false, [System.Windows.Media.SweepDirection]::Clockwise, $true)
+    [void]$fig.Segments.Add($seg)
+    $geo = New-Object System.Windows.Media.PathGeometry
+    [void]$geo.Figures.Add($fig)
+    $sync.UI.SpeedArc.Data = $geo
+}
+
+function New-WSSpeedTestPanel {
+    $panel = New-Object System.Windows.Controls.Border
+    $panel.CornerRadius = 12; $panel.Padding = '16,12'; $panel.Width = 340; $panel.VerticalAlignment = 'Top'
+    $panel.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'InputBrush')
+    $st = New-WSStack
+    [void]$st.Children.Add((New-WSText -Text "Teste de velocidade da internet" -Weight SemiBold))
+    $cv = New-Object System.Windows.Controls.Canvas
+    $cv.Width = 300; $cv.Height = 165; $cv.Margin = '0,6,0,0'; $cv.HorizontalAlignment = 'Center'
+    # Arco de fundo
+    $bg = New-Object System.Windows.Shapes.Path
+    $bg.StrokeThickness = 16; $bg.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'AccentSoftBrush')
+    $fig = New-Object System.Windows.Media.PathFigure; $fig.StartPoint = Get-WSGaugePoint -Fraction 0 -Radius 118
+    [void]$fig.Segments.Add((New-Object System.Windows.Media.ArcSegment((Get-WSGaugePoint -Fraction 1 -Radius 118), (New-Object System.Windows.Size(118, 118)), 0, $false, [System.Windows.Media.SweepDirection]::Clockwise, $true)))
+    $g = New-Object System.Windows.Media.PathGeometry; [void]$g.Figures.Add($fig); $bg.Data = $g
+    [void]$cv.Children.Add($bg)
+    $sync.UI.SpeedArc = New-Object System.Windows.Shapes.Path
+    $sync.UI.SpeedArc.StrokeThickness = 16; $sync.UI.SpeedArc.StrokeStartLineCap = 'Round'; $sync.UI.SpeedArc.StrokeEndLineCap = 'Round'
+    $sync.UI.SpeedArc.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'AccentBrush')
+    [void]$cv.Children.Add($sync.UI.SpeedArc)
+    # Marcas da escala
+    $ticks = 0, 1, 5, 10, 50, 100, 500, 1000
+    for ($i = 0; $i -lt $ticks.Count; $i++) {
+        $pt = Get-WSGaugePoint -Fraction ($i / ($ticks.Count - 1)) -Radius 92
+        $t = New-WSText -Text ("{0:N0}" -f $ticks[$i]) -Size 10.5 -Brush SubTextBrush
+        $t.Width = 40; $t.TextAlignment = 'Center'
+        [System.Windows.Controls.Canvas]::SetLeft($t, $pt.X - 20); [System.Windows.Controls.Canvas]::SetTop($t, $pt.Y - 8)
+        [void]$cv.Children.Add($t)
+    }
+    # Centro: valor ao vivo e botao
+    $center = New-WSStack
+    $center.Width = 150
+    $sync.UI.SpeedValue = New-WSText -Text "" -Size 24 -Weight Bold
+    $sync.UI.SpeedValue.TextAlignment = 'Center'; $sync.UI.SpeedValue.HorizontalAlignment = 'Center'
+    $sync.UI.SpeedPhase = New-WSText -Text "" -Size 11 -Brush SubTextBrush
+    $sync.UI.SpeedPhase.HorizontalAlignment = 'Center'
+    $sync.UI.SpeedStart = New-WSButton -Text "Iniciar" -Kind Primary -Margin '0,4,0,0' -OnClick { Start-WSSpeedTest }
+    $sync.UI.SpeedStart.HorizontalAlignment = 'Center'
+    [void]$center.Children.Add($sync.UI.SpeedValue)
+    [void]$center.Children.Add($sync.UI.SpeedPhase)
+    [void]$center.Children.Add($sync.UI.SpeedStart)
+    [System.Windows.Controls.Canvas]::SetLeft($center, 75); [System.Windows.Controls.Canvas]::SetTop($center, 78)
+    [void]$cv.Children.Add($center)
+    [void]$st.Children.Add($cv)
+    # Resultados
+    $res = New-WSUniformGrid -Columns 3 -MinItemWidth 90
+    foreach ($k in @(@('Ping', "Ping"), @('Down', "Baixar"), @('Up', "Carregar"))) {
+        $c = New-WSStack -Margin '0,4,0,0'
+        [void]$c.Children.Add((New-WSText -Text $k[1] -Size 11.5 -Brush SubTextBrush))
+        $v = New-WSText -Text "--" -Size 15 -Weight SemiBold
+        [void]$c.Children.Add($v)
+        $sync.UI["Speed$($k[0])"] = $v
+        [void]$res.Children.Add($c)
+    }
+    [void]$st.Children.Add($res)
+    $sync.UI.SpeedNote = New-WSText -Text "Servidores da Cloudflare. Usa cerca de 100 a 500 MB de dados." -Size 10.5 -Brush SubTextBrush -Wrap -Margin '0,6,0,0'
+    [void]$st.Children.Add($sync.UI.SpeedNote)
+    $panel.Child = $st
+    Set-WSGaugeValue -Mbps 0
+    return $panel
+}
+
+function Start-WSSpeedTest {
+    if ($sync.SpeedRunning) { return }
+    $sync.SpeedRunning = $true
+    $sync.UI.SpeedStart.Visibility = 'Collapsed'
+    foreach ($k in 'Ping', 'Down', 'Up') { $sync.UI["Speed$k"].Text = "--" }
+    $sync.UI.SpeedPhase.Text = "conectando..."
+    Start-WSJob -Background -Name "Teste de velocidade" -ScriptBlock { Invoke-WSSpeedTest } -OnComplete {
+        $sync.SpeedRunning = $false
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Down'] })[-1]
+        $sync.UI.SpeedStart.Visibility = 'Visible'
+        if (-not $r) { $sync.UI.SpeedPhase.Text = "falhou: sem conexão"; $sync.UI.SpeedValue.Text = ""; Set-WSGaugeValue -Mbps 0; return }
+        $sync.UI.SpeedPing.Text = "$($r.Ping) ms"
+        $sync.UI.SpeedDown.Text = "$($r.Down) Mbps"
+        $sync.UI.SpeedUp.Text = "$($r.Up) Mbps"
+        $sync.UI.SpeedValue.Text = "$($r.Down)"
+        $sync.UI.SpeedPhase.Text = "Mbps (download)"
+        $sync.UI.SpeedNote.Text = "Variação do ping (jitter): $($r.Jitter) ms. Servidores da Cloudflare."
+        Set-WSGaugeValue -Mbps $r.Down
+    } | Out-Null
+}
+
+function Update-WSSpeedGauge {
+    # Chamado pelo relogio da interface enquanto o teste roda
+    if (-not $sync.SpeedRunning) { return }
+    if (-not ([System.Management.Automation.PSTypeName]'WSNative.Speed').Type) { return }
+    $phase = [WSNative.Speed]::Phase
+    switch ($phase) {
+        'ping' { $sync.UI.SpeedPhase.Text = "medindo o ping..."; $sync.UI.SpeedValue.Text = "" }
+        'download' {
+            $v = [WSNative.Speed]::Current
+            $sync.UI.SpeedPing.Text = "$([Math]::Round([WSNative.Speed]::Ping)) ms"
+            $sync.UI.SpeedValue.Text = "{0:N1}" -f $v; $sync.UI.SpeedPhase.Text = "Mbps (baixando)"; Set-WSGaugeValue -Mbps $v
+        }
+        'upload' {
+            $v = [WSNative.Speed]::Current
+            $sync.UI.SpeedDown.Text = "{0:N1} Mbps" -f [WSNative.Speed]::Down
+            $sync.UI.SpeedValue.Text = "{0:N1}" -f $v; $sync.UI.SpeedPhase.Text = "Mbps (enviando)"; Set-WSGaugeValue -Mbps $v
+        }
+    }
+}
+
 # --------------------------------------------------------- Rede e energia ----
 function Update-WSNetAdapterList {
     Start-WSJob -Background -Name "Lendo as placas de rede" -ScriptBlock { @(Get-WSNetAdapters); Test-Path (Get-WSNetBackupPath) } -OnComplete {
@@ -575,7 +712,17 @@ function Build-WSNetworkPage {
                 Start-WSJob -Name "Restaurando a configuração de rede" -ScriptBlock { Undo-WSNetwork } -OnComplete { Update-WSNetAdapterList } | Out-Null
             }))
     [void]$ns.Children.Add($nb)
-    $nc.Child = $ns
+    # Placa de rede a esquerda, teste de velocidade a direita
+    $ng = New-Object System.Windows.Controls.Grid
+    $gc0 = New-Object System.Windows.Controls.ColumnDefinition; $gc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $gc1 = New-Object System.Windows.Controls.ColumnDefinition; $gc1.Width = [System.Windows.GridLength]::Auto
+    [void]$ng.ColumnDefinitions.Add($gc0); [void]$ng.ColumnDefinitions.Add($gc1)
+    [void]$ng.Children.Add($ns)
+    $speed = New-WSSpeedTestPanel
+    $speed.Margin = '20,0,0,0'
+    [System.Windows.Controls.Grid]::SetColumn($speed, 1)
+    [void]$ng.Children.Add($speed)
+    $nc.Child = $ng
     [void]$body.Children.Add($nc)
     Update-WSNetAdapterList
 

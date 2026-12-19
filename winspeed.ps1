@@ -2919,6 +2919,137 @@ function Undo-WSNetwork {
     Write-WSLog "Configura$([char]0x00E7)$([char]0x00E3)o de rede original restaurada." -Level OK
 }
 
+# ---------------------------------------------------------------------------
+#  Teste de velocidade da internet (servidores da Cloudflare)
+# ---------------------------------------------------------------------------
+
+function Initialize-WSSpeedType {
+    if (([System.Management.Automation.PSTypeName]'WSNative.Speed').Type) { return }
+    Add-Type -ReferencedAssemblies System -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net;
+using System.Threading;
+using System.Diagnostics;
+namespace WSNative {
+  public static class Speed {
+    public static volatile string Phase = "";
+    public static double Current, Ping, Jitter, Down, Up;
+    public static string Error = "";
+    static long bytes;
+    const string Base = "https://speed.cloudflare.com/";
+    static void Prepare() {
+      ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+      ServicePointManager.DefaultConnectionLimit = 32;
+      ServicePointManager.Expect100Continue = false;
+    }
+    public static void Reset() { Phase = ""; Current = 0; Ping = 0; Jitter = 0; Down = 0; Up = 0; Error = ""; }
+    public static double MeasurePing(int count) {
+      Prepare(); Phase = "ping";
+      double[] t = new double[count]; int ok = 0;
+      for (int i = 0; i <= count; i++) {
+        try {
+          var sw = Stopwatch.StartNew();
+          var req = (HttpWebRequest)WebRequest.Create(Base + "__down?bytes=0&r=" + i);
+          req.Timeout = 5000; req.KeepAlive = true;
+          using (var resp = req.GetResponse()) { }
+          sw.Stop();
+          if (i > 0) { t[ok++] = sw.Elapsed.TotalMilliseconds; }   // a primeira abre a conexao
+        } catch { }
+      }
+      if (ok == 0) { Error = "sem resposta do servidor"; return 0; }
+      Array.Resize(ref t, ok); Array.Sort(t);
+      Ping = t[ok / 2];
+      double j = 0; for (int i = 1; i < ok; i++) j += Math.Abs(t[i] - t[i - 1]);
+      Jitter = ok > 1 ? j / (ok - 1) : 0;
+      return Ping;
+    }
+    static double Run(bool upload, int streams, int seconds) {
+      Prepare(); bytes = 0; Current = 0;
+      var stop = DateTime.UtcNow.AddSeconds(seconds);
+      var threads = new Thread[streams];
+      for (int s = 0; s < streams; s++) {
+        threads[s] = new Thread(() => {
+          var buf = new byte[65536];
+          while (DateTime.UtcNow < stop) {
+            try {
+              if (!upload) {
+                var req = (HttpWebRequest)WebRequest.Create(Base + "__down?bytes=50000000");
+                req.Timeout = 15000; req.ReadWriteTimeout = 15000;
+                using (var resp = req.GetResponse()) using (var st = resp.GetResponseStream()) {
+                  int n;
+                  while (DateTime.UtcNow < stop && (n = st.Read(buf, 0, buf.Length)) > 0) Interlocked.Add(ref bytes, n);
+                }
+              } else {
+                var req = (HttpWebRequest)WebRequest.Create(Base + "__up");
+                req.Method = "POST"; req.ContentType = "application/octet-stream";
+                req.Timeout = 15000; req.ReadWriteTimeout = 15000;
+                req.ContentLength = 25000000; req.AllowWriteStreamBuffering = false;
+                using (var st = req.GetRequestStream()) {
+                  long sent = 0;
+                  while (sent < 25000000 && DateTime.UtcNow < stop) {
+                    int n = (int)Math.Min(buf.Length, 25000000 - sent);
+                    st.Write(buf, 0, n); sent += n; Interlocked.Add(ref bytes, n);
+                  }
+                  if (sent < 25000000) { req.Abort(); }
+                }
+                if (DateTime.UtcNow < stop) { try { using (var r = req.GetResponse()) { } } catch { } }
+              }
+            } catch { if (DateTime.UtcNow < stop) Thread.Sleep(200); }
+          }
+        });
+        threads[s].IsBackground = true; threads[s].Start();
+      }
+      // Velocidade ao vivo (janela de 1 s) e media depois do arranque (1,5 s)
+      var clock = Stopwatch.StartNew();
+      long lastBytes = 0; double lastT = 0; long rampBytes = -1; double rampT = 0;
+      var hist = new System.Collections.Generic.Queue<double[]>();
+      while (DateTime.UtcNow < stop) {
+        Thread.Sleep(200);
+        double now = clock.Elapsed.TotalSeconds; long b = Interlocked.Read(ref bytes);
+        hist.Enqueue(new double[] { now, b });
+        while (hist.Count > 6) hist.Dequeue();
+        var first = hist.Peek();
+        if (now - first[0] > 0) Current = (b - first[1]) * 8 / (now - first[0]) / 1e6;
+        if (rampBytes < 0 && now >= 1.5) { rampBytes = b; rampT = now; }
+        lastBytes = b; lastT = now;
+      }
+      foreach (var t in threads) t.Join(3000);
+      double result = (rampBytes >= 0 && lastT > rampT) ? (lastBytes - rampBytes) * 8 / (lastT - rampT) / 1e6 : (lastT > 0 ? lastBytes * 8 / lastT / 1e6 : 0);
+      Current = result;
+      return result;
+    }
+    public static double MeasureDownload(int streams, int seconds) { Phase = "download"; Down = Run(false, streams, seconds); return Down; }
+    public static double MeasureUpload(int streams, int seconds) { Phase = "upload"; Up = Run(true, streams, seconds); return Up; }
+  }
+}
+'@
+}
+
+function Invoke-WSSpeedTest {
+    <#
+    .SYNOPSIS
+        Mede ping, download e upload usando os servidores da Cloudflare (speed.cloudflare.com).
+    #>
+    param([int]$Seconds = 10, [int]$Streams = 6)
+    Initialize-WSSpeedType
+    [WSNative.Speed]::Reset()
+    Write-WSLog "Teste de velocidade iniciado (servidores da Cloudflare)."
+    [void][WSNative.Speed]::MeasurePing(10)
+    if ([WSNative.Speed]::Error) { [WSNative.Speed]::Phase = 'fim'; throw "Sem conex$([char]0x00E3)o com o servidor de teste: $([WSNative.Speed]::Error)" }
+    [void][WSNative.Speed]::MeasureDownload($Streams, $Seconds)
+    [void][WSNative.Speed]::MeasureUpload([Math]::Max(2, [int]($Streams / 2)), $Seconds)
+    [WSNative.Speed]::Phase = 'fim'
+    $r = [pscustomobject]@{
+        Ping   = [Math]::Round([WSNative.Speed]::Ping)
+        Jitter = [Math]::Round([WSNative.Speed]::Jitter, 1)
+        Down   = [Math]::Round([WSNative.Speed]::Down, 1)
+        Up     = [Math]::Round([WSNative.Speed]::Up, 1)
+    }
+    Write-WSLog ("Velocidade: ping {0} ms (varia$([char]0x00E7)$([char]0x00E3)o {1} ms), download {2} Mbps, upload {3} Mbps" -f $r.Ping, $r.Jitter, $r.Down, $r.Up) -Level OK
+    return $r
+}
+
 #endregion
 
 #region Power.ps1
@@ -5774,6 +5905,143 @@ function Start-WSHideUpdates {
     Start-WSJob -Name $(if ($Hidden) { "Bloqueando atualiza$([char]0x00E7)$([char]0x00F5)es" } else { "Liberando atualiza$([char]0x00E7)$([char]0x00F5)es" }) -Arguments @{ Ids = [string[]]@($sel | ForEach-Object Id); H = $Hidden } -ScriptBlock { param($Ids, $H) Set-WSUpdateHidden -Ids $Ids -Hidden $H } -OnComplete { Update-WSPendingUpdateList } | Out-Null
 }
 
+# ------------------------------------------------- Teste de velocidade ----
+function ConvertTo-WSGaugeFraction {
+    # Escala igual a do teste do Windows: 0, 1, 5, 10, 50, 100, 500, 1000 Mbps em distancias iguais
+    param([double]$Mbps)
+    $ticks = 0, 1, 5, 10, 50, 100, 500, 1000
+    if ($Mbps -le 0) { return 0 }
+    if ($Mbps -ge 1000) { return 1 }
+    for ($i = 1; $i -lt $ticks.Count; $i++) {
+        if ($Mbps -le $ticks[$i]) {
+            $a = $ticks[$i - 1]; $b = $ticks[$i]
+            $f = if ($a -eq 0) { $Mbps / $b } else { [Math]::Log($Mbps / $a) / [Math]::Log($b / $a) }
+            return (($i - 1) + $f) / ($ticks.Count - 1)
+        }
+    }
+    return 1
+}
+
+function Get-WSGaugePoint {
+    param([double]$Fraction, [double]$Radius, [double]$Cx = 150, [double]$Cy = 140)
+    $a = [Math]::PI * (1 - $Fraction)
+    return New-Object System.Windows.Point(($Cx + $Radius * [Math]::Cos($a)), ($Cy - $Radius * [Math]::Sin($a)))
+}
+
+function Set-WSGaugeValue {
+    param([double]$Mbps)
+    $f = [Math]::Max(0.001, (ConvertTo-WSGaugeFraction -Mbps $Mbps))
+    $fig = New-Object System.Windows.Media.PathFigure
+    $fig.StartPoint = Get-WSGaugePoint -Fraction 0 -Radius 118
+    $seg = New-Object System.Windows.Media.ArcSegment((Get-WSGaugePoint -Fraction $f -Radius 118), (New-Object System.Windows.Size(118, 118)), 0, $false, [System.Windows.Media.SweepDirection]::Clockwise, $true)
+    [void]$fig.Segments.Add($seg)
+    $geo = New-Object System.Windows.Media.PathGeometry
+    [void]$geo.Figures.Add($fig)
+    $sync.UI.SpeedArc.Data = $geo
+}
+
+function New-WSSpeedTestPanel {
+    $panel = New-Object System.Windows.Controls.Border
+    $panel.CornerRadius = 12; $panel.Padding = '16,12'; $panel.Width = 340; $panel.VerticalAlignment = 'Top'
+    $panel.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'InputBrush')
+    $st = New-WSStack
+    [void]$st.Children.Add((New-WSText -Text "Teste de velocidade da internet" -Weight SemiBold))
+    $cv = New-Object System.Windows.Controls.Canvas
+    $cv.Width = 300; $cv.Height = 165; $cv.Margin = '0,6,0,0'; $cv.HorizontalAlignment = 'Center'
+    # Arco de fundo
+    $bg = New-Object System.Windows.Shapes.Path
+    $bg.StrokeThickness = 16; $bg.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'AccentSoftBrush')
+    $fig = New-Object System.Windows.Media.PathFigure; $fig.StartPoint = Get-WSGaugePoint -Fraction 0 -Radius 118
+    [void]$fig.Segments.Add((New-Object System.Windows.Media.ArcSegment((Get-WSGaugePoint -Fraction 1 -Radius 118), (New-Object System.Windows.Size(118, 118)), 0, $false, [System.Windows.Media.SweepDirection]::Clockwise, $true)))
+    $g = New-Object System.Windows.Media.PathGeometry; [void]$g.Figures.Add($fig); $bg.Data = $g
+    [void]$cv.Children.Add($bg)
+    $sync.UI.SpeedArc = New-Object System.Windows.Shapes.Path
+    $sync.UI.SpeedArc.StrokeThickness = 16; $sync.UI.SpeedArc.StrokeStartLineCap = 'Round'; $sync.UI.SpeedArc.StrokeEndLineCap = 'Round'
+    $sync.UI.SpeedArc.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, 'AccentBrush')
+    [void]$cv.Children.Add($sync.UI.SpeedArc)
+    # Marcas da escala
+    $ticks = 0, 1, 5, 10, 50, 100, 500, 1000
+    for ($i = 0; $i -lt $ticks.Count; $i++) {
+        $pt = Get-WSGaugePoint -Fraction ($i / ($ticks.Count - 1)) -Radius 92
+        $t = New-WSText -Text ("{0:N0}" -f $ticks[$i]) -Size 10.5 -Brush SubTextBrush
+        $t.Width = 40; $t.TextAlignment = 'Center'
+        [System.Windows.Controls.Canvas]::SetLeft($t, $pt.X - 20); [System.Windows.Controls.Canvas]::SetTop($t, $pt.Y - 8)
+        [void]$cv.Children.Add($t)
+    }
+    # Centro: valor ao vivo e botao
+    $center = New-WSStack
+    $center.Width = 150
+    $sync.UI.SpeedValue = New-WSText -Text "" -Size 24 -Weight Bold
+    $sync.UI.SpeedValue.TextAlignment = 'Center'; $sync.UI.SpeedValue.HorizontalAlignment = 'Center'
+    $sync.UI.SpeedPhase = New-WSText -Text "" -Size 11 -Brush SubTextBrush
+    $sync.UI.SpeedPhase.HorizontalAlignment = 'Center'
+    $sync.UI.SpeedStart = New-WSButton -Text "Iniciar" -Kind Primary -Margin '0,4,0,0' -OnClick { Start-WSSpeedTest }
+    $sync.UI.SpeedStart.HorizontalAlignment = 'Center'
+    [void]$center.Children.Add($sync.UI.SpeedValue)
+    [void]$center.Children.Add($sync.UI.SpeedPhase)
+    [void]$center.Children.Add($sync.UI.SpeedStart)
+    [System.Windows.Controls.Canvas]::SetLeft($center, 75); [System.Windows.Controls.Canvas]::SetTop($center, 78)
+    [void]$cv.Children.Add($center)
+    [void]$st.Children.Add($cv)
+    # Resultados
+    $res = New-WSUniformGrid -Columns 3 -MinItemWidth 90
+    foreach ($k in @(@('Ping', "Ping"), @('Down', "Baixar"), @('Up', "Carregar"))) {
+        $c = New-WSStack -Margin '0,4,0,0'
+        [void]$c.Children.Add((New-WSText -Text $k[1] -Size 11.5 -Brush SubTextBrush))
+        $v = New-WSText -Text "--" -Size 15 -Weight SemiBold
+        [void]$c.Children.Add($v)
+        $sync.UI["Speed$($k[0])"] = $v
+        [void]$res.Children.Add($c)
+    }
+    [void]$st.Children.Add($res)
+    $sync.UI.SpeedNote = New-WSText -Text "Servidores da Cloudflare. Usa cerca de 100 a 500 MB de dados." -Size 10.5 -Brush SubTextBrush -Wrap -Margin '0,6,0,0'
+    [void]$st.Children.Add($sync.UI.SpeedNote)
+    $panel.Child = $st
+    Set-WSGaugeValue -Mbps 0
+    return $panel
+}
+
+function Start-WSSpeedTest {
+    if ($sync.SpeedRunning) { return }
+    $sync.SpeedRunning = $true
+    $sync.UI.SpeedStart.Visibility = 'Collapsed'
+    foreach ($k in 'Ping', 'Down', 'Up') { $sync.UI["Speed$k"].Text = "--" }
+    $sync.UI.SpeedPhase.Text = "conectando..."
+    Start-WSJob -Background -Name "Teste de velocidade" -ScriptBlock { Invoke-WSSpeedTest } -OnComplete {
+        $sync.SpeedRunning = $false
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Down'] })[-1]
+        $sync.UI.SpeedStart.Visibility = 'Visible'
+        if (-not $r) { $sync.UI.SpeedPhase.Text = "falhou: sem conex$([char]0x00E3)o"; $sync.UI.SpeedValue.Text = ""; Set-WSGaugeValue -Mbps 0; return }
+        $sync.UI.SpeedPing.Text = "$($r.Ping) ms"
+        $sync.UI.SpeedDown.Text = "$($r.Down) Mbps"
+        $sync.UI.SpeedUp.Text = "$($r.Up) Mbps"
+        $sync.UI.SpeedValue.Text = "$($r.Down)"
+        $sync.UI.SpeedPhase.Text = "Mbps (download)"
+        $sync.UI.SpeedNote.Text = "Varia$([char]0x00E7)$([char]0x00E3)o do ping (jitter): $($r.Jitter) ms. Servidores da Cloudflare."
+        Set-WSGaugeValue -Mbps $r.Down
+    } | Out-Null
+}
+
+function Update-WSSpeedGauge {
+    # Chamado pelo relogio da interface enquanto o teste roda
+    if (-not $sync.SpeedRunning) { return }
+    if (-not ([System.Management.Automation.PSTypeName]'WSNative.Speed').Type) { return }
+    $phase = [WSNative.Speed]::Phase
+    switch ($phase) {
+        'ping' { $sync.UI.SpeedPhase.Text = "medindo o ping..."; $sync.UI.SpeedValue.Text = "" }
+        'download' {
+            $v = [WSNative.Speed]::Current
+            $sync.UI.SpeedPing.Text = "$([Math]::Round([WSNative.Speed]::Ping)) ms"
+            $sync.UI.SpeedValue.Text = "{0:N1}" -f $v; $sync.UI.SpeedPhase.Text = "Mbps (baixando)"; Set-WSGaugeValue -Mbps $v
+        }
+        'upload' {
+            $v = [WSNative.Speed]::Current
+            $sync.UI.SpeedDown.Text = "{0:N1} Mbps" -f [WSNative.Speed]::Down
+            $sync.UI.SpeedValue.Text = "{0:N1}" -f $v; $sync.UI.SpeedPhase.Text = "Mbps (enviando)"; Set-WSGaugeValue -Mbps $v
+        }
+    }
+}
+
 # --------------------------------------------------------- Rede e energia ----
 function Update-WSNetAdapterList {
     Start-WSJob -Background -Name "Lendo as placas de rede" -ScriptBlock { @(Get-WSNetAdapters); Test-Path (Get-WSNetBackupPath) } -OnComplete {
@@ -5900,7 +6168,17 @@ function Build-WSNetworkPage {
                 Start-WSJob -Name "Restaurando a configura$([char]0x00E7)$([char]0x00E3)o de rede" -ScriptBlock { Undo-WSNetwork } -OnComplete { Update-WSNetAdapterList } | Out-Null
             }))
     [void]$ns.Children.Add($nb)
-    $nc.Child = $ns
+    # Placa de rede a esquerda, teste de velocidade a direita
+    $ng = New-Object System.Windows.Controls.Grid
+    $gc0 = New-Object System.Windows.Controls.ColumnDefinition; $gc0.Width = (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star))
+    $gc1 = New-Object System.Windows.Controls.ColumnDefinition; $gc1.Width = [System.Windows.GridLength]::Auto
+    [void]$ng.ColumnDefinitions.Add($gc0); [void]$ng.ColumnDefinitions.Add($gc1)
+    [void]$ng.Children.Add($ns)
+    $speed = New-WSSpeedTestPanel
+    $speed.Margin = '20,0,0,0'
+    [System.Windows.Controls.Grid]::SetColumn($speed, 1)
+    [void]$ng.Children.Add($speed)
+    $nc.Child = $ng
     [void]$body.Children.Add($nc)
     Update-WSNetAdapterList
 
@@ -7184,6 +7462,7 @@ function Update-WSUi {
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
     if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
+    if ($sync.SpeedRunning) { Update-WSSpeedGauge }
     # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
     if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
 }

@@ -225,3 +225,134 @@ function Undo-WSNetwork {
     Set-WSStatus -Percent 100
     Write-WSLog "Configuração de rede original restaurada." -Level OK
 }
+
+# ---------------------------------------------------------------------------
+#  Teste de velocidade da internet (servidores da Cloudflare)
+# ---------------------------------------------------------------------------
+
+function Initialize-WSSpeedType {
+    if (([System.Management.Automation.PSTypeName]'WSNative.Speed').Type) { return }
+    Add-Type -ReferencedAssemblies System -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net;
+using System.Threading;
+using System.Diagnostics;
+namespace WSNative {
+  public static class Speed {
+    public static volatile string Phase = "";
+    public static double Current, Ping, Jitter, Down, Up;
+    public static string Error = "";
+    static long bytes;
+    const string Base = "https://speed.cloudflare.com/";
+    static void Prepare() {
+      ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+      ServicePointManager.DefaultConnectionLimit = 32;
+      ServicePointManager.Expect100Continue = false;
+    }
+    public static void Reset() { Phase = ""; Current = 0; Ping = 0; Jitter = 0; Down = 0; Up = 0; Error = ""; }
+    public static double MeasurePing(int count) {
+      Prepare(); Phase = "ping";
+      double[] t = new double[count]; int ok = 0;
+      for (int i = 0; i <= count; i++) {
+        try {
+          var sw = Stopwatch.StartNew();
+          var req = (HttpWebRequest)WebRequest.Create(Base + "__down?bytes=0&r=" + i);
+          req.Timeout = 5000; req.KeepAlive = true;
+          using (var resp = req.GetResponse()) { }
+          sw.Stop();
+          if (i > 0) { t[ok++] = sw.Elapsed.TotalMilliseconds; }   // a primeira abre a conexao
+        } catch { }
+      }
+      if (ok == 0) { Error = "sem resposta do servidor"; return 0; }
+      Array.Resize(ref t, ok); Array.Sort(t);
+      Ping = t[ok / 2];
+      double j = 0; for (int i = 1; i < ok; i++) j += Math.Abs(t[i] - t[i - 1]);
+      Jitter = ok > 1 ? j / (ok - 1) : 0;
+      return Ping;
+    }
+    static double Run(bool upload, int streams, int seconds) {
+      Prepare(); bytes = 0; Current = 0;
+      var stop = DateTime.UtcNow.AddSeconds(seconds);
+      var threads = new Thread[streams];
+      for (int s = 0; s < streams; s++) {
+        threads[s] = new Thread(() => {
+          var buf = new byte[65536];
+          while (DateTime.UtcNow < stop) {
+            try {
+              if (!upload) {
+                var req = (HttpWebRequest)WebRequest.Create(Base + "__down?bytes=50000000");
+                req.Timeout = 15000; req.ReadWriteTimeout = 15000;
+                using (var resp = req.GetResponse()) using (var st = resp.GetResponseStream()) {
+                  int n;
+                  while (DateTime.UtcNow < stop && (n = st.Read(buf, 0, buf.Length)) > 0) Interlocked.Add(ref bytes, n);
+                }
+              } else {
+                var req = (HttpWebRequest)WebRequest.Create(Base + "__up");
+                req.Method = "POST"; req.ContentType = "application/octet-stream";
+                req.Timeout = 15000; req.ReadWriteTimeout = 15000;
+                req.ContentLength = 25000000; req.AllowWriteStreamBuffering = false;
+                using (var st = req.GetRequestStream()) {
+                  long sent = 0;
+                  while (sent < 25000000 && DateTime.UtcNow < stop) {
+                    int n = (int)Math.Min(buf.Length, 25000000 - sent);
+                    st.Write(buf, 0, n); sent += n; Interlocked.Add(ref bytes, n);
+                  }
+                  if (sent < 25000000) { req.Abort(); }
+                }
+                if (DateTime.UtcNow < stop) { try { using (var r = req.GetResponse()) { } } catch { } }
+              }
+            } catch { if (DateTime.UtcNow < stop) Thread.Sleep(200); }
+          }
+        });
+        threads[s].IsBackground = true; threads[s].Start();
+      }
+      // Velocidade ao vivo (janela de 1 s) e media depois do arranque (1,5 s)
+      var clock = Stopwatch.StartNew();
+      long lastBytes = 0; double lastT = 0; long rampBytes = -1; double rampT = 0;
+      var hist = new System.Collections.Generic.Queue<double[]>();
+      while (DateTime.UtcNow < stop) {
+        Thread.Sleep(200);
+        double now = clock.Elapsed.TotalSeconds; long b = Interlocked.Read(ref bytes);
+        hist.Enqueue(new double[] { now, b });
+        while (hist.Count > 6) hist.Dequeue();
+        var first = hist.Peek();
+        if (now - first[0] > 0) Current = (b - first[1]) * 8 / (now - first[0]) / 1e6;
+        if (rampBytes < 0 && now >= 1.5) { rampBytes = b; rampT = now; }
+        lastBytes = b; lastT = now;
+      }
+      foreach (var t in threads) t.Join(3000);
+      double result = (rampBytes >= 0 && lastT > rampT) ? (lastBytes - rampBytes) * 8 / (lastT - rampT) / 1e6 : (lastT > 0 ? lastBytes * 8 / lastT / 1e6 : 0);
+      Current = result;
+      return result;
+    }
+    public static double MeasureDownload(int streams, int seconds) { Phase = "download"; Down = Run(false, streams, seconds); return Down; }
+    public static double MeasureUpload(int streams, int seconds) { Phase = "upload"; Up = Run(true, streams, seconds); return Up; }
+  }
+}
+'@
+}
+
+function Invoke-WSSpeedTest {
+    <#
+    .SYNOPSIS
+        Mede ping, download e upload usando os servidores da Cloudflare (speed.cloudflare.com).
+    #>
+    param([int]$Seconds = 10, [int]$Streams = 6)
+    Initialize-WSSpeedType
+    [WSNative.Speed]::Reset()
+    Write-WSLog "Teste de velocidade iniciado (servidores da Cloudflare)."
+    [void][WSNative.Speed]::MeasurePing(10)
+    if ([WSNative.Speed]::Error) { [WSNative.Speed]::Phase = 'fim'; throw "Sem conexão com o servidor de teste: $([WSNative.Speed]::Error)" }
+    [void][WSNative.Speed]::MeasureDownload($Streams, $Seconds)
+    [void][WSNative.Speed]::MeasureUpload([Math]::Max(2, [int]($Streams / 2)), $Seconds)
+    [WSNative.Speed]::Phase = 'fim'
+    $r = [pscustomobject]@{
+        Ping   = [Math]::Round([WSNative.Speed]::Ping)
+        Jitter = [Math]::Round([WSNative.Speed]::Jitter, 1)
+        Down   = [Math]::Round([WSNative.Speed]::Down, 1)
+        Up     = [Math]::Round([WSNative.Speed]::Up, 1)
+    }
+    Write-WSLog ("Velocidade: ping {0} ms (variação {1} ms), download {2} Mbps, upload {3} Mbps" -f $r.Ping, $r.Jitter, $r.Down, $r.Up) -Level OK
+    return $r
+}

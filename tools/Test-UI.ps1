@@ -152,11 +152,23 @@ Wait-Jobs
 $tail = $sync.LogText.ToString().Substring([Math]::Min($before, $sync.LogText.ToString().Length))
 Write-Host "LOG REMOVER APPX ($($ak -join ',')):"; Write-Host $tail
 $dbg = [PowerShell]::Create(); $dbg.RunspacePool = $sync.RunspacePool
-[void]$dbg.AddScript('param($Keys) "cmd=" + [bool](Get-Command Remove-WSAppxList -ErrorAction SilentlyContinue); "keys=" + ($Keys -join ","); "items=" + [bool]$sync.configs.appx.items; Remove-WSAppxList -Keys $Keys; "fim"')
+[void]$dbg.AddScript('param($Keys) "cmd=" + [bool](Get-Command Remove-WSAppxList -ErrorAction SilentlyContinue); "keys=" + ($Keys -join ","); "items=" + [bool]$sync.configs.appx.items; $kk = @($Keys | Where-Object { $_ }); "n=" + $kk.Count; foreach ($k in $kk) { "pkg=" + $sync.configs.appx.items.$k.packageId + " name=" + $sync.configs.appx.items.$k.name }; "queue=" + [bool]$sync.LogQueue + " " + $sync.LogQueue.GetType().FullName; "appxmod=" + [bool](Get-Command Get-AppxPackage -ErrorAction SilentlyContinue); "appxcount=" + @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue).Count; Remove-WSAppxList -Keys $Keys; "fim"')
 [void]$dbg.AddParameter('Keys', [string[]]$ak)
 try { $o = $dbg.Invoke(); Write-Host ("DBG out: " + ($o -join ' | ')) } catch { Write-Host "DBG exc: $($_.Exception.InnerException.Message) $($_.Exception.Message)" }
-Write-Host ("DBG errors: " + ($dbg.Streams.Error -join ' || ')); Write-Host ("DBG state: " + $dbg.InvocationStateInfo.State + ' ' + $dbg.InvocationStateInfo.Reason)
+Write-Host ("DBG errors: " + ($dbg.Streams.Error -join ' || ')); Write-Host ("DBG info: " + (@($dbg.Streams.Information | ForEach-Object { $_.MessageData }) -join ' || ')); Write-Host ("DBG state: " + $dbg.InvocationStateInfo.State + ' ' + $dbg.InvocationStateInfo.Reason)
 if ($tail -notmatch 'Removendo') { $failures.Add('Remover bloatware nao executou a remocao') }
+$sync.UI.NavHome.IsChecked = $true
+
+# Teste de velocidade pela interface
+$sync.UI.NavNetwork.IsChecked = $true
+Wait-UI 500
+Start-WSSpeedTest
+Wait-UI 9000
+Save-Shot '39-Velocidade-andamento'
+Wait-Jobs -TimeoutSeconds 90
+Save-Shot '39-Velocidade'
+Write-Host ("Velocidade: ping {0} | baixar {1} | carregar {2}" -f $sync.UI.SpeedPing.Text, $sync.UI.SpeedDown.Text, $sync.UI.SpeedUp.Text)
+if ($sync.UI.SpeedDown.Text -notmatch 'Mbps') { $failures.Add("Teste de velocidade sem resultado: $($sync.UI.SpeedPhase.Text)") }
 $sync.UI.NavHome.IsChecked = $true
 
 # Selecao salva automaticamente e restaurada

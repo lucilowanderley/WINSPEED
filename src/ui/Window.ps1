@@ -181,6 +181,7 @@ function Update-WSUi {
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
     if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
+    if ($sync.SpeedRunning) { Update-WSSpeedGauge }
     # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
     if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
 }
