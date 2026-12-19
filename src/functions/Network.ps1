@@ -333,26 +333,148 @@ namespace WSNative {
 '@
 }
 
-function Invoke-WSSpeedTest {
+function Invoke-WSCloudflareSpeedTest {
     <#
     .SYNOPSIS
         Mede ping, download e upload usando os servidores da Cloudflare (speed.cloudflare.com).
     #>
-    param([int]$Seconds = 10, [int]$Streams = 6)
+    param([int]$Seconds = 10, [int]$Streams = 8)
     Initialize-WSSpeedType
     [WSNative.Speed]::Reset()
     Write-WSLog "Teste de velocidade iniciado (servidores da Cloudflare)."
     [void][WSNative.Speed]::MeasurePing(10)
     if ([WSNative.Speed]::Error) { [WSNative.Speed]::Phase = 'fim'; throw "Sem conexão com o servidor de teste: $([WSNative.Speed]::Error)" }
     [void][WSNative.Speed]::MeasureDownload($Streams, $Seconds)
-    [void][WSNative.Speed]::MeasureUpload([Math]::Max(2, [int]($Streams / 2)), $Seconds)
+    [void][WSNative.Speed]::MeasureUpload($Streams, $Seconds)
     [WSNative.Speed]::Phase = 'fim'
-    $r = [pscustomobject]@{
+    return [pscustomobject]@{
         Ping   = [Math]::Round([WSNative.Speed]::Ping)
         Jitter = [Math]::Round([WSNative.Speed]::Jitter, 1)
         Down   = [Math]::Round([WSNative.Speed]::Down, 1)
         Up     = [Math]::Round([WSNative.Speed]::Up, 1)
+        Server = "Cloudflare (rede global, servidor mais próximo)"
+        Isp    = ''
+        Url    = ''
     }
-    Write-WSLog ("Velocidade: ping {0} ms (variação {1} ms), download {2} Mbps, upload {3} Mbps" -f $r.Ping, $r.Jitter, $r.Down, $r.Up) -Level OK
+}
+
+# ---------------------------------------------------------------------------
+#  Speedtest oficial da Ookla (o mesmo do speedtest.net), servidor mais proximo
+# ---------------------------------------------------------------------------
+
+function Get-WSSpeedtestCli {
+    <#
+    .SYNOPSIS
+        Baixa (uma vez) o Speedtest CLI oficial da Ookla e confere a assinatura digital.
+    #>
+    $dir = Join-Path $sync.dir 'speedtest'
+    $exe = Join-Path $dir 'speedtest.exe'
+    if (Test-Path $exe) {
+        $sig = Get-AuthenticodeSignature -FilePath $exe
+        if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'Ookla') { return $exe }
+        Remove-Item $exe -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -Path $dir -ItemType Directory -Force | Out-Null
+    $zip = Join-Path $dir 'speedtest.zip'
+    Write-WSLog "Baixando o Speedtest oficial da Ookla (1,5 MB)..."
+    Save-WSDownload -Url 'https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-win64.zip' -Path $zip
+    Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+    Remove-Item $zip -Force -ErrorAction SilentlyContinue
+    $sig = Get-AuthenticodeSignature -FilePath $exe
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Ookla') {
+        Remove-Item $exe -Force -ErrorAction SilentlyContinue
+        throw "A assinatura digital do Speedtest não confere. Download descartado."
+    }
+    return $exe
+}
+
+function Invoke-WSSpeedtestProcess {
+    param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Arguments, [scriptblock]$OnLine)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = "$Arguments --accept-license --accept-gdpr"
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $lines = New-Object System.Collections.Generic.List[string]
+    while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
+        $lines.Add($l)
+        if ($OnLine) { & $OnLine $l }
+    }
+    $p.WaitForExit()
+    return [pscustomobject]@{ ExitCode = $p.ExitCode; Lines = [string[]]$lines; Err = $errTask.Result }
+}
+
+function Get-WSSpeedServers {
+    <#
+    .SYNOPSIS
+        Servidores do Speedtest mais proximos (os mesmos que o speedtest.net oferece).
+    #>
+    $exe = Get-WSSpeedtestCli
+    $r = Invoke-WSSpeedtestProcess -Exe $exe -Arguments '-L -f json'
+    $j = ($r.Lines -join "`n") | ConvertFrom-Json
+    return @($j.servers | ForEach-Object {
+            $o = New-Object PSObject
+            $o | Add-Member NoteProperty Id ([int]$_.id)
+            $o | Add-Member NoteProperty Name ("{0} - {1}" -f $_.name, $_.location)
+            $o
+        })
+}
+
+function Invoke-WSOoklaSpeedTest {
+    <#
+    .SYNOPSIS
+        Roda o Speedtest oficial (servidor automatico = melhor ping, ou -ServerId) e atualiza o velocimetro ao vivo.
+    #>
+    param([int]$ServerId = 0)
+    Initialize-WSSpeedType
+    [WSNative.Speed]::Reset()
+    [WSNative.Speed]::Phase = 'ping'
+    $exe = Get-WSSpeedtestCli
+    Write-WSLog ("Teste de velocidade iniciado (Speedtest by Ookla, " + $(if ($ServerId) { "servidor $ServerId" } else { "servidor automático de menor ping" }) + ").")
+    $args_ = '-f jsonl -p yes' + $(if ($ServerId) { " -s $ServerId" } else { '' })
+    $script:WSOoklaResult = $null
+    $r = Invoke-WSSpeedtestProcess -Exe $exe -Arguments $args_ -OnLine {
+        param($l)
+        try { $e = $l | ConvertFrom-Json } catch { return }
+        switch ([string]$e.type) {
+            'ping' { [WSNative.Speed]::Phase = 'ping'; if ($e.ping.latency) { [WSNative.Speed]::Ping = [double]$e.ping.latency } }
+            'download' { [WSNative.Speed]::Phase = 'download'; [WSNative.Speed]::Current = [double]$e.download.bandwidth * 8 / 1e6 }
+            'upload' { if ([WSNative.Speed]::Phase -ne 'upload') { [WSNative.Speed]::Down = [WSNative.Speed]::Current }; [WSNative.Speed]::Phase = 'upload'; [WSNative.Speed]::Current = [double]$e.upload.bandwidth * 8 / 1e6 }
+            'result' { $script:WSOoklaResult = $e }
+        }
+    }
+    [WSNative.Speed]::Phase = 'fim'
+    $e = $script:WSOoklaResult
+    if (-not $e) { throw ("O Speedtest não terminou (código $($r.ExitCode)). " + ([string]$r.Err).Trim()) }
+    return [pscustomobject]@{
+        Ping   = [Math]::Round([double]$e.ping.latency)
+        Jitter = [Math]::Round([double]$e.ping.jitter, 1)
+        Down   = [Math]::Round([double]$e.download.bandwidth * 8 / 1e6, 1)
+        Up     = [Math]::Round([double]$e.upload.bandwidth * 8 / 1e6, 1)
+        Server = "{0} - {1}" -f $e.server.name, $e.server.location
+        Isp    = [string]$e.isp
+        Url    = [string]$e.result.url
+    }
+}
+
+function Invoke-WSSpeedTest {
+    <#
+    .SYNOPSIS
+        Teste de velocidade. Engine auto: Speedtest oficial (servidor mais proximo) e, se falhar, Cloudflare.
+    #>
+    param([ValidateSet('auto', 'ookla', 'cloudflare')][string]$Engine = 'auto', [int]$ServerId = 0, [int]$Seconds = 10)
+    $r = $null
+    if ($Engine -in 'auto', 'ookla') {
+        try { $r = Invoke-WSOoklaSpeedTest -ServerId $ServerId }
+        catch {
+            if ($Engine -eq 'ookla') { throw }
+            Write-WSLog "Speedtest indisponível ($($_.Exception.Message)); usando a Cloudflare." -Level WARN
+        }
+    }
+    if (-not $r) { $r = Invoke-WSCloudflareSpeedTest -Seconds $Seconds }
+    Write-WSLog ("Velocidade: ping {0} ms (variação {1} ms), download {2} Mbps, upload {3} Mbps. Servidor: {4}" -f $r.Ping, $r.Jitter, $r.Down, $r.Up, $r.Server) -Level OK
     return $r
 }

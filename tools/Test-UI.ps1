@@ -157,12 +157,17 @@ $sync.UI.NavHome.IsChecked = $true
 # Teste de velocidade pela interface
 $sync.UI.NavNetwork.IsChecked = $true
 Wait-UI 500
+New-Item -Path (Join-Path $sync.dir 'speedtest') -ItemType Directory -Force | Out-Null
+Set-Content -Path (Join-Path $sync.dir 'speedtest\licenca-aceita.txt') -Value 'teste'
+try { $srv = @(Get-WSSpeedServers); Write-Host "Servidores Speedtest: $(($srv | Select-Object -First 5 | ForEach-Object { "$($_.Id) $($_.Name)" }) -join ' ; ')" } catch { $failures.Add("Speedtest servidores: $($_.Exception.Message)") }
 Start-WSSpeedTest
 Wait-UI 9000
 Save-Shot '39-Velocidade-andamento'
 Wait-Jobs -TimeoutSeconds 90
 Save-Shot '39-Velocidade'
-Write-Host ("Velocidade: ping {0} | baixar {1} | carregar {2}" -f $sync.UI.SpeedPing.Text, $sync.UI.SpeedDown.Text, $sync.UI.SpeedUp.Text)
+Write-Host ("Velocidade: ping {0} | baixar {1} | carregar {2} | {3}" -f $sync.UI.SpeedPing.Text, $sync.UI.SpeedDown.Text, $sync.UI.SpeedUp.Text, $sync.UI.SpeedNote.Text)
+if ($sync.UI.SpeedNote.Text -notmatch 'Ookla|Speedtest|-') { Write-Host 'Aviso: Speedtest nao foi usado' }
+try { $cf = Invoke-WSSpeedTest -Engine cloudflare -Seconds 4; Write-Host "Cloudflare: $($cf.Ping) ms $($cf.Down)/$($cf.Up) Mbps" } catch { $failures.Add("Cloudflare: $($_.Exception.Message)") }
 if ($sync.UI.SpeedDown.Text -notmatch 'Mbps') { $failures.Add("Teste de velocidade sem resultado: $($sync.UI.SpeedPhase.Text)") }
 $sync.UI.NavHome.IsChecked = $true
 

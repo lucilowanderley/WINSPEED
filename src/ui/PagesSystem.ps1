@@ -563,20 +563,64 @@ function New-WSSpeedTestPanel {
         [void]$res.Children.Add($c)
     }
     [void]$st.Children.Add($res)
-    $sync.UI.SpeedNote = New-WSText -Text "Servidores da Cloudflare. Usa cerca de 100 a 500 MB de dados." -Size 10.5 -Brush SubTextBrush -Wrap -Margin '0,6,0,0'
+    # Escolha do servidor
+    $srow = New-WSStack -Orientation Horizontal -Margin '0,8,0,0'
+    [void]$srow.Children.Add((New-WSText -Text "Servidor:" -Size 11.5 -Brush SubTextBrush -Margin '0,4,8,0'))
+    $cb = New-Object System.Windows.Controls.ComboBox
+    $cb.Width = 210; $cb.FontSize = 11.5
+    foreach ($t in @("Automático (menor ping, Speedtest)", "Cloudflare")) { [void]$cb.Items.Add($t) }
+    $cb.SelectedIndex = 0
+    $sync.UI.SpeedServer = $cb
+    $sync.SpeedServers = @()
+    $cb.Add_DropDownOpened({ if (-not $sync.SpeedServersLoaded -and -not $sync.SpeedServersLoading -and (Test-WSSpeedConsent)) { Update-WSSpeedServerList } })
+    [void]$srow.Children.Add($cb)
+    [void]$st.Children.Add($srow)
+    $sync.UI.SpeedNote = New-WSText -Text "Usa o Speedtest oficial (Ookla), o mesmo do speedtest.net, no servidor de menor ping. Gasta cerca de 100 a 500 MB." -Size 10.5 -Brush SubTextBrush -Wrap -Margin '0,6,0,0'
     [void]$st.Children.Add($sync.UI.SpeedNote)
     $panel.Child = $st
     Set-WSGaugeValue -Mbps 0
     return $panel
 }
 
+function Test-WSSpeedConsent {
+    $f = Join-Path $sync.dir 'speedtest\licenca-aceita.txt'
+    if (Test-Path $f) { return $true }
+    $ok = Confirm-WSAction -Message "O teste usa o Speedtest CLI oficial da Ookla (o mesmo do site speedtest.net), que escolhe o servidor mais próximo e dá resultados iguais aos do site.`n`nEle é gratuito para uso pessoal e não comercial, de acordo com a licença e a política de privacidade da Ookla (speedtest.net/about/eula e speedtest.net/about/privacy). O resultado do teste é enviado para a Ookla.`n`nAceitar e usar o Speedtest? (Se não, o teste usa os servidores da Cloudflare.)" -Title "Teste de velocidade"
+    if ($ok) {
+        New-Item -Path (Split-Path $f) -ItemType Directory -Force | Out-Null
+        Set-Content -Path $f -Value (Get-Date).ToString('dd/MM/yyyy HH:mm') -Encoding UTF8
+    } else { $sync.UI.SpeedServer.SelectedIndex = 1 }
+    return $ok
+}
+
+function Update-WSSpeedServerList {
+    $sync.SpeedServersLoading = $true
+    Start-WSJob -Background -Name "Listando servidores do Speedtest" -ScriptBlock { Get-WSSpeedServers } -OnComplete {
+        $sync.SpeedServersLoading = $false
+        $list = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Id'] })
+        if (-not $list.Count) { return }
+        $sync.SpeedServersLoaded = $true
+        $sync.SpeedServers = $list
+        $cb = $sync.UI.SpeedServer
+        $sel = $cb.SelectedIndex
+        while ($cb.Items.Count -gt 2) { $cb.Items.RemoveAt(2) }
+        foreach ($s in $list) { [void]$cb.Items.Add($s.Name) }
+        $cb.SelectedIndex = [Math]::Max(0, $sel)
+    } | Out-Null
+}
+
 function Start-WSSpeedTest {
     if ($sync.SpeedRunning) { return }
+    $idx = $sync.UI.SpeedServer.SelectedIndex
+    $engine = 'auto'; $server = 0
+    if ($idx -eq 1) { $engine = 'cloudflare' }
+    elseif ($idx -ge 2) { $server = [int]$sync.SpeedServers[$idx - 2].Id; $engine = 'ookla' }
+    if ($engine -ne 'cloudflare' -and -not (Test-WSSpeedConsent)) { $engine = 'cloudflare' }
     $sync.SpeedRunning = $true
     $sync.UI.SpeedStart.Visibility = 'Collapsed'
     foreach ($k in 'Ping', 'Down', 'Up') { $sync.UI["Speed$k"].Text = "--" }
     $sync.UI.SpeedPhase.Text = "conectando..."
-    Start-WSJob -Background -Name "Teste de velocidade" -ScriptBlock { Invoke-WSSpeedTest } -OnComplete {
+    Start-WSJob -Background -Name "Teste de velocidade" -Arguments @{ E = $engine; S = $server } -ScriptBlock { param($E, $S) Invoke-WSSpeedTest -Engine $E -ServerId $S } -OnComplete {
         $sync.SpeedRunning = $false
         $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Down'] })[-1]
         $sync.UI.SpeedStart.Visibility = 'Visible'
@@ -587,7 +631,8 @@ function Start-WSSpeedTest {
         $sync.UI.SpeedUp.Text = "$($r.Up) Mbps"
         $sync.UI.SpeedValue.Text = "$($r.Down)"
         $sync.UI.SpeedPhase.Text = "Mbps (download)"
-        $sync.UI.SpeedNote.Text = "Variação do ping (jitter): $($r.Jitter) ms. Servidores da Cloudflare."
+        $sync.UI.SpeedNote.Text = "Servidor: $($r.Server)" + $(if ($r.Isp) { "  |  Provedor: $($r.Isp)" } else { '' }) + "  |  Variação do ping (jitter): $($r.Jitter) ms"
+        $sync.SpeedResultUrl = $r.Url
         Set-WSGaugeValue -Mbps $r.Down
     } | Out-Null
 }
