@@ -682,8 +682,90 @@ function New-WSDiskCard {
         $row++
     }
     [void]$s.Children.Add($g)
+    if ($Disk.Errors -gt 0) {
+        $note = "O contador de erros é gravado pelo próprio disco e nunca volta a zero, mesmo depois de corrigir."
+        if ($Disk.Trend) { $note += " Neste PC: $($Disk.Trend)." } else { $note += " O WINSPEED passa a acompanhar e avisa se ele subir." }
+        [void]$s.Children.Add((New-WSText -Text $note -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,8,0,0'))
+    }
+    if ($Disk.State -ne 'ok') {
+        $tip = if ($Disk.Media -match 'SSD') { "SSD" } else { "HD" }
+        $warn = "Faça backup dos arquivos deste disco agora. Erros de leitura indicam setores com defeito físico: o chkdsk isola os setores e recupera o que der, mas nenhum programa conserta o $tip. Se os erros continuarem subindo, troque o disco."
+        $wb = New-Object System.Windows.Controls.Border
+        $wb.CornerRadius = 8; $wb.Padding = '12,9'; $wb.Margin = '0,10,0,0'; $wb.BorderThickness = 1
+        $wb.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $brush)
+        $wb.Child = (New-WSText -Text $warn -Size 12 -Wrap)
+        [void]$s.Children.Add($wb)
+    }
+    # Acoes de correcao
+    $vols = @($Disk.Volumes)
+    $acts = New-WSWrap -Margin '0,12,0,0'
+    $mk = {
+        param($Text, $Icon, $Mode, $Tip, $Kind)
+        $b = New-WSButton -Text $Text -Icon $Icon -Kind $Kind -Tag @{ Disk = $Disk; Mode = $Mode } -Margin '0,0,8,8' -ToolTip $Tip -OnClick { Start-WSDiskAction -Disk $this.Tag.Disk -Mode $this.Tag.Mode }
+        $b.Padding = '10,6'
+        if ($vols.Count -eq 0) { $b.IsEnabled = $false; $b.ToolTip = "Este disco não tem partições com letra" }
+        $b
+    }
+    $risk = $Disk.State -ne 'ok'
+    if ($risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco, pulando o que não der para ler" 'Primary')) }
+    [void]$acts.Children.Add((& $mk "Verificar erros" 0xE9D9 'Scan' "chkdsk /scan: só leitura, rápido e sem desmontar" 'Secondary'))
+    [void]$acts.Children.Add((& $mk "Corrigir erros" 0xE90F 'Fix' "chkdsk /f: corrige o sistema de arquivos" 'Secondary'))
+    [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados legíveis (demora horas em HDs grandes)" 'Secondary'))
+    [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimização do Windows: TRIM no SSD, desfragmentação no HD" 'Secondary'))
+    if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
+    if ($vols.Count) { [void]$s.Children.Add((New-WSText -Text ("Partições: " + ($vols -join ', ')) -Size 11.5 -Brush SubTextBrush -Margin '0,10,0,0')) }
+    [void]$s.Children.Add($acts)
     $card.Child = $s
     return $card
+}
+
+function Start-WSDiskAction {
+    param($Disk, [string]$Mode)
+    $vols = (@($Disk.Volumes) -join ', ')
+    $name = "$($Disk.Name) ($vols)"
+    switch ($Mode) {
+        'Scan' {
+            Start-WSJob -Name "Verificando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Invoke-WSDiskCheck -Number $N -Mode Scan } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
+                if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Verificar erros" | Out-Null }
+            } | Out-Null
+        }
+        { $_ -in 'Fix', 'Surface' } {
+            $sys = $Disk.IsSystem
+            if ($Mode -eq 'Fix') {
+                $msg = "Corrigir o sistema de arquivos de $name (chkdsk /f)."
+            } else {
+                $msg = "Varredura de setores em $name (chkdsk /r). Ela lê o disco inteiro, isola os setores ruins e move os dados que ainda dá para ler.`n`nEm HDs grandes leva horas ($($Disk.SizeGB) GB). Faça backup antes se puder."
+            }
+            if ($sys) { $msg += "`n`n$env:SystemDrive é a partição do Windows: ela será corrigida no próximo reinício, antes de o Windows abrir." }
+            if (@($Disk.Volumes | Where-Object { $_ -ne $env:SystemDrive }).Count) { $msg += "`n`nAs outras partições são corrigidas agora. Feche os arquivos abertos desse disco: ele fica indisponível durante a correção." }
+            $msg += "`n`nContinuar?"
+            if (-not (Confirm-WSAction -Message $msg -Title $(if ($Mode -eq 'Fix') { "Corrigir erros" } else { "Varredura de setores" }))) { return }
+            Start-WSJob -Name "chkdsk em $name" -Arguments @{ N = $Disk.Number; M = $Mode } -ScriptBlock { param($N, $M) Invoke-WSDiskCheck -Number $N -Mode $M } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
+                if (-not $r) { return }
+                $msg = ($r.Results | ForEach-Object { "- $_" }) -join "`n"
+                if ($r.Reboot) { $msg += "`n`nReinicie quando puder (botão Reiniciar, no canto inferior direito)." }
+                Show-WSMessage -Message $msg -Title "Correção do disco" | Out-Null
+            } | Out-Null
+        }
+        'Optimize' {
+            Start-WSJob -Name "Otimizando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Optimize-WSDisk -Number $N } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
+                if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Otimizar disco" | Out-Null }
+            } | Out-Null
+        }
+        'Backup' {
+            $what = if ($Disk.IsSystem) { "a pasta Usuários (documentos, fotos, área de trabalho) e as outras partições" } else { "todas as partições ($vols)" }
+            Show-WSMessage -Message "Escolha uma pasta em OUTRO disco (um HD externo, pendrive ou outro SSD) para receber a cópia de $what." -Title "Copiar arquivos" | Out-Null
+            $dest = Select-WSFolder -Description "Pasta de destino do backup (em outro disco)"
+            if (-not $dest) { return }
+            Start-WSJob -Name "Copiando arquivos de $name" -Arguments @{ N = $Disk.Number; D = $dest } -ScriptBlock { param($N, $D) Backup-WSDiskFiles -Number $N -Destination $D } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Copied'] })[-1]
+                if ($r) { Show-WSMessage -Message ("Cópia concluída:`n`n" + (($r.Copied | ForEach-Object { "- $_" }) -join "`n")) -Title "Copiar arquivos" | Out-Null }
+            } | Out-Null
+        }
+    }
 }
 
 function Update-WSHardwarePage {

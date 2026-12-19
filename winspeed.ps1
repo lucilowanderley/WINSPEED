@@ -1569,7 +1569,33 @@ function Get-WSDiskHealth {
         if ($null -ne $wear -and $wear -ge 90) { $state = 'bad'; $reasons += "vida $([char]0x00FA)til quase no fim" } elseif ($null -ne $wear -and $wear -ge 70 -and $state -eq 'ok') { $state = 'warn'; $reasons += "vida $([char]0x00FA)til abaixo de 30%" }
         if ($errors -gt 0 -and $state -eq 'ok') { $state = 'warn'; $reasons += "$errors erro(s) de leitura/grava$([char]0x00E7)$([char]0x00E3)o n$([char]0x00E3)o corrigidos" }
         if ($temp -and $temp -ge 70) { if ($state -eq 'ok') { $state = 'warn' }; $reasons += "temperatura alta" }
+        # Letras das particoes deste disco (para as acoes de correcao)
+        $vols = @(Get-Partition -DiskNumber ([int]$d.DeviceId) -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+        $isSystem = $vols -contains $env:SystemDrive
+        # Historico do contador de erros: o SMART nunca zera, o que importa e se continua subindo
+        $trend = $null
+        $key = (([string]$d.SerialNumber).Trim() + '|' + ([string]$d.FriendlyName).Trim())
+        try {
+            $histFile = Join-Path $sync.dir 'discos.json'
+            $hist = @{}
+            if (Test-Path $histFile) { (Get-Content $histFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $hist[$_.Name] = $_.Value } }
+            $prev = $hist[$key]
+            if ($prev) {
+                $delta = $errors - [int64]$prev.Errors
+                $trend = if ($delta -gt 0) { "subiu $delta desde $($prev.Date)" } elseif ($errors -gt 0) { "n$([char]0x00E3)o aumentou desde $($prev.Date)" } else { $null }
+                if ($delta -gt 0 -and $state -eq 'ok') { $state = 'warn' }
+                if ($delta -gt 0) { $reasons += "o n$([char]0x00FA)mero de erros continua aumentando" }
+            }
+            if (-not $prev -or [int64]$prev.Errors -ne $errors) {
+                $hist[$key] = [pscustomobject]@{ Errors = $errors; Date = (Get-Date).ToString('dd/MM/yyyy') }
+                New-Item -Path $sync.dir -ItemType Directory -Force | Out-Null
+                $hist | ConvertTo-Json -Depth 3 | Set-Content -Path $histFile -Encoding UTF8
+            }
+        } catch { }
         [pscustomobject]@{
+            Volumes   = [string[]]$vols
+            IsSystem  = $isSystem
+            Trend     = $trend
             Number    = [int]$d.DeviceId
             Name      = ([string]$d.FriendlyName).Trim()
             Media     = $media
@@ -1750,6 +1776,130 @@ function Start-WSDiskScan {
     if ($LASTEXITCODE -eq 0) { Write-WSLog "Nenhum problema encontrado no disco $Drive." -Level OK; return $true }
     Write-WSLog "O chkdsk encontrou problemas em $Drive. Use Recursos e reparos > Verificar e reparar o sistema." -Level WARN
     return $false
+}
+
+
+# ---------------------------------------------------------------------------
+#  Acoes de correcao por disco
+# ---------------------------------------------------------------------------
+
+function Get-WSChkdskSummary {
+    param($Output)
+    $keep = @($Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^\d+ (por cento|percent)|percent complete|^Progress|^Est.gio|^Stage' })
+    foreach ($l in $keep) { Write-WSLog "  $l" }
+    return $keep
+}
+
+function Invoke-WSDiskCheck {
+    <#
+    .SYNOPSIS
+        Verifica ou corrige as particoes de um disco com o chkdsk.
+        Scan = so leitura, sem desmontar. Fix = corrige o sistema de arquivos (/f).
+        Surface = /r: procura setores ruins e move os dados legiveis (demorado).
+        A particao do Windows nao pode ser desmontada: a correcao fica agendada para o proximo reinicio.
+    #>
+    param([Parameter(Mandatory)][int]$Number, [ValidateSet('Scan', 'Fix', 'Surface')][string]$Mode = 'Scan')
+    $ErrorActionPreference = 'Continue'
+    $vols = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+    $results = New-Object System.Collections.Generic.List[string]
+    $reboot = $false
+    if ($vols.Count -eq 0) { $results.Add("O disco $Number n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es com letra para verificar."); return [pscustomobject]@{ Results = [string[]]$results; Reboot = $false; Problems = $false } }
+    $problems = $false
+    $i = 0
+    foreach ($v in $vols) {
+        $i++
+        $fs = (Get-Volume -DriveLetter $v[0] -ErrorAction SilentlyContinue).FileSystemType
+        Set-WSStatus -Text "chkdsk em $v ($i de $($vols.Count))" -Percent -1
+        if ($Mode -eq 'Scan') {
+            Write-WSLog "Verificando $v (chkdsk /scan, s$([char]0x00F3) leitura)..."
+            $args_ = if ("$fs" -match 'NTFS|ReFS') { @($v, '/scan') } else { @($v) }
+            $out = & chkdsk.exe @args_ 2>&1
+            [void](Get-WSChkdskSummary $out)
+            if ($LASTEXITCODE -eq 0) { $results.Add("${v}: nenhum problema encontrado.") }
+            else { $problems = $true; $results.Add("${v}: foram encontrados problemas. Use Corrigir erros.") }
+            continue
+        }
+        $flag = if ($Mode -eq 'Surface') { '/r' } else { '/f' }
+        if ($v -eq $env:SystemDrive) {
+            Write-WSLog "Agendando chkdsk $v $flag para o pr$([char]0x00F3)ximo rein$([char]0x00ED)cio..."
+            $out = 'S', 'Y' | & chkdsk.exe $v $flag 2>&1
+            [void](Get-WSChkdskSummary $out)
+            & fsutil.exe dirty set $v 2>&1 | Out-Null
+            $reboot = $true
+            $results.Add("${v}: $([char]0x00E9) a parti$([char]0x00E7)$([char]0x00E3)o do Windows. A corre$([char]0x00E7)$([char]0x00E3)o foi agendada e roda no pr$([char]0x00F3)ximo rein$([char]0x00ED)cio (n$([char]0x00E3)o desligue o PC durante).")
+            continue
+        }
+        Write-WSLog "Corrigindo $v (chkdsk $flag /x). Programas com arquivos abertos nesse disco perdem o acesso por um instante."
+        $out = & chkdsk.exe $v $flag /x 2>&1
+        $code = $LASTEXITCODE
+        [void](Get-WSChkdskSummary $out)
+        switch ($code) {
+            0 { $results.Add("${v}: nenhum erro encontrado.") }
+            1 { $results.Add("${v}: erros encontrados e corrigidos.") }
+            2 { $results.Add("${v}: limpeza feita, sem erros graves.") }
+            default { $problems = $true; $results.Add("${v}: o chkdsk n$([char]0x00E3)o conseguiu corrigir tudo (c$([char]0x00F3)digo $code). Veja o registro.") }
+        }
+    }
+    if ($reboot) { $sync.RestartNeeded = $true }
+    Set-WSStatus -Percent 100
+    return [pscustomobject]@{ Results = [string[]]$results; Reboot = $reboot; Problems = $problems }
+}
+
+function Optimize-WSDisk {
+    <#
+    .SYNOPSIS
+        Otimiza as particoes de um disco: TRIM no SSD, desfragmentacao no HD.
+    #>
+    param([Parameter(Mandatory)][int]$Number)
+    $ErrorActionPreference = 'Continue'
+    $disk = Get-PhysicalDisk | Where-Object { [int]$_.DeviceId -eq $Number } | Select-Object -First 1
+    $ssd = [string]$disk.MediaType -in '4', 'SSD' -or [string]$disk.BusType -in '17', 'NVMe'
+    $results = New-Object System.Collections.Generic.List[string]
+    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' })) {
+        $v = "$($p.DriveLetter):"
+        $fs = (Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue).FileSystemType
+        if ("$fs" -notmatch 'NTFS|ReFS') { $results.Add("${v}: sistema de arquivos $fs n$([char]0x00E3)o precisa de otimiza$([char]0x00E7)$([char]0x00E3)o."); continue }
+        Set-WSStatus -Text $(if ($ssd) { "TRIM em $v" } else { "Desfragmentando $v (pode demorar)" }) -Percent -1
+        try {
+            if ($ssd) { Optimize-Volume -DriveLetter $p.DriveLetter -ReTrim -ErrorAction Stop; $results.Add("${v}: TRIM conclu$([char]0x00ED)do.") }
+            else { Optimize-Volume -DriveLetter $p.DriveLetter -Defrag -ErrorAction Stop; $results.Add("${v}: desfragmenta$([char]0x00E7)$([char]0x00E3)o conclu$([char]0x00ED)da.") }
+            Write-WSLog "$v otimizado." -Level OK
+        } catch {
+            $results.Add("${v}: n$([char]0x00E3)o foi poss$([char]0x00ED)vel otimizar ($($_.Exception.Message)).")
+            Write-WSLog "Falha ao otimizar ${v}: $($_.Exception.Message)" -Level WARN
+        }
+    }
+    if ($results.Count -eq 0) { $results.Add("O disco $Number n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es com letra para otimizar.") }
+    Set-WSStatus -Percent 100
+    return [pscustomobject]@{ Results = [string[]]$results }
+}
+
+function Backup-WSDiskFiles {
+    <#
+    .SYNOPSIS
+        Copia os arquivos de um disco com risco para outra pasta (robocopy, poucas tentativas
+        em setores ruins para nao travar). No disco do Windows copia so a pasta Usuarios.
+    #>
+    param([Parameter(Mandatory)][int]$Number, [Parameter(Mandatory)][string]$Destination)
+    $ErrorActionPreference = 'Continue'
+    $destDisk = $null
+    try { $destDisk = (Get-Partition -DriveLetter $Destination[0] -ErrorAction Stop).DiskNumber } catch { }
+    if ($destDisk -eq $Number) { throw "O destino est$([char]0x00E1) no mesmo disco. Escolha uma pasta em outro disco." }
+    $stamp = Get-Date -Format 'yyyy-MM-dd_HHmm'
+    $copied = New-Object System.Collections.Generic.List[string]
+    foreach ($p in (Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '^[A-Z]$' })) {
+        $src = if ("$($p.DriveLetter):" -eq $env:SystemDrive) { "$env:SystemDrive\Users" } else { "$($p.DriveLetter):\" }
+        $dst = Join-Path $Destination ("Backup_{0}_{1}" -f $p.DriveLetter, $stamp)
+        Set-WSStatus -Text "Copiando $src para $dst" -Percent -1
+        Write-WSLog "Copiando $src para $dst (arquivos ileg$([char]0x00ED)veis s$([char]0x00E3)o pulados)..."
+        & robocopy.exe $src $dst /E /R:1 /W:1 /MT:8 /XJ /NP /NFL /NDL /XD '$RECYCLE.BIN' 'System Volume Information' /XF pagefile.sys hiberfil.sys swapfile.sys 2>&1 |
+            ForEach-Object { $t = "$_".Trim(); if ($t -match '^(Dirs|Files|Bytes|Diret|Arquivos)\s*:') { Write-WSLog "  $t" } }
+        $code = $LASTEXITCODE
+        if ($code -lt 8) { $copied.Add("$src -> $dst") } else { $copied.Add("$src -> $dst (alguns arquivos n$([char]0x00E3)o puderam ser lidos; veja o registro)") }
+    }
+    Set-WSStatus -Percent 100
+    Write-WSLog "Backup conclu$([char]0x00ED)do." -Level OK
+    return [pscustomobject]@{ Copied = [string[]]$copied }
 }
 
 #endregion
@@ -5936,8 +6086,90 @@ function New-WSDiskCard {
         $row++
     }
     [void]$s.Children.Add($g)
+    if ($Disk.Errors -gt 0) {
+        $note = "O contador de erros $([char]0x00E9) gravado pelo pr$([char]0x00F3)prio disco e nunca volta a zero, mesmo depois de corrigir."
+        if ($Disk.Trend) { $note += " Neste PC: $($Disk.Trend)." } else { $note += " O WINSPEED passa a acompanhar e avisa se ele subir." }
+        [void]$s.Children.Add((New-WSText -Text $note -Size 11.5 -Brush SubTextBrush -Wrap -Margin '0,8,0,0'))
+    }
+    if ($Disk.State -ne 'ok') {
+        $tip = if ($Disk.Media -match 'SSD') { "SSD" } else { "HD" }
+        $warn = "Fa$([char]0x00E7)a backup dos arquivos deste disco agora. Erros de leitura indicam setores com defeito f$([char]0x00ED)sico: o chkdsk isola os setores e recupera o que der, mas nenhum programa conserta o $tip. Se os erros continuarem subindo, troque o disco."
+        $wb = New-Object System.Windows.Controls.Border
+        $wb.CornerRadius = 8; $wb.Padding = '12,9'; $wb.Margin = '0,10,0,0'; $wb.BorderThickness = 1
+        $wb.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, $brush)
+        $wb.Child = (New-WSText -Text $warn -Size 12 -Wrap)
+        [void]$s.Children.Add($wb)
+    }
+    # Acoes de correcao
+    $vols = @($Disk.Volumes)
+    $acts = New-WSWrap -Margin '0,12,0,0'
+    $mk = {
+        param($Text, $Icon, $Mode, $Tip, $Kind)
+        $b = New-WSButton -Text $Text -Icon $Icon -Kind $Kind -Tag @{ Disk = $Disk; Mode = $Mode } -Margin '0,0,8,8' -ToolTip $Tip -OnClick { Start-WSDiskAction -Disk $this.Tag.Disk -Mode $this.Tag.Mode }
+        $b.Padding = '10,6'
+        if ($vols.Count -eq 0) { $b.IsEnabled = $false; $b.ToolTip = "Este disco n$([char]0x00E3)o tem parti$([char]0x00E7)$([char]0x00F5)es com letra" }
+        $b
+    }
+    $risk = $Disk.State -ne 'ok'
+    if ($risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco, pulando o que n$([char]0x00E3)o der para ler" 'Primary')) }
+    [void]$acts.Children.Add((& $mk "Verificar erros" 0xE9D9 'Scan' "chkdsk /scan: s$([char]0x00F3) leitura, r$([char]0x00E1)pido e sem desmontar" 'Secondary'))
+    [void]$acts.Children.Add((& $mk "Corrigir erros" 0xE90F 'Fix' "chkdsk /f: corrige o sistema de arquivos" 'Secondary'))
+    [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados leg$([char]0x00ED)veis (demora horas em HDs grandes)" 'Secondary'))
+    [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimiza$([char]0x00E7)$([char]0x00E3)o do Windows: TRIM no SSD, desfragmenta$([char]0x00E7)$([char]0x00E3)o no HD" 'Secondary'))
+    if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
+    if ($vols.Count) { [void]$s.Children.Add((New-WSText -Text ("Parti$([char]0x00E7)$([char]0x00F5)es: " + ($vols -join ', ')) -Size 11.5 -Brush SubTextBrush -Margin '0,10,0,0')) }
+    [void]$s.Children.Add($acts)
     $card.Child = $s
     return $card
+}
+
+function Start-WSDiskAction {
+    param($Disk, [string]$Mode)
+    $vols = (@($Disk.Volumes) -join ', ')
+    $name = "$($Disk.Name) ($vols)"
+    switch ($Mode) {
+        'Scan' {
+            Start-WSJob -Name "Verificando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Invoke-WSDiskCheck -Number $N -Mode Scan } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
+                if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Verificar erros" | Out-Null }
+            } | Out-Null
+        }
+        { $_ -in 'Fix', 'Surface' } {
+            $sys = $Disk.IsSystem
+            if ($Mode -eq 'Fix') {
+                $msg = "Corrigir o sistema de arquivos de $name (chkdsk /f)."
+            } else {
+                $msg = "Varredura de setores em $name (chkdsk /r). Ela l$([char]0x00EA) o disco inteiro, isola os setores ruins e move os dados que ainda d$([char]0x00E1) para ler.`n`nEm HDs grandes leva horas ($($Disk.SizeGB) GB). Fa$([char]0x00E7)a backup antes se puder."
+            }
+            if ($sys) { $msg += "`n`n$env:SystemDrive $([char]0x00E9) a parti$([char]0x00E7)$([char]0x00E3)o do Windows: ela ser$([char]0x00E1) corrigida no pr$([char]0x00F3)ximo rein$([char]0x00ED)cio, antes de o Windows abrir." }
+            if (@($Disk.Volumes | Where-Object { $_ -ne $env:SystemDrive }).Count) { $msg += "`n`nAs outras parti$([char]0x00E7)$([char]0x00F5)es s$([char]0x00E3)o corrigidas agora. Feche os arquivos abertos desse disco: ele fica indispon$([char]0x00ED)vel durante a corre$([char]0x00E7)$([char]0x00E3)o." }
+            $msg += "`n`nContinuar?"
+            if (-not (Confirm-WSAction -Message $msg -Title $(if ($Mode -eq 'Fix') { "Corrigir erros" } else { "Varredura de setores" }))) { return }
+            Start-WSJob -Name "chkdsk em $name" -Arguments @{ N = $Disk.Number; M = $Mode } -ScriptBlock { param($N, $M) Invoke-WSDiskCheck -Number $N -Mode $M } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
+                if (-not $r) { return }
+                $msg = ($r.Results | ForEach-Object { "- $_" }) -join "`n"
+                if ($r.Reboot) { $msg += "`n`nReinicie quando puder (bot$([char]0x00E3)o Reiniciar, no canto inferior direito)." }
+                Show-WSMessage -Message $msg -Title "Corre$([char]0x00E7)$([char]0x00E3)o do disco" | Out-Null
+            } | Out-Null
+        }
+        'Optimize' {
+            Start-WSJob -Name "Otimizando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Optimize-WSDisk -Number $N } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
+                if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Otimizar disco" | Out-Null }
+            } | Out-Null
+        }
+        'Backup' {
+            $what = if ($Disk.IsSystem) { "a pasta Usu$([char]0x00E1)rios (documentos, fotos, $([char]0x00E1)rea de trabalho) e as outras parti$([char]0x00E7)$([char]0x00F5)es" } else { "todas as parti$([char]0x00E7)$([char]0x00F5)es ($vols)" }
+            Show-WSMessage -Message "Escolha uma pasta em OUTRO disco (um HD externo, pendrive ou outro SSD) para receber a c$([char]0x00F3)pia de $what." -Title "Copiar arquivos" | Out-Null
+            $dest = Select-WSFolder -Description "Pasta de destino do backup (em outro disco)"
+            if (-not $dest) { return }
+            Start-WSJob -Name "Copiando arquivos de $name" -Arguments @{ N = $Disk.Number; D = $dest } -ScriptBlock { param($N, $D) Backup-WSDiskFiles -Number $N -Destination $D } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Copied'] })[-1]
+                if ($r) { Show-WSMessage -Message ("C$([char]0x00F3)pia conclu$([char]0x00ED)da:`n`n" + (($r.Copied | ForEach-Object { "- $_" }) -join "`n")) -Title "Copiar arquivos" | Out-Null }
+            } | Out-Null
+        }
+    }
 }
 
 function Update-WSHardwarePage {

@@ -121,6 +121,17 @@ if ($sync.UI.RestartOptions.Children.Count -ne 4) { $failures.Add('Painel de rei
 Hide-WSRestartPanel
 $sync.RestartNeeded = $false
 
+# Disco com risco (dados simulados) para ver o aviso e os botoes de correcao
+$sync.UI.NavHardware.IsChecked = $true
+Wait-Jobs
+$fakeDisk = [pscustomobject]@{ Volumes = [string[]]@('E:'); IsSystem = $false; Trend = 'subiu 12 desde 01/12/2026'; Number = 2; Name = 'ST375064 0NS'; Media = 'HD (disco rígido) externo (USB)'; Bus = 'USB'; SizeGB = 699; Health = 'Healthy'; State = 'warn'; Reasons = '154 erro(s) de leitura/gravação não corrigidos'; Temp = 46; TempMax = $null; Life = $null; Hours = 45282; Cycles = 1679; Errors = 154; Firmware = '0225'; Serial = 'X' }
+$sync.UI.HwDisks.Children.Clear()
+$fg = New-WSUniformGrid -Columns 2 -MinItemWidth 380
+[void]$fg.Children.Add((New-WSDiskCard -Disk $fakeDisk))
+[void]$sync.UI.HwDisks.Children.Add($fg)
+Save-Shot '36-Disco-risco'
+$sync.UI.NavHome.IsChecked = $true
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true
@@ -139,6 +150,10 @@ foreach ($check in @(
         @{ N = 'Get-WSHardwareInfo'; S = { $h = Get-WSHardwareInfo; if (-not $h.CPU -or -not $h.RAM) { throw 'sem CPU/RAM' }; $h } },
         @{ N = 'Get-WSMemoryTestResult'; S = { Get-WSMemoryTestResult } },
         @{ N = 'Get-WSNetAdapters'; S = { @(Get-WSNetAdapters) } },
+        @{ N = 'Invoke-WSDiskCheck Scan'; S = { $r = Invoke-WSDiskCheck -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Mode Scan; if (-not $r.Results) { throw 'sem resultado' }; $r.Results -join ' ; ' } },
+        @{ N = 'Optimize-WSDisk'; S = { (Optimize-WSDisk -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber)).Results -join ' ; ' } },
+        @{ N = 'Backup-WSDiskFiles (mesmo disco)'; S = { try { Backup-WSDiskFiles -Number ([int](Get-Partition -DriveLetter $env:SystemDrive[0]).DiskNumber) -Destination "$env:SystemDrive\ws_bk"; throw 'aceitou destino no mesmo disco' } catch { if ($_.Exception.Message -match 'aceitou') { throw }; 'recusou o mesmo disco' } } },
+        @{ N = 'Get-WSDiskHealth volumes'; S = { @(Get-WSDiskHealth) | ForEach-Object { "$($_.Name): $($_.Volumes -join ',') sistema=$($_.IsSystem) erros=$($_.Errors) $($_.Trend)" } } },
         @{ N = 'Get-WSProblemDevices'; S = { @(Get-WSProblemDevices) | ForEach-Object { "$($_.Name): $($_.Identity.Summary)" } } },
         @{ N = 'Get-WSDeviceIdentity'; S = {
                 $dev = Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -match '^(PCI|USB)\\' } | Select-Object -First 3
