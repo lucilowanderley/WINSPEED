@@ -65,6 +65,35 @@ namespace WSNative {
       }
       if (Cancel) Error = "cancelado";
     }
+    public static void StartZero(int dst, long size, int sector) {
+      Total = size; Done = 0; BadBytes = 0; BadBlocks = 0; Error = ""; Cancel = false; Running = true;
+      Thread t = new Thread(() => {
+        try {
+          if (sector < 512) sector = 512;
+          byte[] zero = new byte[1024 * 1024];
+          using (FileStream w = Open(dst, true)) {
+            long pos = 0;
+            while (pos < size && !Cancel) {
+              int len = (int)Math.Min(zero.Length, size - pos);
+              len -= len % sector;
+              if (len <= 0) break;
+              try { w.Position = pos; w.Write(zero, 0, len); }
+              catch (IOException) {
+                for (int off = 0; off < len; off += sector) {
+                  try { w.Position = pos + off; w.Write(zero, 0, sector); } catch (IOException) { BadBytes += sector; }
+                }
+                BadBlocks++;
+              }
+              pos += len; Done = pos;
+            }
+            w.Flush();
+          }
+          if (Cancel) Error = "cancelado";
+        } catch (Exception e) { Error = e.Message; }
+        finally { Running = false; }
+      });
+      t.IsBackground = true; t.Start();
+    }
     static void ReadFull(FileStream s, byte[] b, int len) {
       int got = 0;
       while (got < len) { int n = s.Read(b, got, len - got); if (n <= 0) throw new IOException("fim do disco"); got += n; }
@@ -150,5 +179,67 @@ function Invoke-WSDiskClone {
     else {
         Write-WSLog ("Clone concluído em {0} min. Setores ilegíveis: {1:N2} MB (preenchidos com zeros)." -f $o.Minutes, $o.BadMB) -Level OK
     }
+    return $o
+}
+
+
+function Reset-WSDiskFull {
+    <#
+    .SYNOPSIS
+        Reescreve o disco inteiro com zeros (APAGA TUDO) e recria uma particao NTFS com a mesma letra.
+        Ao regravar, o disco conserta ou troca os setores pendentes por reservas.
+    #>
+    param([Parameter(Mandatory)][int]$Number)
+    $ErrorActionPreference = 'Stop'
+    $disk = Get-Disk -Number $Number
+    $sysDisk = (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction SilentlyContinue).DiskNumber
+    if ($Number -eq $sysDisk) { throw "Este é o disco do Windows: não pode ser reescrito com o Windows em uso." }
+    $pf = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | ForEach-Object { ([string]$_.Name).Substring(0, 2).ToUpper() })
+    $vols = @(Get-Partition -DiskNumber $Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -ne "`0" })
+    if ($vols | Where-Object { $pf -contains "$($_.DriveLetter):" }) { throw "O arquivo de paginação do Windows está neste disco. Mude-o de disco antes (Sistema > Configurações avançadas > Desempenho)." }
+    $first = $vols | Sort-Object Size -Descending | Select-Object -First 1
+    $letter = if ($first) { [string]$first.DriveLetter } else { $null }
+    $label = if ($first) { (Get-Volume -DriveLetter $letter -ErrorAction SilentlyContinue).FileSystemLabel } else { '' }
+    $before = (Get-WSSmartAttributes)[$Number]
+    $pendBefore = if ($before) { [int64]$before[197].Raw } else { $null }
+    Initialize-WSCloneType
+    Write-WSLog ("Reescrevendo o disco {0} ({1}, {2:N0} GB) com zeros. Tudo nele será apagado." -f $Number, $disk.FriendlyName, ($disk.Size / 1GB)) -Level WARN
+    if ($disk.IsReadOnly) { Set-Disk -Number $Number -IsReadOnly $false }
+    if (-not $disk.IsOffline) { Set-Disk -Number $Number -IsOffline $true }
+    $start = Get-Date
+    [WSNative.Clone]::StartZero($Number, [int64]$disk.Size, [int]$disk.LogicalSectorSize)
+    while ([WSNative.Clone]::Running) {
+        Start-Sleep -Milliseconds 800
+        $done = [WSNative.Clone]::Done; $total = [WSNative.Clone]::Total
+        $secs = ((Get-Date) - $start).TotalSeconds
+        $rate = if ($secs -gt 0) { $done / $secs } else { 0 }
+        $eta = if ($rate -gt 0) { [TimeSpan]::FromSeconds(($total - $done) / $rate).ToString('hh\:mm\:ss') } else { '--' }
+        Set-WSStatus -Text ("Reescrevendo: {0:N1} de {1:N1} GB ({2:N0} MB/s, falta {3})" -f ($done / 1GB), ($total / 1GB), ($rate / 1MB), $eta) -Percent $(if ($total) { [int]($done * 100 / $total) } else { 0 })
+    }
+    $err = [WSNative.Clone]::Error
+    $bad = [WSNative.Clone]::BadBytes
+    Set-Disk -Number $Number -IsOffline $false
+    Start-Sleep -Seconds 2
+    $newLetter = $null
+    if (-not $err) {
+        Set-WSStatus -Text "Criando a partição" -Percent -1
+        $d2 = Get-Disk -Number $Number
+        if ([string]$d2.PartitionStyle -in 'RAW', '0') { Initialize-Disk -Number $Number -PartitionStyle GPT }
+        $part = if ($letter -and -not (Get-PSDrive $letter -ErrorAction SilentlyContinue)) { New-Partition -DiskNumber $Number -UseMaximumSize -DriveLetter $letter } else { New-Partition -DiskNumber $Number -UseMaximumSize -AssignDriveLetter }
+        $vol = Format-Volume -Partition $part -FileSystem NTFS -NewFileSystemLabel $(if ($label) { $label } else { 'Dados' }) -Confirm:$false
+        $newLetter = [string]$part.DriveLetter
+    }
+    $after = (Get-WSSmartAttributes)[$Number]
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty ResetOk (-not $err)
+    $o | Add-Member NoteProperty ResetError $err
+    $o | Add-Member NoteProperty BadMB ([Math]::Round($bad / 1MB, 2))
+    $o | Add-Member NoteProperty Letter $newLetter
+    $o | Add-Member NoteProperty PendingBefore $pendBefore
+    $o | Add-Member NoteProperty PendingAfter $(if ($after) { [int64]$after[197].Raw } else { $null })
+    $o | Add-Member NoteProperty ReallocAfter $(if ($after) { [int64]$after[5].Raw } else { $null })
+    $o | Add-Member NoteProperty Minutes ([Math]::Round(((Get-Date) - $start).TotalMinutes, 1))
+    if ($err) { Write-WSLog "Reescrita interrompida: $err" -Level ERROR }
+    else { Write-WSLog ("Disco reescrito em {0} min. Pendentes: {1} antes, {2} depois. Unidade {3}: pronta." -f $o.Minutes, $pendBefore, $o.PendingAfter, $newLetter) -Level OK }
     return $o
 }

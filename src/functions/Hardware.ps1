@@ -22,6 +22,7 @@ function Get-WSDiskHealth {
         if ($bus -eq 'NVMe') { $media = 'SSD NVMe' } elseif ($bus -eq 'USB') { $media = "$media externo (USB)" }
         $health = switch ([string]$d.HealthStatus) { { $_ -in '0', 'Healthy' } { 'Healthy' } { $_ -in '1', 'Warning' } { 'Warning' } { $_ -in '2', 'Unhealthy' } { 'Unhealthy' } default { 'Unknown' } }
         $wear = if ($rc -and $null -ne $rc.Wear) { [int]$rc.Wear } else { $null }
+        if ($media -notmatch 'SSD') { $wear = $null }   # HD nao tem desgaste de celulas
         $temp = if ($rc -and $rc.Temperature) { [int]$rc.Temperature } else { $null }
         $errors = 0
         if ($rc) { foreach ($n in 'ReadErrorsUncorrected', 'WriteErrorsUncorrected') { if ($rc.$n) { $errors += [int64]$rc.$n } } }
@@ -68,12 +69,14 @@ function Get-WSDiskHealth {
         }
         $diskObj = [pscustomobject]@{ Media = $media; Life = $(if ($null -ne $wear) { 100 - $wear } else { $null }); Errors = $errors; Trend = $trend; Hours = $(if ($rc -and $rc.PowerOnHours) { [int64]$rc.PowerOnHours } else { 0 }); Temp = $temp; Health = $health }
         $diag = Get-WSDiskDiagnosis -Disk $diskObj -Smart $smart
-        # O diagnostico detalhado pode aliviar (erro antigo sem defeito) ou agravar o estado
-        if ($diag.Level -eq 'bad') { $state = 'bad' } elseif ($diag.Level -eq 'warn' -and $state -eq 'ok') { $state = 'warn' }
-        if ($smart -and $state -eq 'warn' -and $diag.Level -eq 'warn' -and $health -eq 'Healthy' -and $errors -gt 0 -and $trend -notmatch '^subiu' -and -not ($smart[5].Raw -gt 0) -and -not ($smart[197].Raw -gt 0) -and ($null -eq $wear -or $wear -lt 70) -and -not ($smart[199].Raw -gt 0)) {
-            $reasons = @("$errors erro(s) antigo(s), sem defeito físico detectado")
+        # O diagnostico detalhado (SMART) define o estado; sem SMART vale o calculo basico acima
+        if ($smart -or $diag.Level -eq 'bad') {
+            $state = $diag.Level
+            if ($health -eq 'Unhealthy' -or $failing) { $state = 'bad' } elseif ($health -eq 'Warning' -and $state -eq 'ok') { $state = 'warn' }
+            $reasons = @($diag.Short)
         }
         [pscustomobject]@{
+            Pending   = $(if ($smart) { [int64]$smart[197].Raw + [int64]$smart[198].Raw } else { 0 })
             Smart     = $smartRows
             Diagnosis = [string[]]$diag.Text
             Volumes   = [string[]]$vols
@@ -287,9 +290,9 @@ function Start-WSDiskScan {
     param([string]$Drive = $env:SystemDrive)
     $ErrorActionPreference = 'Continue'
     Write-WSLog "Verificando o disco $Drive (chkdsk /scan)..."
-    $out = & chkdsk.exe $Drive /scan 2>&1
-    foreach ($l in $out) { $t = "$l".Trim(); if ($t -and $t -notmatch '^\d+ por cento|percent complete|^Progress') { Write-WSLog "  $t" } }
-    if ($LASTEXITCODE -eq 0) { Write-WSLog "Nenhum problema encontrado no disco $Drive." -Level OK; return $true }
+    $r = Invoke-WSChkdsk -Arguments "$Drive /scan"
+    [void](Get-WSChkdskSummary $r.Lines)
+    if ($r.ExitCode -eq 0) { Write-WSLog "Nenhum problema encontrado no disco $Drive." -Level OK; return $true }
     Write-WSLog "O chkdsk encontrou problemas em $Drive. Use Recursos e reparos > Verificar e reparar o sistema." -Level WARN
     return $false
 }
@@ -368,6 +371,33 @@ function Get-WSChkdskSummary {
     return $keep
 }
 
+function Invoke-WSChkdsk {
+    <#
+    .SYNOPSIS
+        Roda o chkdsk pelo cmd em UTF-8 (chcp 65001): acentos certos e argumentos sem interferencia do PowerShell.
+        -Answer responde a pergunta "agendar para o proximo reinicio?".
+    #>
+    param([Parameter(Mandatory)][string]$Arguments, [string]$Answer)
+    $cmd = "chcp 65001 >nul & " + $(if ($Answer) { "(echo $Answer& echo $Answer) | " } else { '' }) + "chkdsk.exe $Arguments"
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $env:windir 'System32\cmd.exe'
+    $psi.Arguments = "/d /c `"$cmd`""
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $out = $p.StandardOutput.ReadToEnd()
+    $p.WaitForExit()
+    $lines = @(($out + "`n" + $errTask.Result) -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1] } | Where-Object { $_.Trim() })
+    $code = $p.ExitCode
+    if ($lines -match '(?i)par.metro inv.lido|invalid parameter') { $code = 99 }
+    return [pscustomobject]@{ ExitCode = $code; Lines = [string[]]$lines }
+}
+
 function Invoke-WSDiskCheck {
     <#
     .SYNOPSIS
@@ -384,44 +414,41 @@ function Invoke-WSDiskCheck {
     if ($vols.Count -eq 0) { $results.Add("O disco $Number não tem partições com letra para verificar."); return [pscustomobject]@{ Results = [string[]]$results; Reboot = $false; Problems = $false } }
     $problems = $false
     $i = 0
-    # O chkdsk escreve na pagina de codigo OEM (850 no Brasil): sem isso os acentos viram lixo
-    $oldEnc = $null
-    try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage) } catch { }
     foreach ($v in $vols) {
         $i++
         $fs = (Get-Volume -DriveLetter $v[0] -ErrorAction SilentlyContinue).FileSystemType
         Set-WSStatus -Text "chkdsk em $v ($i de $($vols.Count))" -Percent -1
         if ($Mode -eq 'Scan') {
             Write-WSLog "Verificando $v (chkdsk /scan, só leitura)..."
-            $args_ = if ("$fs" -match 'NTFS|ReFS') { @($v, '/scan') } else { @($v) }
-            $out = & chkdsk.exe @args_ 2>&1
-            [void](Get-WSChkdskSummary $out)
-            if ($LASTEXITCODE -eq 0) { $results.Add("${v}: nenhum problema encontrado.") }
-            else { $problems = $true; $results.Add("${v}: foram encontrados problemas. Use Corrigir erros.") }
+            $a = if ("$fs" -match 'NTFS|ReFS') { "$v /scan" } else { "$v" }
+            $r = Invoke-WSChkdsk -Arguments $a
+            [void](Get-WSChkdskSummary $r.Lines)
+            if ($r.ExitCode -eq 0) { $results.Add("${v} nenhum problema no sistema de arquivos.") }
+            elseif ($r.ExitCode -eq 99) { $problems = $true; $results.Add("${v} o chkdsk não aceitou o comando. Veja o registro.") }
+            else { $problems = $true; $results.Add("${v} foram encontrados problemas. Use Corrigir erros.") }
             continue
         }
         $flag = if ($Mode -eq 'Surface') { '/r' } else { '/f' }
         if ($v -eq $env:SystemDrive) {
             Write-WSLog "Agendando chkdsk $v $flag para o próximo reinício..."
-            $out = 'S', 'Y' | & chkdsk.exe $v $flag 2>&1
-            [void](Get-WSChkdskSummary $out)
+            $r = Invoke-WSChkdsk -Arguments "$v $flag" -Answer $(if ((Get-Culture).TwoLetterISOLanguageName -eq 'pt') { 'S' } else { 'Y' })
+            [void](Get-WSChkdskSummary $r.Lines)
             & fsutil.exe dirty set $v 2>&1 | Out-Null
             $reboot = $true
-            $results.Add("${v}: é a partição do Windows. A correção foi agendada e roda no próximo reinício (não desligue o PC durante).")
+            $results.Add("${v} é a partição do Windows. A correção foi agendada e roda no próximo reinício (não desligue o PC durante).")
             continue
         }
         Write-WSLog "Corrigindo $v (chkdsk $flag /x). Programas com arquivos abertos nesse disco perdem o acesso por um instante."
-        $out = & chkdsk.exe $v $flag /x 2>&1
-        $code = $LASTEXITCODE
-        [void](Get-WSChkdskSummary $out)
+        $r = Invoke-WSChkdsk -Arguments "$v $flag /x"
+        $code = $r.ExitCode
+        [void](Get-WSChkdskSummary $r.Lines)
         switch ($code) {
-            0 { $results.Add("${v}: nenhum erro encontrado.") }
-            1 { $results.Add("${v}: erros encontrados e corrigidos.") }
-            2 { $results.Add("${v}: limpeza feita, sem erros graves.") }
-            default { $problems = $true; $results.Add("${v}: o chkdsk não conseguiu corrigir tudo (código $code). Veja o registro.") }
+            0 { $results.Add("${v} nenhum erro encontrado.") }
+            1 { $results.Add("${v} erros encontrados e corrigidos.") }
+            2 { $results.Add("${v} limpeza feita, sem erros graves.") }
+            default { $problems = $true; $results.Add("${v} o chkdsk não conseguiu corrigir tudo (código $code). Veja o registro.") }
         }
     }
-    if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } }
     if ($reboot) { $sync.RestartNeeded = $true }
     $results.Add("O chkdsk confere o sistema de arquivos (pastas, índices e setores marcados). A saúde física do disco (desgaste, setores realocados, erros do SMART) aparece no cartão do disco e não muda com o chkdsk.")
     Set-WSStatus -Percent 100
@@ -545,35 +572,51 @@ function Get-WSDiskDiagnosis {
     $crc = if ($Smart -and $Smart[199]) { $Smart[199].Raw } else { $null }
     $reported = if ($Smart -and $Smart[187]) { $Smart[187].Raw } else { $null }
     $lines = New-Object System.Collections.Generic.List[string]
+    $short = New-Object System.Collections.Generic.List[string]
     $level = 'ok'
     $bump = { param($l) if ($l -eq 'bad' -or ($l -eq 'warn' -and $script:lvl -eq 'ok')) { $script:lvl = $l } }
     $script:lvl = 'ok'
     if ($null -ne $Disk.Life -and $Disk.Life -le 10) {
         & $bump 'bad'
+        $short.Add("desgaste das células do SSD (vida útil $($Disk.Life)%), sem erros de leitura")
         $lines.Add("Desgaste: as células de memória do SSD chegaram ao limite de gravações previsto pelo fabricante (vida útil $($Disk.Life)%). Isso não é erro de leitura: o disco ainda lê e grava, mas pode passar a funcionar só para leitura ou parar sem aviso. Copie os arquivos importantes e planeje a troca; não use como disco principal.")
     } elseif ($null -ne $Disk.Life -and $Disk.Life -le 30) {
         & $bump 'warn'
+        $short.Add("vida útil do SSD em $($Disk.Life)%")
         $lines.Add("Desgaste: restam $($Disk.Life)% da vida útil das células do SSD. Funciona normalmente, mas já vale manter backup em dia.")
     }
+    $growing = $Disk.Trend -match '^subiu'
     if (($realloc -gt 0) -or ($pending -gt 0) -or ($offline -gt 0)) {
-        & $bump $(if ($pending -gt 0 -or $offline -gt 0 -or $realloc -gt 50) { 'bad' } else { 'warn' })
-        $lines.Add("Setores com defeito físico: $([int64]$realloc) realocado(s), $([int64]$pending) pendente(s), $([int64]$offline) incorrigível(is). Faça backup e rode a Varredura de setores; se esses números subirem, troque o disco.")
+        $severe = $growing -or $realloc -gt 50 -or $pending -ge 10 -or $offline -ge 10
+        & $bump $(if ($severe) { 'bad' } else { 'warn' })
+        $short.Add("$([int64]$pending + [int64]$offline) setor(es) pendente(s)/incorrigível(is), $([int64]$realloc) realocado(s)" + $(if ($severe) { ", aumentando" } else { ", estáveis" }))
+        $txt = "Setores: $([int64]$realloc) realocado(s), $([int64]$pending) pendente(s), $([int64]$offline) incorrigível(is)."
+        if ($pending -gt 0 -and -not $severe) { $txt += " Pendente é um setor que falhou numa leitura e aguarda ser regravado: ao ser regravado o disco o conserta ou troca por um reserva. Poucos e estáveis não indicam que o disco está morrendo. Para resolver: faça backup e use Reescrever o disco inteiro (apaga tudo) ou a Varredura de setores." }
+        elseif ($severe) { $txt += " São muitos ou estão aumentando: copie os arquivos agora e troque o disco." }
+        else { $txt += " O disco já trocou esses setores por reservas; acompanhe se o número sobe." }
+        $lines.Add($txt)
     }
     if ($crc -gt 0) {
         & $bump 'warn'
-        $lines.Add("Erros de transmissão: $crc. Não é defeito do disco, e sim do cabo SATA ou do conector: troque o cabo ou a porta SATA da placa-mãe.")
+        $short.Add("$crc erro(s) de cabo SATA")
+        $lines.Add("Erros de transmissão: $crc. Não é defeito do disco: é o cabo SATA ou o conector (o contador nunca zera; só preocupa se subir). Se subir, troque o cabo ou a porta SATA da placa-mãe.")
     }
     if ($Disk.Errors -gt 0) {
         $noDefect = ($Smart -and $realloc -eq 0 -and $pending -eq 0 -and -not ($offline -gt 0))
-        $growing = $Disk.Trend -match '^subiu'
-        if ($growing) {
+        if ($Smart -and -not $noDefect -and -not $growing) {
+            & $bump 'warn'
+            $lines.Add("Erros não corrigidos: $($Disk.Errors), compatíveis com os setores pendentes acima" + $(if ($Disk.Trend) { " ($($Disk.Trend))" } else { '' }) + ".")
+        } elseif ($growing) {
             & $bump 'bad'
+            $short.Add("erros de leitura aumentando")
             $lines.Add("Erros não corrigidos: $($Disk.Errors), e o número $($Disk.Trend). O disco está piorando: faça backup agora.")
         } elseif ($noDefect) {
             & $bump 'warn'
+            $short.Add("$($Disk.Errors) erro(s) antigo(s), sem defeito físico")
             $lines.Add("Erros não corrigidos: $($Disk.Errors) registrado(s) pelo próprio disco em algum momento dos $('{0:N0}' -f [int64]$Disk.Hours) horas de uso, mas sem setores realocados ou pendentes" + $(if ($Disk.Trend) { " e sem aumento ($($Disk.Trend))" } else { '' }) + ". Costuma vir de queda de energia ou mau contato no cabo; não indica defeito ativo. O WINSPEED acompanha e avisa se o número subir.")
         } else {
             & $bump 'warn'
+            $short.Add("$($Disk.Errors) erro(s) de leitura não corrigidos")
             $lines.Add("Erros não corrigidos: $($Disk.Errors). O disco não informa os atributos de setores ao Windows, então não dá para separar defeito físico de um erro antigo. Faça backup e rode a Varredura de setores.")
         }
     }
@@ -581,12 +624,13 @@ function Get-WSDiskDiagnosis {
         & $bump 'warn'
         $lines.Add("O disco relatou $reported erro(s) de leitura não corrigível(is) ao sistema. Faça backup e rode a Varredura de setores.")
     }
-    if ($Disk.Temp -ge 70) { & $bump 'warn'; $lines.Add("Temperatura alta ($($Disk.Temp) °C): melhore a ventilação do gabinete.") }
-    if ($Disk.Health -eq 'Unhealthy') { & $bump 'bad'; $lines.Add("O próprio disco avisou falha iminente (SMART). Copie os arquivos agora.") }
-    $lines.Add("Importante: Verificar/Corrigir erros (chkdsk) confere o sistema de arquivos (pastas, índices). A saúde física vem dos números acima, que o chkdsk não muda.")
+    if ($Disk.Temp -ge 70) { & $bump 'warn'; $short.Add("temperatura alta"); $lines.Add("Temperatura alta ($($Disk.Temp) °C): melhore a ventilação do gabinete.") }
+    if ($Disk.Health -eq 'Unhealthy') { & $bump 'bad'; $short.Add("o disco relatou falha iminente"); $lines.Add("O próprio disco avisou falha iminente (SMART). Copie os arquivos agora.") }
+    $lines.Add("Importante: Verificar/Corrigir erros (chkdsk) confere o sistema de arquivos (pastas, índices). A saúde física vem dos números acima, que o chkdsk não muda. 'Estado no Windows' é um aviso geral que só muda quando o próprio disco declara falha; os atributos detalhados avisam bem antes.")
     $o = New-Object PSObject
     $o | Add-Member NoteProperty Level $script:lvl
     $o | Add-Member NoteProperty Text ([string[]]$lines)
+    $o | Add-Member NoteProperty Short ([string[]]$short)
     return $o
 }
 

@@ -743,7 +743,7 @@ function New-WSDiskCard {
     if ($Disk.Hours) { $data["Tempo ligado"] = "{0:N0} horas (~{1:N1} anos)" -f $Disk.Hours, ($Disk.Hours / 8760) }
     if ($Disk.Cycles) { $data["Ligações"] = "{0:N0}" -f $Disk.Cycles }
     $data["Erros não corrigidos"] = [string]$Disk.Errors
-    $data["Estado no Windows"] = switch ($Disk.Health) { 'Healthy' { "Saudável" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { "Desconhecido" } }
+    $data["Estado no Windows (geral)"] = switch ($Disk.Health) { 'Healthy' { "Saudável" } 'Warning' { "Alerta" } 'Unhealthy' { "Com falha" } default { "Desconhecido" } }
     if ($Disk.Firmware) { $data["Firmware"] = $Disk.Firmware }
     if (-not $Disk.Temp -and $null -eq $Disk.Life) { $data["SMART detalhado"] = "Este disco não informa temperatura e desgaste ao Windows" }
     $g = New-Object System.Windows.Controls.Grid
@@ -814,6 +814,7 @@ function New-WSDiskCard {
     [void]$acts.Children.Add((& $mk "Varredura de setores" 0xE721 'Surface' "chkdsk /r: procura setores ruins e recupera os dados legíveis (demora horas em HDs grandes)" 'Secondary'))
     [void]$acts.Children.Add((& $mk $(if ($Disk.Media -match 'SSD') { "Otimizar (TRIM)" } else { "Desfragmentar" }) 0xE945 'Optimize' "Otimização do Windows: TRIM no SSD, desfragmentação no HD" 'Secondary'))
     if (-not $risk) { [void]$acts.Children.Add((& $mk "Copiar arquivos (backup)" 0xE8C8 'Backup' "Copia os arquivos deste disco para outro disco" 'Secondary')) }
+    if ($Disk.Pending -gt 0 -and -not $Disk.IsSystem) { [void]$acts.Children.Add((& $mk "Reescrever o disco inteiro" 0xE777 'Rewrite' "Grava zeros no disco todo para ele consertar ou trocar os setores pendentes. APAGA TUDO: faça o backup antes" 'Danger')) }
     [void]$acts.Children.Add((& $mk "Clonar disco inteiro" 0xE8C8 'Clone' "Copia o disco todo, setor por setor (partições, Windows e arquivos), para outro disco do mesmo tamanho ou maior" $(if ($risk) { 'Primary' } else { 'Secondary' })))
     [void]$s.Children.Add($acts)
     $card.Child = $s
@@ -865,6 +866,27 @@ function Start-WSDiskAction {
             Start-WSJob -Name "Otimizando $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Optimize-WSDisk -Number $N } -OnComplete {
                 $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Results'] })[-1]
                 if ($r) { Show-WSMessage -Message (($r.Results | ForEach-Object { "- $_" }) -join "`n") -Title "Otimizar disco" | Out-Null }
+            } | Out-Null
+        }
+        'Rewrite' {
+            $msg1 = "Reescrever o disco inteiro grava zeros em todo o $($Disk.Name) ($($Disk.SizeGB) GB). Ao regravar, o disco conserta os setores pendentes ou os troca por reservas.`n`nISSO APAGA TODOS OS ARQUIVOS das unidades $vols. Não dá para desfazer.`n`nVocê já copiou os arquivos importantes deste disco para outro lugar?"
+            $ans = Show-WSMessage -Message $msg1 -Title "Reescrever o disco" -Buttons YesNo -Icon Warning
+            if ($ans -ne 'Yes') {
+                if (Confirm-WSAction -Message "Faça o backup primeiro. Quer abrir a cópia de arquivos agora?" -Title "Reescrever o disco") { Start-WSDiskAction -Disk $Disk -Mode Backup }
+                return
+            }
+            $word = if (@($Disk.Volumes).Count) { (@($Disk.Volumes)[0]).TrimEnd(':') + ':' } else { 'APAGAR' }
+            $ok = Confirm-WSTyped -Title "Reescrever o disco" -Expected $word -Message "Última confirmação. Tudo em $vols ($($Disk.Name)) será apagado e o disco será reescrito por inteiro. Em um HD de $($Disk.SizeGB) GB isso leva cerca de $([Math]::Max(1, [Math]::Round($Disk.SizeGB / 100 * 0.25, 1))) h. Não desligue o PC durante." -Action "Apagar e reescrever"
+            if (-not $ok) { return }
+            Start-WSJob -Name "Reescrevendo $name" -Arguments @{ N = $Disk.Number } -ScriptBlock { param($N) Reset-WSDiskFull -Number $N } -OnComplete {
+                $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['ResetOk'] })[-1]
+                if (-not $r) { return }
+                if ($r.ResetOk) {
+                    $sm = if ($null -ne $r.PendingAfter) { "`n`nSetores pendentes: $($r.PendingBefore) antes, $($r.PendingAfter) agora (realocados: $($r.ReallocAfter))." } else { '' }
+                    $bad = if ($r.BadMB -gt 0) { "`n`nAtenção: $($r.BadMB) MB não aceitaram gravação. O disco está com defeito físico: não guarde nada importante nele." } else { '' }
+                    Show-WSMessage -Message "Disco reescrito em $($r.Minutes) min e pronto para uso na unidade $($r.Letter):.$sm$bad`n`nAgora copie seus arquivos de volta." -Title "Reescrever o disco" | Out-Null
+                } else { Show-WSMessage -Message "A reescrita não terminou: $($r.ResetError)" -Title "Reescrever o disco" -Icon Error | Out-Null }
+                Update-WSHardwarePage
             } | Out-Null
         }
         'Clone' {

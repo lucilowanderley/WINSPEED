@@ -315,6 +315,13 @@ try {
     $txt = Get-Content ("{0}:\prova.txt" -f $vol.DriveLetter) -ErrorAction SilentlyContinue
     Write-Host "Arquivo no clone: $txt"
     if (-not $cr.CloneOk -or $txt -ne 'clone WINSPEED ok') { $failures.Add('Clone de disco falhou') }
+    $rs = Reset-WSDiskFull -Number $dstN
+    $after = Get-Partition -DiskNumber $dstN | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -ne "`0" } | Select-Object -First 1
+    Write-Host "Reescrita: ok=$($rs.ResetOk) erro=$($rs.ResetError) letra=$($rs.Letter) arquivo antigo existe=$(Test-Path ("{0}:\prova.txt" -f $after.DriveLetter))"
+    if (-not $rs.ResetOk -or -not $after -or (Test-Path ("{0}:\prova.txt" -f $after.DriveLetter))) { $failures.Add('Reescrever disco falhou') }
+    $ck = Invoke-WSChkdsk -Arguments "$env:SystemDrive /scan"
+    Write-Host "chkdsk codigo=$($ck.ExitCode): $(($ck.Lines | Select-Object -Last 4) -join ' | ')"
+    if ($ck.ExitCode -eq 99) { $failures.Add('chkdsk recusou o comando') }
     "select vdisk file=$v2`ndetach vdisk" | Set-Content C:\ws_dp4.txt -Encoding ASCII
     & diskpart.exe /s C:\ws_dp4.txt | Out-Null
 } catch { $failures.Add("Discos/BIOS/clone: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)") }

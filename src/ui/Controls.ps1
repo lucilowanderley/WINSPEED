@@ -434,3 +434,35 @@ function Select-WSListItem {
     if ($null -eq $script:WSPick -or $script:WSPick -lt 0) { return $null }
     return [int]$script:WSPick
 }
+
+function Confirm-WSTyped {
+    <#
+    .SYNOPSIS
+        Confirmacao forte: o usuario precisa digitar exatamente -Expected para liberar o botao.
+    #>
+    param([string]$Title, [string]$Message, [string]$Expected, [string]$Action = "Apagar e continuar")
+    $w = New-Object System.Windows.Window
+    $w.Title = $Title; $w.Owner = $sync.Form; $w.WindowStartupLocation = 'CenterOwner'
+    $w.SizeToContent = 'Height'; $w.Width = 560; $w.ResizeMode = 'NoResize'
+    $w.Resources.MergedDictionaries.Add($sync.Form.Resources)
+    $w.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'BgBrush')
+    $s = New-WSStack -Margin '20'
+    [void]$s.Children.Add((New-WSText -Text $Message -Wrap -Margin '0,0,0,12'))
+    [void]$s.Children.Add((New-WSText -Text "Para confirmar, digite $Expected abaixo:" -Weight SemiBold -Brush DangerBrush -Margin '0,0,0,6'))
+    $tb = New-Object System.Windows.Controls.TextBox
+    $tb.Padding = '6,4'; $tb.Margin = '0,0,0,14'; $tb.FontSize = 14
+    [void]$s.Children.Add($tb)
+    $row = New-WSStack -Orientation Horizontal
+    $row.HorizontalAlignment = 'Right'
+    $script:WSTypedOk = $false
+    $ok = New-WSButton -Text $Action -Kind Danger -Tag $w -OnClick { $script:WSTypedOk = $true; $this.Tag.Close() }
+    $ok.IsEnabled = $false
+    $tb.Tag = @{ B = $ok; E = $Expected }
+    $tb.Add_TextChanged({ $this.Tag.B.IsEnabled = ($this.Text.Trim().ToUpper() -eq $this.Tag.E.ToUpper()) })
+    $cancel = New-WSButton -Text "Cancelar" -Kind Primary -Tag $w -OnClick { $script:WSTypedOk = $false; $this.Tag.Close() }
+    [void]$row.Children.Add($cancel); [void]$row.Children.Add($ok)
+    [void]$s.Children.Add($row)
+    $w.Content = $s
+    [void]$w.ShowDialog()
+    return [bool]$script:WSTypedOk
+}
