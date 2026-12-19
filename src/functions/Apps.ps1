@@ -246,3 +246,80 @@ function Get-WSInstalledAppx {
     }
     return $result
 }
+
+# ---------------------------------------------------------------------------
+#  Todos os programas instalados (registro do Windows), dentro ou fora do catalogo
+# ---------------------------------------------------------------------------
+
+function Get-WSInstalledPrograms {
+    <#
+    .SYNOPSIS
+        Lista os programas de "Aplicativos instalados" (chaves Uninstall do registro).
+    #>
+    $paths = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $seen = @{}
+    $list = foreach ($p in $paths) {
+        foreach ($e in (Get-ItemProperty -Path $p -ErrorAction SilentlyContinue)) {
+            $n = [string]$e.DisplayName
+            if (-not $n -or $e.SystemComponent -eq 1 -or $e.ParentKeyName -or $e.ReleaseType -match 'Update|Hotfix' -or $n -match '^(Security Update|Update for|Hotfix)') { continue }
+            if (-not $e.UninstallString -and -not $e.QuietUninstallString) { continue }
+            $k = ($n + '|' + $e.DisplayVersion).ToLowerInvariant()
+            if ($seen.ContainsKey($k)) { continue }
+            $seen[$k] = $true
+            $o = New-Object PSObject
+            $o | Add-Member NoteProperty Name $n.Trim()
+            $o | Add-Member NoteProperty Version ([string]$e.DisplayVersion)
+            $o | Add-Member NoteProperty Publisher ([string]$e.Publisher)
+            $o | Add-Member NoteProperty SizeMB $(if ($e.EstimatedSize) { [Math]::Round([double]$e.EstimatedSize / 1024) } else { $null })
+            $o | Add-Member NoteProperty Uninstall ([string]$e.UninstallString)
+            $o | Add-Member NoteProperty QuietUninstall ([string]$e.QuietUninstallString)
+            $o
+        }
+    }
+    return @($list | Sort-Object Name)
+}
+
+function Get-WSAppInventory {
+    <#
+    .SYNOPSIS
+        Detecta os apps do catalogo instalados (WinGet + nome no registro) e lista os demais programas.
+    #>
+    $catalog = @()
+    try { if (Test-WSWinget) { $catalog = @(Get-WSInstalledApps) } } catch { }
+    $programs = @(Get-WSInstalledPrograms)
+    $names = @($programs | ForEach-Object { $_.Name.ToLowerInvariant() })
+    $matched = @{}
+    foreach ($item in Get-WSItems $sync.configs.apps) {
+        $an = ([string]$item.Value.name).ToLowerInvariant()
+        if ($catalog -contains $item.Key) { $matched[$an] = $true; continue }
+        if ($an.Length -ge 4 -and ($names | Where-Object { $_ -eq $an -or $_.StartsWith("$an ") } | Select-Object -First 1)) {
+            $catalog += $item.Key; $matched[$an] = $true
+        }
+    }
+    $catNames = @(Get-WSItems $sync.configs.apps | Where-Object { $catalog -contains $_.Key } | ForEach-Object { ([string]$_.Value.name).ToLowerInvariant() })
+    $others = @($programs | Where-Object { $n = $_.Name.ToLowerInvariant(); -not ($catNames | Where-Object { $n -eq $_ -or $n.StartsWith("$_ ") }) })
+    $o = New-Object PSObject
+    $o | Add-Member NoteProperty CatalogInstalled ([string[]]@($catalog | Select-Object -Unique))
+    $o | Add-Member NoteProperty OtherPrograms $others
+    Write-WSLog ("Detectados: {0} app(s) do catálogo e {1} outro(s) programa(s) instalados." -f @($catalog | Select-Object -Unique).Count, $others.Count) -Level OK
+    return $o
+}
+
+function Uninstall-WSProgram {
+    <#
+    .SYNOPSIS
+        Desinstala um programa pelo comando registrado (silencioso quando o programa oferece).
+    #>
+    param([Parameter(Mandatory)][string]$Name, [string]$Uninstall, [string]$QuietUninstall)
+    $ErrorActionPreference = 'Continue'
+    $cmd = if ($QuietUninstall) { $QuietUninstall } else { $Uninstall }
+    if (-not $cmd) { Write-WSLog "$Name não tem desinstalador registrado." -Level WARN; return $false }
+    if ($cmd -match 'msiexec(\.exe)?\s+/[IX]\s*(\{[0-9A-Fa-f-]+\})') { $cmd = "msiexec.exe /X $($Matches[2]) /qb /norestart" }
+    Write-WSLog "Desinstalando $Name..."
+    $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$cmd`"" -Wait -PassThru -WindowStyle Normal
+    $ok = $p.ExitCode -in 0, 3010, 1605, 1641
+    if ($ok) { Write-WSLog "$Name desinstalado." -Level OK } else { Write-WSLog "O desinstalador de $Name terminou com código $($p.ExitCode)." -Level WARN }
+    return $ok
+}

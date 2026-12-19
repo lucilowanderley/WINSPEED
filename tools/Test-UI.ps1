@@ -315,6 +315,22 @@ Wait-UI 1500
 Save-Shot '44-Drivers-bios'
 $sync.UI.NavHome.IsChecked = $true
 
+# Apps: inventario completo e botao individual
+try {
+    $inv = Get-WSAppInventory
+    Write-Host "Inventario: catalogo=$(@($inv.CatalogInstalled) -join ',') | outros=$(@($inv.OtherPrograms).Count): $((@($inv.OtherPrograms) | Select-Object -First 6 | ForEach-Object Name) -join '; ')"
+    if (@($inv.OtherPrograms).Count -lt 3) { $failures.Add('Lista de outros programas vazia') }
+    $sync.UI.NavApps.IsChecked = $true
+    Wait-UI 500
+    Update-WSAppInventory -ShowOthers
+    Wait-Jobs -TimeoutSeconds 240
+    Wait-UI 1000
+    Write-Host "Botoes individuais: $(@($sync.AppActionButtons.Keys).Count); outros na tela: $($sync.UI.OtherPrograms.Children.Count)"
+    if ($sync.UI.OtherPrograms.Children.Count -lt 2) { $failures.Add('Outros programas nao apareceram na tela Apps') }
+    Save-Shot '45-Apps-instalados'
+} catch { $failures.Add("Apps inventario: $($_.Exception.Message)") }
+$sync.UI.NavHome.IsChecked = $true
+
 # Registro aberto
 Switch-WSLogPanel
 $sync.UI.NavHome.IsChecked = $true

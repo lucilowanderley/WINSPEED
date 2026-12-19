@@ -24,6 +24,7 @@ $WSPageRefresh = @{
     Cleanup   = { Start-WSCleanupAnalysis }
     Startup   = { Update-WSStartupList }
     Bloat     = { Update-WSAppxStatus }
+    Apps      = { Update-WSAppInventory }
     Tweaks    = { Update-WSTweakStatus }
     Repair    = { Update-WSFeatureStatus }
     Customize = { Update-WSToggleStates }

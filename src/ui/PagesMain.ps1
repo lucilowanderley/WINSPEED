@@ -459,7 +459,7 @@ function Build-WSAppsPage {
     $sync.UI.AppsInstallButton = New-WSButton -Text "Instalar selecionados (0)" -Icon 0xE896 -Kind Primary -OnClick {
         $keys = Get-WSChecked -Group apps
         if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um aplicativo." | Out-Null; return }
-        Start-WSJob -Name "Instalando $($keys.Count) aplicativo(s)" -Arguments @{ Keys = [string[]]$keys; Manager = $sync.PackageManager } -ScriptBlock {
+        Start-WSJob -Name "Instalando $($keys.Count) aplicativo(s)" -Arguments @{ Keys = [string[]]$keys; Manager = $(if ($sync.PackageManager) { [string]$sync.PackageManager } else { 'winget' }) } -ScriptBlock {
             param($Keys, $Manager) Invoke-WSApps -Keys $Keys -Action install -Manager $Manager
         } -OnComplete {
             $r = @($args[0])[-1]
@@ -468,30 +468,23 @@ function Build-WSAppsPage {
                 if (@($r.Failed).Count) { $msg += "`n`nNão foi possível instalar: " + (@($r.Failed) -join ', ') }
                 Show-WSMessage -Message $msg -Title "Aplicativos" | Out-Null
             }
+            Update-WSAppInventory
         } | Out-Null
     }
     $sync.UI.AppsUninstallButton = New-WSButton -Text "Desinstalar (0)" -Icon 0xE74D -Kind Danger -OnClick {
         $keys = Get-WSChecked -Group apps
         if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um aplicativo." | Out-Null; return }
         if (-not (Confirm-WSAction -Message "Desinstalar $($keys.Count) aplicativo(s) selecionado(s)?" -Title "Desinstalar")) { return }
-        Start-WSJob -Name "Desinstalando $($keys.Count) aplicativo(s)" -Arguments @{ Keys = [string[]]$keys; Manager = $sync.PackageManager } -ScriptBlock {
+        Start-WSJob -Name "Desinstalando $($keys.Count) aplicativo(s)" -Arguments @{ Keys = [string[]]$keys; Manager = $(if ($sync.PackageManager) { [string]$sync.PackageManager } else { 'winget' }) } -ScriptBlock {
             param($Keys, $Manager) Invoke-WSApps -Keys $Keys -Action uninstall -Manager $Manager
-        } | Out-Null
+        } -OnComplete { Update-WSAppInventory } | Out-Null
     }
     [void]$actions.Children.Add($sync.UI.AppsInstallButton)
     [void]$actions.Children.Add($sync.UI.AppsUninstallButton)
     [void]$actions.Children.Add((New-WSButton -Text "Atualizar todos os apps" -Icon 0xE895 -OnClick {
                 Start-WSJob -Name "Atualizando todos os aplicativos" -Arguments @{ Manager = $sync.PackageManager } -ScriptBlock { param($Manager) Update-WSAllApps -Manager $Manager } | Out-Null
             }))
-    [void]$actions.Children.Add((New-WSButton -Text "Detectar instalados" -Icon 0xE773 -ToolTip "Marca com um selo os aplicativos que já estão instalados" -OnClick {
-                Start-WSJob -Name "Detectando aplicativos instalados" -ScriptBlock { Get-WSInstalledApps } -OnComplete {
-                    $installed = @($args[0])
-                    foreach ($k in $sync.Markers['apps'].Keys) {
-                        $sync.Markers['apps'][$k].Visibility = if ($installed -contains $k) { 'Visible' } else { 'Collapsed' }
-                    }
-                    Set-WSStatus -Text "$($installed.Count) aplicativo(s) do catálogo já estão instalados." -Percent -2
-                } | Out-Null
-            }))
+    [void]$actions.Children.Add((New-WSButton -Text "Detectar instalados" -Icon 0xE773 -ToolTip "Marca os apps do catálogo já instalados e lista todos os outros programas do PC" -OnClick { Update-WSAppInventory -ShowOthers }))
     $only = New-Object System.Windows.Controls.Primitives.ToggleButton
     $only.Style = $sync.Form.FindResource('Chip')
     $only.Content = "Mostrar só os selecionados"
@@ -544,11 +537,84 @@ function Build-WSAppsPage {
         $link.ToolTip = "Abrir o site: $($app.link)"
         $link.Add_Click({ Start-Process $this.Tag })
         [void]$titleRow.Children.Add($link)
-        $titleRow.Children[0].MaxWidth = 165
+        $act = New-Object System.Windows.Controls.Button
+        $act.Style = $sync.Form.FindResource('LinkButton')
+        $act.Content = New-WSIcon -Code 0xE896 -Size 12 -Brush AccentBrush -Margin '8,0,0,0'
+        $act.Tag = $item.Key
+        $act.ToolTip = "Instalar só este app"
+        $act.Add_Click({ Start-WSSingleApp -Key ([string]$this.Tag) })
+        [void]$titleRow.Children.Add($act)
+        if (-not $sync.AppActionButtons) { $sync.AppActionButtons = @{} }
+        $sync.AppActionButtons[$item.Key] = $act
+        $titleRow.Children[0].MaxWidth = 150
         $titleRow.Children[0].TextWrapping = 'NoWrap'
         $titleRow.Children[0].TextTrimming = 'CharacterEllipsis'
         [void]$groups[$app.category].Children.Add($card)
     }
+    # Todos os outros programas do PC (aparece depois de Detectar instalados)
+    $sync.UI.OtherPrograms = New-WSStack -Margin '0,8,0,8'
+    [void]$Page.Body.Children.Add($sync.UI.OtherPrograms)
+    Update-WSAppInventory
+}
+
+function Set-WSAppInstalledState {
+    param([string[]]$Installed)
+    $sync.AppsInstalled = @($Installed)
+    foreach ($k in $sync.Markers['apps'].Keys) {
+        $on = $Installed -contains $k
+        $sync.Markers['apps'][$k].Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+        $b = $sync.AppActionButtons[$k]
+        if ($b) {
+            $b.Content = New-WSIcon -Code $(if ($on) { 0xE74D } else { 0xE896 }) -Size 12 -Brush $(if ($on) { 'DangerBrush' } else { 'AccentBrush' }) -Margin '8,0,0,0'
+            $b.ToolTip = if ($on) { "Desinstalar só este app" } else { "Instalar só este app" }
+        }
+    }
+}
+
+function Update-WSAppInventory {
+    param([switch]$ShowOthers)
+    if ($ShowOthers) { $sync.ShowOtherPrograms = $true }
+    Start-WSJob -Background -Name "Detectando aplicativos instalados" -ScriptBlock { Get-WSAppInventory } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['CatalogInstalled'] })[-1]
+        if (-not $r) { return }
+        Set-WSAppInstalledState -Installed $r.CatalogInstalled
+        Set-WSStatus -Text "$(@($r.CatalogInstalled).Count) app(s) do catálogo e $(@($r.OtherPrograms).Count) outro(s) programa(s) instalados." -Percent -2
+        if ($sync.ShowOtherPrograms) { Show-WSOtherPrograms -Programs @($r.OtherPrograms) }
+    } | Out-Null
+}
+
+function Show-WSOtherPrograms {
+    param($Programs)
+    $box = $sync.UI.OtherPrograms
+    if (-not $box) { return }
+    $box.Children.Clear()
+    [void]$box.Children.Add((New-WSSectionHeader -Title "Outros programas instalados ($(@($Programs).Count))" -Subtitle "Programas do PC que não fazem parte do catálogo do WINSPEED." -Icon 0xE71D))
+    foreach ($p in @($Programs)) {
+        $detail = (@($p.Version, $p.Publisher, $(if ($p.SizeMB) { "$($p.SizeMB) MB" })) | Where-Object { $_ }) -join '  |  '
+        $btn = New-WSButton -Text "Desinstalar" -Icon 0xE74D -Tag $p -Margin '0' -OnClick {
+            $pp = $this.Tag
+            if (-not (Confirm-WSAction -Message "Desinstalar $($pp.Name)?`n`nO desinstalador do próprio programa pode abrir uma janela." -Title "Desinstalar")) { return }
+            Start-WSJob -Name "Desinstalando $($pp.Name)" -Arguments @{ N = $pp.Name; U = $pp.Uninstall; Q = $pp.QuietUninstall } -ScriptBlock { param($N, $U, $Q) Uninstall-WSProgram -Name $N -Uninstall $U -QuietUninstall $Q } -OnComplete { Update-WSAppInventory } | Out-Null
+        }
+        [void]$box.Children.Add((New-WSListRow -Icon 0xE7B8 -Title $p.Name -Detail $detail -Right $btn -Margin '0,0,0,6'))
+    }
+}
+
+function Start-WSSingleApp {
+    param([string]$Key)
+    $app = $sync.configs.apps.$Key
+    if (-not $app) { return }
+    $installed = @($sync.AppsInstalled) -contains $Key
+    $action = if ($installed) { 'uninstall' } else { 'install' }
+    if ($installed -and -not (Confirm-WSAction -Message "Desinstalar $($app.name)?" -Title "Desinstalar")) { return }
+    $verb = if ($installed) { "Desinstalando" } else { "Instalando" }
+    Start-WSJob -Name "$verb $($app.name)" -Arguments @{ Keys = [string[]]@($Key); Action = $action; Manager = [string]$sync.PackageManager } -ScriptBlock {
+        param($Keys, $Action, $Manager) if (-not $Manager) { $Manager = 'winget' }; Invoke-WSApps -Keys $Keys -Action $Action -Manager $Manager
+    } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Ok'] })[-1]
+        if ($r -and @($r.Failed).Count) { Show-WSMessage -Message ("Não foi possível concluir: " + (@($r.Failed) -join ', ') + ". Veja o registro.") -Title "Aplicativos" -Icon Warning | Out-Null }
+        Update-WSAppInventory
+    } | Out-Null
 }
 
 # --------------------------------------------------------------- Ajustes ----

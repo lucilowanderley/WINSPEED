@@ -117,6 +117,7 @@ function Update-WSJobs {
             $failed = $true
             Write-WSLog "Falha em '$($job.Name)': $($_.Exception.InnerException.Message) $($_.Exception.Message)" -Level ERROR
         }
+        $job | Add-Member -NotePropertyName Errors -NotePropertyValue @($job.PowerShell.Streams.Error) -Force
         foreach ($err in $job.PowerShell.Streams.Error) {
             if (-not $job.Background) { Write-WSLog "$($job.Name): $err" -Level WARN }
         }
@@ -127,6 +128,10 @@ function Update-WSJobs {
             if ($failed) {
                 $sync.Status.State = 'error'
                 Set-WSStatus -Text "Erro em: $($job.Name). Veja o registro para detalhes." -Percent -2
+            } elseif (@($job.Errors).Count) {
+                $sync.Status.State = 'idle'
+                Set-WSStatus -Text "Concluído com erros: $($job.Name). Veja o registro." -Percent -2
+                Write-WSLog "Concluído com erros: $($job.Name) em $elapsed s" -Level WARN
             } else {
                 $sync.Status.State = 'idle'
                 Set-WSStatus -Text "Concluído: $($job.Name) ($elapsed s)" -Percent -2
