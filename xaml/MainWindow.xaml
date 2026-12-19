@@ -623,9 +623,11 @@
                 <!-- Registro de atividades -->
                 <Border x:Name="LogPanel" Grid.Row="2" Height="190" Visibility="Collapsed" Margin="32,8,32,0"
                         Background="{DynamicResource InputBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
-                    <TextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="NoWrap"
+                    <RichTextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="6,4"
                              FontFamily="Cascadia Mono, Consolas" FontSize="11.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                             VerticalContentAlignment="Top"/>
+                             Foreground="{DynamicResource TextBrush}" IsDocumentEnabled="False">
+                        <FlowDocument PageWidth="4000" PagePadding="0"/>
+                    </RichTextBox>
                 </Border>
 
                 <!-- Barra de status -->

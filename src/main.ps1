@@ -26,6 +26,16 @@ $window.Add_ContentRendered({
     })
 
 Show-WSPage -Name 'Home'
+# O terminal fica minimizado em segundo plano (o registro aparece na propria janela)
+if (-not $env:WS_TESTE) {
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'WSNative.Console').Type) {
+            Add-Type -Namespace WSNative -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
+        }
+        $hwnd = [WSNative.Console]::GetConsoleWindow()
+        if ($hwnd -ne [IntPtr]::Zero) { [void][WSNative.Console]::ShowWindow($hwnd, 6) }
+    } catch { }
+}
 Start-WSPendingRebootCheck
 $sync.Timer.Start()
 [void]$window.ShowDialog()

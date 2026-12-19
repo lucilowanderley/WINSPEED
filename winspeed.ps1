@@ -36,7 +36,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $shell = (Get-Process -Id $PID).Path
     try {
-        Start-Process -FilePath $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs
+        $style = if ($Run) { 'Normal' } else { 'Minimized' }
+        Start-Process -FilePath $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs -WindowStyle $style
     } catch {
         Write-Host "N$([char]0x00E3)o foi poss$([char]0x00ED)vel obter permiss$([char]0x00E3)o de administrador: $($_.Exception.Message)" -ForegroundColor Red
     }
@@ -50,7 +51,7 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -and -not $R
     if ($Config) { $extra += "-Config '$($Config -replace "'", "''")'" }
     $command = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")' $($extra -join ' ')" } else { "& ([ScriptBlock]::Create((Invoke-RestMethod '$WSUrl'))) $($extra -join ' ')" }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-STA -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-STA -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -WindowStyle Minimized
     break
 }
 
@@ -64,6 +65,7 @@ $sync.dir = Join-Path $env:LOCALAPPDATA 'WINSPEED'
 $sync.logDir = Join-Path $sync.dir 'logs'
 $sync.logFile = Join-Path $sync.logDir ("winspeed-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
 $sync.LogQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$sync.LogText = New-Object System.Text.StringBuilder
 $sync.Status = [Hashtable]::Synchronized(@{ Text = 'Pronto'; Percent = -2; State = 'idle' })
 $sync.Jobs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
 $sync.UI = @{}
@@ -7142,14 +7144,25 @@ function Switch-WSLogPanel {
 
 function Update-WSUi {
     # Registro de atividades
+    # Registro colorido como no terminal: OK verde, WARN amarelo, ERROR vermelho
     $line = $null
-    $sb = New-Object System.Text.StringBuilder
     $n = 0
-    while ($n -lt 300 -and $sync.LogQueue.TryDequeue([ref]$line)) { [void]$sb.AppendLine($line); $n++ }
+    $box = $sync.UI.LogBox
+    $doc = $box.Document
+    while ($n -lt 300 -and $sync.LogQueue.TryDequeue([ref]$line)) {
+        $n++
+        [void]$sync.LogText.AppendLine($line)
+        $p = New-Object System.Windows.Documents.Paragraph
+        $p.Margin = '0'
+        $run = New-Object System.Windows.Documents.Run($line)
+        $brush = if ($line -match '^\[[\d:]+\] (OK|WARN|ERROR)') { switch ($Matches[1]) { 'OK' { 'SuccessBrush' } 'WARN' { 'WarningBrush' } 'ERROR' { 'DangerBrush' } } } else { $null }
+        if ($brush) { $run.SetResourceReference([System.Windows.Documents.TextElement]::ForegroundProperty, $brush) }
+        [void]$p.Inlines.Add($run)
+        [void]$doc.Blocks.Add($p)
+    }
     if ($n -gt 0) {
-        $box = $sync.UI.LogBox
-        $box.AppendText($sb.ToString())
-        if ($box.Text.Length -gt 150000) { $box.Text = $box.Text.Substring($box.Text.Length - 100000) }
+        while ($doc.Blocks.Count -gt 2000) { [void]$doc.Blocks.Remove($doc.Blocks.FirstBlock) }
+        if ($sync.LogText.Length -gt 300000) { [void]$sync.LogText.Remove(0, $sync.LogText.Length - 200000) }
         $box.ScrollToEnd()
     }
     # Barra de status
@@ -13005,9 +13018,11 @@ $inputXML = @'
                 <!-- Registro de atividades -->
                 <Border x:Name="LogPanel" Grid.Row="2" Height="190" Visibility="Collapsed" Margin="32,8,32,0"
                         Background="{DynamicResource InputBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
-                    <TextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="NoWrap"
+                    <RichTextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="6,4"
                              FontFamily="Cascadia Mono, Consolas" FontSize="11.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                             VerticalContentAlignment="Top"/>
+                             Foreground="{DynamicResource TextBrush}" IsDocumentEnabled="False">
+                        <FlowDocument PageWidth="4000" PagePadding="0"/>
+                    </RichTextBox>
                 </Border>
 
                 <!-- Barra de status -->
@@ -13097,6 +13112,16 @@ $window.Add_ContentRendered({
     })
 
 Show-WSPage -Name 'Home'
+# O terminal fica minimizado em segundo plano (o registro aparece na propria janela)
+if (-not $env:WS_TESTE) {
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'WSNative.Console').Type) {
+            Add-Type -Namespace WSNative -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
+        }
+        $hwnd = [WSNative.Console]::GetConsoleWindow()
+        if ($hwnd -ne [IntPtr]::Zero) { [void][WSNative.Console]::ShowWindow($hwnd, 6) }
+    } catch { }
+}
 Start-WSPendingRebootCheck
 $sync.Timer.Start()
 [void]$window.ShowDialog()

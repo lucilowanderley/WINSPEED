@@ -81,7 +81,7 @@
         $argumentos = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Arq`"")
         if ($env:WS_CONFIG) { $argumentos += @('-Config', "`"$env:WS_CONFIG`"") }
         Linha '  Abrindo o WINSPEED... (clique em "Sim" no aviso do Windows)' Cyan
-        try { Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentos -Verb RunAs -ErrorAction Stop }
+        try { Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentos -Verb RunAs -WindowStyle Minimized -ErrorAction Stop }
         catch { Linha '  O Windows nao deu permissao de administrador (clicou em Nao?). Rode o comando de novo e clique em Sim.' Yellow; return }
         Write-Host ''
     } catch {

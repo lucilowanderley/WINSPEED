@@ -36,7 +36,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $shell = (Get-Process -Id $PID).Path
     try {
-        Start-Process -FilePath $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs
+        $style = if ($Run) { 'Normal' } else { 'Minimized' }
+        Start-Process -FilePath $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs -WindowStyle $style
     } catch {
         Write-Host "Não foi possível obter permissão de administrador: $($_.Exception.Message)" -ForegroundColor Red
     }
@@ -50,7 +51,7 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -and -not $R
     if ($Config) { $extra += "-Config '$($Config -replace "'", "''")'" }
     $command = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")' $($extra -join ' ')" } else { "& ([ScriptBlock]::Create((Invoke-RestMethod '$WSUrl'))) $($extra -join ' ')" }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-STA -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-STA -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -WindowStyle Minimized
     break
 }
 
@@ -64,6 +65,7 @@ $sync.dir = Join-Path $env:LOCALAPPDATA 'WINSPEED'
 $sync.logDir = Join-Path $sync.dir 'logs'
 $sync.logFile = Join-Path $sync.logDir ("winspeed-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
 $sync.LogQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$sync.LogText = New-Object System.Text.StringBuilder
 $sync.Status = [Hashtable]::Synchronized(@{ Text = 'Pronto'; Percent = -2; State = 'idle' })
 $sync.Jobs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
 $sync.UI = @{}

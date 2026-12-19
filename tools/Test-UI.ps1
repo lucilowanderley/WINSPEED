@@ -146,11 +146,16 @@ $sync.UI.NavHome.IsChecked = $true
 $sync.UI.NavBloat.IsChecked = $true
 Wait-Jobs
 $ak = @($sync.Controls['appx'].Keys | Sort-Object | Select-Object -First 3)
-$before = $sync.UI.LogBox.Text.Length
+$before = $sync.LogText.ToString().Length
 Start-WSJob -Name "Teste remover appx" -Arguments @{ Keys = [string[]]$ak } -ScriptBlock { param($Keys) Remove-WSAppxList -Keys $Keys } | Out-Null
 Wait-Jobs
-$tail = $sync.UI.LogBox.Text.Substring([Math]::Min($before, $sync.UI.LogBox.Text.Length))
+$tail = $sync.LogText.ToString().Substring([Math]::Min($before, $sync.LogText.ToString().Length))
 Write-Host "LOG REMOVER APPX ($($ak -join ',')):"; Write-Host $tail
+$dbg = [PowerShell]::Create(); $dbg.RunspacePool = $sync.RunspacePool
+[void]$dbg.AddScript('param($Keys) "cmd=" + [bool](Get-Command Remove-WSAppxList -ErrorAction SilentlyContinue); "keys=" + ($Keys -join ","); "items=" + [bool]$sync.configs.appx.items; Remove-WSAppxList -Keys $Keys; "fim"')
+[void]$dbg.AddParameter('Keys', [string[]]$ak)
+try { $o = $dbg.Invoke(); Write-Host ("DBG out: " + ($o -join ' | ')) } catch { Write-Host "DBG exc: $($_.Exception.InnerException.Message) $($_.Exception.Message)" }
+Write-Host ("DBG errors: " + ($dbg.Streams.Error -join ' || ')); Write-Host ("DBG state: " + $dbg.InvocationStateInfo.State + ' ' + $dbg.InvocationStateInfo.Reason)
 if ($tail -notmatch 'Removendo') { $failures.Add('Remover bloatware nao executou a remocao') }
 $sync.UI.NavHome.IsChecked = $true
 
@@ -365,7 +370,7 @@ try {
     if ($h.AsyncWaitHandle.WaitOne(240000)) { Write-Host "Find-WSDriverUpdates: $($ps.EndInvoke($h)) drivers" } else { Write-Host 'Find-WSDriverUpdates: sem resposta em 4 minutos (ignorado)'; $ps.Stop() }
 } catch { Write-Host "Find-WSDriverUpdates (informativo): $($_.Exception.Message)" }
 Wait-UI 200
-$logText = $sync.UI.LogBox.Text
+$logText = $sync.LogText.ToString()
 $window.Close()
 $sync.RunspacePool.Close()
 

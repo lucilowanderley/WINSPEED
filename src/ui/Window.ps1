@@ -141,14 +141,25 @@ function Switch-WSLogPanel {
 
 function Update-WSUi {
     # Registro de atividades
+    # Registro colorido como no terminal: OK verde, WARN amarelo, ERROR vermelho
     $line = $null
-    $sb = New-Object System.Text.StringBuilder
     $n = 0
-    while ($n -lt 300 -and $sync.LogQueue.TryDequeue([ref]$line)) { [void]$sb.AppendLine($line); $n++ }
+    $box = $sync.UI.LogBox
+    $doc = $box.Document
+    while ($n -lt 300 -and $sync.LogQueue.TryDequeue([ref]$line)) {
+        $n++
+        [void]$sync.LogText.AppendLine($line)
+        $p = New-Object System.Windows.Documents.Paragraph
+        $p.Margin = '0'
+        $run = New-Object System.Windows.Documents.Run($line)
+        $brush = if ($line -match '^\[[\d:]+\] (OK|WARN|ERROR)') { switch ($Matches[1]) { 'OK' { 'SuccessBrush' } 'WARN' { 'WarningBrush' } 'ERROR' { 'DangerBrush' } } } else { $null }
+        if ($brush) { $run.SetResourceReference([System.Windows.Documents.TextElement]::ForegroundProperty, $brush) }
+        [void]$p.Inlines.Add($run)
+        [void]$doc.Blocks.Add($p)
+    }
     if ($n -gt 0) {
-        $box = $sync.UI.LogBox
-        $box.AppendText($sb.ToString())
-        if ($box.Text.Length -gt 150000) { $box.Text = $box.Text.Substring($box.Text.Length - 100000) }
+        while ($doc.Blocks.Count -gt 2000) { [void]$doc.Blocks.Remove($doc.Blocks.FirstBlock) }
+        if ($sync.LogText.Length -gt 300000) { [void]$sync.LogText.Remove(0, $sync.LogText.Length - 200000) }
         $box.ScrollToEnd()
     }
     # Barra de status
