@@ -173,7 +173,7 @@ function Update-WSUi {
 
 # ---------------------------------------------------- Reiniciar/desligar ----
 function Update-WSRestartIndicator {
-    $pending = [bool]$sync.RestartNeeded
+    $pending = [bool]$sync.RestartNeeded -or [bool]$sync.OsRestartPending
     if ($sync.RestartShown -eq $pending) { return }
     $sync.RestartShown = $pending
     if ($pending) {
@@ -189,17 +189,18 @@ function Update-WSRestartIndicator {
 
 function Start-WSPendingRebootCheck {
     Start-WSJob -Background -Name "Verificando reinício pendente" -ScriptBlock { Test-WSPendingReboot } -OnComplete {
-        $r = @($args[0])[0]
-        if ($r -and $r.Pending) {
-            $sync.RestartNeeded = $true
-            $sync.RestartReasons = @($r.Reasons)
-        }
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['Pending'] })[0]
+        if (-not $r) { return }
+        # So o que o Windows informa; "Alteracoes feitas pelo WINSPEED" vem de $sync.RestartNeeded
+        $os = @($r.Reasons | Where-Object { $_ -notlike "Altera*WINSPEED" })
+        $sync.OsRestartPending = $os.Count -gt 0
+        $sync.RestartReasons = $os
     } | Out-Null
 }
 
 function Show-WSRestartPanel {
     $info = "Salve seus arquivos abertos antes de continuar."
-    if ($sync.RestartNeeded) {
+    if ($sync.RestartNeeded -or $sync.OsRestartPending) {
         $why = if ($sync.RestartReasons) { " (" + ((@($sync.RestartReasons) | Select-Object -Unique) -join ', ') + ")" } else { "" }
         $info = "O Windows está aguardando um reinício para concluir alterações$why. " + $info
     }

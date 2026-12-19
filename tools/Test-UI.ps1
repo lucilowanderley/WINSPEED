@@ -146,6 +146,23 @@ foreach ($check in @(
         @{ N = 'Measure-WSCleanup'; S = { Measure-WSCleanup } },
         @{ N = 'Test-WSDNSLatency'; S = { $r = @(Test-WSDNSLatency); if ($r[0].Ms -ge 9999) { throw 'nenhum DNS respondeu' }; ($r | ForEach-Object { "$($_.Name)=$($_.Ms)ms/$($_.Lost)" }) -join '; ' } },
         @{ N = 'Test-WSPendingReboot'; S = { Test-WSPendingReboot } },
+        @{ N = 'Get-WSPendingRenames'; S = {
+                $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+                $orig = (Get-ItemProperty $key -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
+                $dir = 'C:\ws_pfro'; New-Item $dir -ItemType Directory -Force | Out-Null
+                Set-Content "$dir\velho.dll" 'x'; (Get-Item "$dir\velho.dll").LastWriteTime = (Get-Date).AddDays(-30)
+                Set-Content "$dir\novo.dll" 'x'
+                $vals = [string[]]@("\??\$dir\apagar.tmp", '', "\??\$dir\naoexiste.dll", "\??\$dir\a.dll", "\??\$dir\velho.dll", "\??\$dir\b.dll", "\??\$dir\novo.dll", "\??\$dir\c.dll")
+                try {
+                    Set-ItemProperty $key -Name PendingFileRenameOperations -Value $vals -Type MultiString
+                    $r = @(Get-WSPendingRenames)
+                } finally {
+                    if ($orig) { Set-ItemProperty $key -Name PendingFileRenameOperations -Value $orig -Type MultiString } else { Remove-ItemProperty $key -Name PendingFileRenameOperations -ErrorAction SilentlyContinue }
+                }
+                if ($r.Count -ne 1 -or $r[0] -notlike '*novo.dll') { throw "Esperava so novo.dll, veio: $($r -join ', ')" }
+                $sync.RestartNeeded = $false; $sync.OsRestartPending = $false
+                'so a troca nova conta como pendente'
+            } },
         @{ N = 'Get-WSDiskHealth'; S = { $d = @(Get-WSDiskHealth); if ($d.Count -eq 0) { throw 'nenhum disco' }; $d } },
         @{ N = 'Get-WSHardwareInfo'; S = { $h = Get-WSHardwareInfo; if (-not $h.CPU -or -not $h.RAM) { throw 'sem CPU/RAM' }; $h } },
         @{ N = 'Get-WSMemoryTestResult'; S = { Get-WSMemoryTestResult } },
