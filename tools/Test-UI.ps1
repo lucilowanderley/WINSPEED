@@ -415,7 +415,7 @@ finally {
 try {
     $di = Get-WSIspDnsInfo
     Write-Host "DNS provedor: $(@($di.IspServers) -join ',') sufixos: $(@($di.Suffixes) -join ',')"
-    $isp = if (@($di.IspServers).Count) { [string[]]$di.IspServers } else { [string[]]@('168.63.129.16') }
+    $isp = [string[]]@(@($di.IspServers) | Where-Object { $_ }); if (-not $isp.Count) { $isp = [string[]]@('168.63.129.16') }
     Set-WSSplitDns -Provider Cloudflare -Suffixes @('intranet.teste.example') -IspServers $isp
     $rules = @(Get-DnsClientNrptRule | Where-Object Comment -eq 'WINSPEED')
     Write-Host "Regras NRPT: $(($rules | ForEach-Object { "$($_.Namespace) -> $($_.NameServers)" }) -join '; ')"

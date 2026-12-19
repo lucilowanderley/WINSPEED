@@ -478,7 +478,7 @@ function Get-WSIspDnsInfo {
     }
     foreach ($s in @((Get-DnsClientGlobalSetting -ErrorAction SilentlyContinue).SuffixSearchList)) { if ($s -and -not $suffixes.Contains($s)) { $suffixes.Add($s) } }
     $o = New-Object PSObject
-    $o | Add-Member NoteProperty IspServers ([string[]]$servers)
+    $o | Add-Member NoteProperty IspServers ([string[]]@($servers | Where-Object { $_ -and $_.Trim() }))
     $o | Add-Member NoteProperty Suffixes ([string[]]@($suffixes | Where-Object { $_ -notmatch '^(home|lan|local|localdomain|reddog\.microsoft\.com)$|cloudapp\.net$|internal\.cloudapp' }))
     $o | Add-Member NoteProperty Rules @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'WINSPEED' } | ForEach-Object { "$(@($_.Namespace) -join ',') -> $(@($_.NameServers) -join ',')" })
     return $o
