@@ -77,7 +77,10 @@ function New-WSLocalUser {
         $p.Password = ConvertTo-SecureString $Password -AsPlainText -Force
         $p.PasswordNeverExpires = $true
     } else { $p.NoPassword = $true }
-    New-LocalUser @p | Out-Null
+    try { New-LocalUser @p | Out-Null }
+    catch [Microsoft.PowerShell.Commands.InvalidPasswordException] {
+        throw "A senha não atende às regras do Windows neste PC (tamanho mínimo, complexidade ou partes do nome do usuário). Use uma senha mais longa, com letras, números e símbolos, sem o nome do usuário."
+    }
     if (-not $Password) { Set-LocalUser -Name $Name -PasswordNeverExpires $true -ErrorAction SilentlyContinue }
     $group = if ($Admin) { 'S-1-5-32-544' } else { 'S-1-5-32-545' }
     Add-LocalGroupMember -SID $group -Member $Name -ErrorAction Stop

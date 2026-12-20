@@ -427,7 +427,7 @@ try {
     $us = @(Get-WSLocalUsers); Write-Host "Usuarios: $(($us | ForEach-Object { "$($_.Name)[$(if ($_.Admin) {'adm'} else {'pad'})$(if ($_.Current) {',atual'})]" }) -join ' ')"
     if (-not ($us | Where-Object Current)) { $failures.Add('Usuarios: conta atual nao identificada') }
     if (Test-WSUserName 'a/b') { } else { $failures.Add('Usuarios: nome invalido aceito') }
-    [void](New-WSLocalUser -Name 'wsteste' -FullName 'Teste WINSPEED' -Password 'Ws!Teste2026x#')
+    [void](New-WSLocalUser -Name 'wsteste' -FullName 'Teste WINSPEED' -Password 'Q8#zv!Lm2026pR')
     [void](Rename-WSLocalUser -Name 'wsteste' -NewName 'wsteste2' -FullName 'Teste Renomeado')
     [void](Set-WSLocalUserAdmin -Name 'wsteste2' -Admin $true)
     $t = @(Get-WSLocalUsers) | Where-Object Name -eq 'wsteste2'
