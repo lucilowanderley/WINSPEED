@@ -181,6 +181,8 @@ function Update-WSUi {
         $sync.LastDot = $dot
     }
     Update-WSJobs
+    $cv = if ($sync.Busy -and -not $sync.Cancelling) { 'Visible' } else { 'Collapsed' }
+    if ($sync.UI.BtnCancelJob -and $sync.UI.BtnCancelJob.Visibility -ne $cv) { $sync.UI.BtnCancelJob.Visibility = $cv }
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
     if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
@@ -324,6 +326,7 @@ function Initialize-WSWindow {
 
     # Registro
     $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
+    $sync.UI.BtnCancelJob.Add_Click({ Stop-WSCurrentJob })
 
     # Reiniciar / desligar
     $sync.UI.BtnRestart.Add_Click({ Show-WSRestartPanel })

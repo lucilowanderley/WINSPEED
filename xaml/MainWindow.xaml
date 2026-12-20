@@ -640,11 +640,19 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
-                        <Button x:Name="BtnRestart" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
+                        <Button x:Name="BtnCancelJob" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
+                                Margin="0,0,8,0" Visibility="Collapsed" ToolTip="Cancela a tarefa em andamento e fecha o programa que travou (instalador/desinstalador)">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE711;" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource DangerBrush}"/>
+                                <TextBlock Text="Cancelar" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnRestart" Grid.Column="4" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
                                 Margin="0,0,8,0" ToolTip="Reiniciar, abrir a BIOS/UEFI ou desligar o computador">
                             <StackPanel Orientation="Horizontal">
                                 <Grid>
@@ -655,7 +663,7 @@
                                 <TextBlock x:Name="RestartButtonText" Text="Reiniciar" Margin="8,0,0,0"/>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="BtnToggleLog" Grid.Column="4" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
+                        <Button x:Name="BtnToggleLog" Grid.Column="5" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
                                 <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>

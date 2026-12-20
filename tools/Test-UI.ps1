@@ -422,6 +422,20 @@ try {
 } catch { $failures.Add("Robocopy com barra final: $($_.Exception.Message)") }
 Remove-Item $rcS, $rcD -Recurse -Force -ErrorAction SilentlyContinue
 
+# Cancelar tarefa presa: abre um processo que nao termina e cancela
+Wait-Jobs
+[void](Start-WSJob -Name "Tarefa presa (teste)" -ScriptBlock { Start-Process -FilePath ping.exe -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -Wait; 'terminou' })
+Wait-UI 2500
+if ($sync.UI.BtnCancelJob.Visibility -ne 'Visible') { $failures.Add('Botao Cancelar nao apareceu durante a tarefa') }
+Save-Shot '48-Cancelar-tarefa'
+$kidsT = @(Get-WSChildProcesses | Where-Object Name -eq 'PING.EXE')
+Stop-WSCurrentJob -Force
+$tc = Get-Date
+while ($sync.Busy -and ((Get-Date) - $tc).TotalSeconds -lt 20) { Wait-UI 300 }
+Write-Host "Cancelar: filhos ping=$($kidsT.Count) ocupado=$($sync.Busy) botao=$($sync.UI.BtnCancelJob.Visibility) status=$($sync.UI.StatusText.Text)"
+if ($sync.Busy) { $failures.Add('Cancelar nao encerrou a tarefa presa') }
+if (Get-Process ping -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @($kidsT | ForEach-Object ProcessId) }) { $failures.Add('Cancelar nao fechou o processo preso') }
+
 # Usuarios do Windows: criar, renomear, tornar admin, remover
 try {
     $us = @(Get-WSLocalUsers); Write-Host "Usuarios: $(($us | ForEach-Object { "$($_.Name)[$(if ($_.Admin) {'adm'} else {'pad'})$(if ($_.Current) {',atual'})]" }) -join ' ')"

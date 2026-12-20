@@ -116,7 +116,8 @@ function Update-WSJobs {
         } catch {
             $failed = $true
             $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
-            Write-WSLog "Falha em '$($job.Name)': $($ex.Message)" -Level ERROR
+            if ($job.PSObject.Properties['Cancelled']) { Write-WSLog "Cancelado: $($job.Name)" -Level WARN }
+            else { Write-WSLog "Falha em '$($job.Name)': $($ex.Message)" -Level ERROR }
         }
         $job | Add-Member -NotePropertyName Errors -NotePropertyValue @($job.PowerShell.Streams.Error) -Force
         foreach ($err in $job.PowerShell.Streams.Error) {
@@ -126,7 +127,10 @@ function Update-WSJobs {
         if (-not $job.Background) {
             $sync.Busy = $false
             $elapsed = [int]((Get-Date) - $job.Started).TotalSeconds
-            if ($failed) {
+            if ($job.PSObject.Properties['Cancelled']) {
+                $sync.Status.State = 'idle'
+                Set-WSStatus -Text "Cancelado: $($job.Name)" -Percent -2
+            } elseif ($failed) {
                 $sync.Status.State = 'error'
                 Set-WSStatus -Text "Erro em: $($job.Name). Veja o registro para detalhes." -Percent -2
             } elseif (@($job.Errors).Count) {
@@ -293,4 +297,51 @@ function Get-WSModuleText {
     if ($text -notmatch 'WINSPEED') { throw "O módulo '$Name' baixado não é válido (o antivírus ou a rede devolveu outra página)." }
     $sync.Modules[$Name] = $text
     return $text
+}
+
+
+function Get-WSChildProcesses {
+    <#
+    .SYNOPSIS
+        Todos os processos abertos a partir do WINSPEED (filhos, netos...), do mais novo ao mais antigo.
+    #>
+    param([int]$ParentId = $PID)
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate -ErrorAction SilentlyContinue)
+    $found = New-Object System.Collections.ArrayList
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($ParentId)
+    while ($queue.Count) {
+        $p = $queue.Dequeue()
+        foreach ($c in @($all | Where-Object { $_.ParentProcessId -eq $p -and $_.ProcessId -ne $p })) {
+            # o pai precisa ser mais velho que o filho (o Windows reaproveita numeros de processo)
+            if ($c.ProcessId -in @($found | ForEach-Object ProcessId)) { continue }
+            [void]$found.Add($c); $queue.Enqueue([int]$c.ProcessId)
+        }
+    }
+    return @($found | Sort-Object CreationDate -Descending)
+}
+
+function Stop-WSCurrentJob {
+    <#
+    .SYNOPSIS
+        Cancela a tarefa em andamento: fecha os programas que ela abriu (instalador, desinstalador,
+        winget, msiexec...) e interrompe a tarefa.
+    #>
+    param([switch]$Force)
+    $job = @($sync.Jobs | Where-Object { -not $_.Background }) | Select-Object -First 1
+    if (-not $job) { return }
+    $kids = @(Get-WSChildProcesses | Where-Object { $_.Name -notin 'conhost.exe' })
+    $names = (@($kids | ForEach-Object Name | Select-Object -Unique) -join ', ')
+    if (-not $Force) {
+        $msg = "Cancelar '$($job.Name)'?" + $(if ($names) { "`n`nVão ser fechados: $names" } else { '' }) + "`n`nSe for uma instalação ou desinstalação, o programa pode ficar pela metade; rode de novo depois."
+        if ((Show-WSMessage -Message $msg -Title "Cancelar tarefa" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
+    }
+    $sync.Cancelling = $true
+    $job | Add-Member -NotePropertyName Cancelled -NotePropertyValue $true -Force
+    Write-WSLog "Cancelando '$($job.Name)'..." -Level WARN
+    foreach ($k in $kids) {
+        try { Stop-Process -Id $k.ProcessId -Force -ErrorAction Stop; Write-WSLog "  fechado: $($k.Name) ($($k.ProcessId))" -Level WARN } catch { }
+    }
+    try { [void]$job.PowerShell.BeginStop($null, $null) } catch { }
+    $sync.Cancelling = $false
 }

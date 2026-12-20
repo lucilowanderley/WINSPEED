@@ -1247,7 +1247,8 @@ function Update-WSJobs {
         } catch {
             $failed = $true
             $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
-            Write-WSLog "Falha em '$($job.Name)': $($ex.Message)" -Level ERROR
+            if ($job.PSObject.Properties['Cancelled']) { Write-WSLog "Cancelado: $($job.Name)" -Level WARN }
+            else { Write-WSLog "Falha em '$($job.Name)': $($ex.Message)" -Level ERROR }
         }
         $job | Add-Member -NotePropertyName Errors -NotePropertyValue @($job.PowerShell.Streams.Error) -Force
         foreach ($err in $job.PowerShell.Streams.Error) {
@@ -1257,7 +1258,10 @@ function Update-WSJobs {
         if (-not $job.Background) {
             $sync.Busy = $false
             $elapsed = [int]((Get-Date) - $job.Started).TotalSeconds
-            if ($failed) {
+            if ($job.PSObject.Properties['Cancelled']) {
+                $sync.Status.State = 'idle'
+                Set-WSStatus -Text "Cancelado: $($job.Name)" -Percent -2
+            } elseif ($failed) {
                 $sync.Status.State = 'error'
                 Set-WSStatus -Text "Erro em: $($job.Name). Veja o registro para detalhes." -Percent -2
             } elseif (@($job.Errors).Count) {
@@ -1424,6 +1428,53 @@ function Get-WSModuleText {
     if ($text -notmatch 'WINSPEED') { throw "O m$([char]0x00F3)dulo '$Name' baixado n$([char]0x00E3)o $([char]0x00E9) v$([char]0x00E1)lido (o antiv$([char]0x00ED)rus ou a rede devolveu outra p$([char]0x00E1)gina)." }
     $sync.Modules[$Name] = $text
     return $text
+}
+
+
+function Get-WSChildProcesses {
+    <#
+    .SYNOPSIS
+        Todos os processos abertos a partir do WINSPEED (filhos, netos...), do mais novo ao mais antigo.
+    #>
+    param([int]$ParentId = $PID)
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate -ErrorAction SilentlyContinue)
+    $found = New-Object System.Collections.ArrayList
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($ParentId)
+    while ($queue.Count) {
+        $p = $queue.Dequeue()
+        foreach ($c in @($all | Where-Object { $_.ParentProcessId -eq $p -and $_.ProcessId -ne $p })) {
+            # o pai precisa ser mais velho que o filho (o Windows reaproveita numeros de processo)
+            if ($c.ProcessId -in @($found | ForEach-Object ProcessId)) { continue }
+            [void]$found.Add($c); $queue.Enqueue([int]$c.ProcessId)
+        }
+    }
+    return @($found | Sort-Object CreationDate -Descending)
+}
+
+function Stop-WSCurrentJob {
+    <#
+    .SYNOPSIS
+        Cancela a tarefa em andamento: fecha os programas que ela abriu (instalador, desinstalador,
+        winget, msiexec...) e interrompe a tarefa.
+    #>
+    param([switch]$Force)
+    $job = @($sync.Jobs | Where-Object { -not $_.Background }) | Select-Object -First 1
+    if (-not $job) { return }
+    $kids = @(Get-WSChildProcesses | Where-Object { $_.Name -notin 'conhost.exe' })
+    $names = (@($kids | ForEach-Object Name | Select-Object -Unique) -join ', ')
+    if (-not $Force) {
+        $msg = "Cancelar '$($job.Name)'?" + $(if ($names) { "`n`nV$([char]0x00E3)o ser fechados: $names" } else { '' }) + "`n`nSe for uma instala$([char]0x00E7)$([char]0x00E3)o ou desinstala$([char]0x00E7)$([char]0x00E3)o, o programa pode ficar pela metade; rode de novo depois."
+        if ((Show-WSMessage -Message $msg -Title "Cancelar tarefa" -Buttons YesNo -Icon Warning) -ne 'Yes') { return }
+    }
+    $sync.Cancelling = $true
+    $job | Add-Member -NotePropertyName Cancelled -NotePropertyValue $true -Force
+    Write-WSLog "Cancelando '$($job.Name)'..." -Level WARN
+    foreach ($k in $kids) {
+        try { Stop-Process -Id $k.ProcessId -Force -ErrorAction Stop; Write-WSLog "  fechado: $($k.Name) ($($k.ProcessId))" -Level WARN } catch { }
+    }
+    try { [void]$job.PowerShell.BeginStop($null, $null) } catch { }
+    $sync.Cancelling = $false
 }
 
 #endregion
@@ -10374,6 +10425,8 @@ function Update-WSUi {
         $sync.LastDot = $dot
     }
     Update-WSJobs
+    $cv = if ($sync.Busy -and -not $sync.Cancelling) { 'Visible' } else { 'Collapsed' }
+    if ($sync.UI.BtnCancelJob -and $sync.UI.BtnCancelJob.Visibility -ne $cv) { $sync.UI.BtnCancelJob.Visibility = $cv }
     Update-WSRestartIndicator
     if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
     if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
@@ -10517,6 +10570,7 @@ function Initialize-WSWindow {
 
     # Registro
     $sync.UI.BtnToggleLog.Add_Click({ Switch-WSLogPanel })
+    $sync.UI.BtnCancelJob.Add_Click({ Stop-WSCurrentJob })
 
     # Reiniciar / desligar
     $sync.UI.BtnRestart.Add_Click({ Show-WSRestartPanel })
@@ -16285,11 +16339,19 @@ $inputXML = @'
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <ProgressBar x:Name="StatusProgress" Grid.Column="2" Width="220" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
-                        <Button x:Name="BtnRestart" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
+                        <Button x:Name="BtnCancelJob" Grid.Column="3" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
+                                Margin="0,0,8,0" Visibility="Collapsed" ToolTip="Cancela a tarefa em andamento e fecha o programa que travou (instalador/desinstalador)">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE711;" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource DangerBrush}"/>
+                                <TextBlock Text="Cancelar" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnRestart" Grid.Column="4" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center"
                                 Margin="0,0,8,0" ToolTip="Reiniciar, abrir a BIOS/UEFI ou desligar o computador">
                             <StackPanel Orientation="Horizontal">
                                 <Grid>
@@ -16300,7 +16362,7 @@ $inputXML = @'
                                 <TextBlock x:Name="RestartButtonText" Text="Reiniciar" Margin="8,0,0,0"/>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="BtnToggleLog" Grid.Column="4" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
+                        <Button x:Name="BtnToggleLog" Grid.Column="5" Style="{StaticResource BaseButton}" Padding="12,5" FontWeight="Normal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}" FontSize="13"/>
                                 <TextBlock x:Name="LogButtonText" Text="Mostrar registro" Margin="8,0,0,0"/>
