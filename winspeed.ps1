@@ -5813,8 +5813,8 @@ function Save-WSAppIcon {
         Desenha o logo do WINSPEED (quadrado azul/roxo com raio) e salva como .ico em %LOCALAPPDATA%\WINSPEED.
         ICO com imagens PNG dentro (16 a 256 px), aceito pelo Windows Vista em diante.
     #>
-    $path = Join-Path $sync.dir 'winspeed.ico'
-    if ((Test-Path $path) -and (Get-Item $path).Length -gt 20000) { return $path }
+    $path = Join-Path $sync.dir 'winspeed-v2.ico'
+    if (Test-Path $path) { return $path }
     Add-Type -AssemblyName PresentationCore, PresentationFramework, WindowsBase
     $pngs = New-Object System.Collections.ArrayList
     foreach ($size in 256, 48, 32, 16) {
