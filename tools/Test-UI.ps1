@@ -467,7 +467,7 @@ try {
     if (($b[0x15] -band 0x20) -eq 0 -or $sc.Arguments -notmatch 'irm .*winspeed\.ps1') { $failures.Add('Atalho do WINSPEED errado') }
     $ico = Join-Path $sync.dir 'winspeed-v2.ico'
     Write-Host "Icone: $($sc.IconLocation) tamanho=$((Get-Item $ico -ErrorAction SilentlyContinue).Length)"
-    if ($sc.IconLocation -notmatch 'winspeed\.ico' -or -not (Test-Path $ico)) { $failures.Add('Atalho sem o icone do WINSPEED') }
+    if ($sc.IconLocation -notmatch 'winspeed-v2\.ico' -or -not (Test-Path $ico)) { $failures.Add('Atalho sem o icone do WINSPEED') }
     else {
         Add-Type -AssemblyName System.Drawing
         $ic = New-Object System.Drawing.Icon($ico, 48, 48)
