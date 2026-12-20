@@ -5814,7 +5814,7 @@ function Save-WSAppIcon {
         ICO com imagens PNG dentro (16 a 256 px), aceito pelo Windows Vista em diante.
     #>
     $path = Join-Path $sync.dir 'winspeed.ico'
-    if ((Test-Path $path) -and (Get-Item $path).Length -gt 1000) { return $path }
+    if ((Test-Path $path) -and (Get-Item $path).Length -gt 20000) { return $path }
     Add-Type -AssemblyName PresentationCore, PresentationFramework, WindowsBase
     $pngs = New-Object System.Collections.ArrayList
     foreach ($size in 256, 48, 32, 16) {
@@ -5830,11 +5830,35 @@ function Save-WSAppIcon {
         $dc.Close()
         $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($size, $size, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
         $bmp.Render($dv)
-        $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
-        $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-        $ms = New-Object IO.MemoryStream
-        $enc.Save($ms)
-        [void]$pngs.Add(@{ Size = $size; Data = $ms.ToArray() })
+        if ($size -ge 256) {
+            # 256 px: PNG dentro do ICO (padrao do Windows)
+            $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+            $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+            $ms = New-Object IO.MemoryStream
+            $enc.Save($ms)
+            [void]$pngs.Add(@{ Size = $size; Data = $ms.ToArray() })
+        } else {
+            # Tamanhos pequenos: bitmap 32 bits classico (BGRA de baixo para cima + mascara AND)
+            $stride = $size * 4
+            $px = New-Object byte[] ($stride * $size)
+            $bmp.CopyPixels($px, $stride, 0)
+            $ms = New-Object IO.MemoryStream
+            $w = New-Object IO.BinaryWriter($ms)
+            $w.Write([uint32]40); $w.Write([int32]$size); $w.Write([int32]($size * 2)); $w.Write([uint16]1); $w.Write([uint16]32)
+            $w.Write([uint32]0); $w.Write([uint32]0); $w.Write([int32]0); $w.Write([int32]0); $w.Write([uint32]0); $w.Write([uint32]0)
+            for ($y = $size - 1; $y -ge 0; $y--) {
+                for ($x = 0; $x -lt $size; $x++) {
+                    $i = $y * $stride + $x * 4
+                    $a = $px[$i + 3]
+                    if ($a -gt 0 -and $a -lt 255) { for ($c = 0; $c -lt 3; $c++) { $px[$i + $c] = [byte][Math]::Min(255, [int]($px[$i + $c] * 255 / $a)) } }
+                    $w.Write($px, $i, 4)
+                }
+            }
+            $maskRow = [int]([Math]::Ceiling($size / 32.0) * 4)
+            $w.Write((New-Object byte[] ($maskRow * $size)))
+            $w.Flush()
+            [void]$pngs.Add(@{ Size = $size; Data = $ms.ToArray() })
+        }
     }
     $out = New-Object IO.MemoryStream
     $bw = New-Object IO.BinaryWriter($out)
