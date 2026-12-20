@@ -16,7 +16,7 @@ $WSPages = [ordered]@{
     Hardware  = @{ Nav = 'NavHardware'; Title = "Hardware"; Subtitle = "Saúde dos discos, processador, memória, placa-mãe, vídeo e teste de memória"; Build = 'Build-WSHardwarePage'; Search = $false }
     Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
     Iso       = @{ Nav = 'NavIso'; Title = "ISO personalizada"; Subtitle = "Crie uma instalação do Windows mais leve, sem bloatware e sem exigências"; Build = 'Build-WSIsoPage'; Search = $false }
-    Settings  = @{ Nav = 'NavSettings'; Title = "Configurações"; Subtitle = "Preferências do WINSPEED, backup das seleções e informações"; Build = 'Build-WSSettingsPage'; Search = $false }
+    Settings  = @{ Nav = 'NavSettings'; Title = "Configurações"; Subtitle = "Preferências do WINSPEED, atalho, usuários do Windows, perfis e backup"; Build = 'Build-WSSettingsPage'; Search = $false }
 }
 
 # Como cada tela atualiza o que mostra depois que uma acao muda o PC

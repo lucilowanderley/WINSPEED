@@ -927,6 +927,8 @@ function Build-WSSettingsPage {
     $card2.Child = $pm
     [void]$body.Children.Add($card2)
 
+    New-WSShortcutSection -Body $body
+    New-WSUsersSection -Body $body
     New-WSProfilesSection -Body $body
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Backup das seleções" -Subtitle "Salve os apps, ajustes e preferências escolhidos em um arquivo e repita tudo em outro computador (ou após formatar)." -Icon 0xE8C8))

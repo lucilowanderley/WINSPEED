@@ -422,6 +422,50 @@ try {
 } catch { $failures.Add("Robocopy com barra final: $($_.Exception.Message)") }
 Remove-Item $rcS, $rcD -Recurse -Force -ErrorAction SilentlyContinue
 
+# Usuarios do Windows: criar, renomear, tornar admin, remover
+try {
+    $us = @(Get-WSLocalUsers); Write-Host "Usuarios: $(($us | ForEach-Object { "$($_.Name)[$(if ($_.Admin) {'adm'} else {'pad'})$(if ($_.Current) {',atual'})]" }) -join ' ')"
+    if (-not ($us | Where-Object Current)) { $failures.Add('Usuarios: conta atual nao identificada') }
+    if (Test-WSUserName 'a/b') { } else { $failures.Add('Usuarios: nome invalido aceito') }
+    [void](New-WSLocalUser -Name 'wsteste' -FullName 'Teste WINSPEED' -Password 'Ws!Teste2026x#')
+    [void](Rename-WSLocalUser -Name 'wsteste' -NewName 'wsteste2' -FullName 'Teste Renomeado')
+    [void](Set-WSLocalUserAdmin -Name 'wsteste2' -Admin $true)
+    $t = @(Get-WSLocalUsers) | Where-Object Name -eq 'wsteste2'
+    if (-not $t -or $t.FullName -ne 'Teste Renomeado' -or -not $t.Admin) { $failures.Add('Usuarios: criar/renomear/admin') }
+    $sync.UI.NavSettings.IsChecked = $true; Wait-UI 400
+    Update-WSUserList; Wait-UI 200
+    if ($sync.UI.UserList.Children.Count -lt 2) { $failures.Add('Usuarios: lista na tela') }
+    $sync.UI.UserList.BringIntoView(); Wait-UI 300
+    Save-Shot '47-Usuarios'
+    [void](Remove-WSLocalUser -Name 'wsteste2' -DeleteProfile)
+    if (Get-LocalUser -Name 'wsteste2' -ErrorAction SilentlyContinue) { $failures.Add('Usuarios: remover') }
+    $cur = (@(Get-WSLocalUsers) | Where-Object Current).Name
+    try { Remove-WSLocalUser -Name $cur; $failures.Add('Usuarios: deixou remover a conta em uso') } catch { }
+} catch { $failures.Add("Usuarios: $($_.Exception.Message)") }
+finally { Remove-LocalUser -Name 'wsteste', 'wsteste2' -ErrorAction SilentlyContinue }
+
+# Atalho na Area de Trabalho
+try {
+    $lnk = New-WSDesktopShortcut
+    $b = [IO.File]::ReadAllBytes($lnk)
+    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    Write-Host "Atalho: $lnk admin=$(($b[0x15] -band 0x20) -ne 0) args=$($sc.Arguments)"
+    if (($b[0x15] -band 0x20) -eq 0 -or $sc.Arguments -notmatch 'irm .*winspeed\.ps1') { $failures.Add('Atalho do WINSPEED errado') }
+    Remove-Item $lnk -Force
+} catch { $failures.Add("Atalho: $($_.Exception.Message)") }
+
+# Office so em portugues (ODT): configuracao e assinatura do setup.exe (sem instalar)
+[xml]$ox = Get-WSOfficeConfigXml
+if (@($ox.Configuration.Add.Product.Language).Count -ne 1 -or $ox.Configuration.Add.Product.Language.ID -ne 'pt-br') { $failures.Add('Office: idioma da configuracao') }
+try {
+    $odt = Join-Path $env:TEMP 'ws-odt-setup.exe'
+    Save-WSDownload -Url 'https://officecdn.microsoft.com/pr/wsus/setup.exe' -Path $odt
+    $sg = Get-AuthenticodeSignature $odt
+    Write-Host "ODT: $($sg.Status) $($sg.SignerCertificate.Subject)"
+    if ($sg.Status -ne 'Valid' -or $sg.SignerCertificate.Subject -notmatch 'Microsoft') { $failures.Add('Office: setup.exe sem assinatura Microsoft') }
+    Remove-Item $odt -Force -ErrorAction SilentlyContinue
+} catch { $failures.Add("Office ODT: $($_.Exception.Message)") }
+
 # Upgrade: o Assistente exige o app Verificacao de Integridade do PC
 try {
     $pc = Install-WSPcHealthCheck; $okPc = Test-WSPcHealthCheck

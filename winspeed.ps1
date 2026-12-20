@@ -1,6 +1,6 @@
 <#
     WINSPEED - Otimizador do Windows em Portugues do Brasil
-    Versao: 26.12.19
+    Versao: 26.12.20
     https://github.com/lucilowanderley/WINSPEED
 
     Inspirado no WinUtil (Chris Titus Tech), licenca MIT.
@@ -14,7 +14,7 @@ param(
     [switch]$Run
 )
 
-$WSVersion = '26.12.19'
+$WSVersion = '26.12.20'
 $WSUrl = 'https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/winspeed.ps1'
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -173,6 +173,54 @@ function Invoke-WSChocoPackage {
     return (@(0, 1641, 3010) -contains $process.ExitCode)
 }
 
+function Get-WSOfficeConfigXml {
+    <#
+    .SYNOPSIS
+        Configuracao da Ferramenta de Implantacao do Office: Microsoft 365 so em portugues (pt-br),
+        64 bits, sem Skype/Teams classico/OneDrive antigo (Groove).
+    #>
+    param([string]$Language = 'pt-br')
+    @"
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="Current">
+    <Product ID="O365ProPlusRetail">
+      <Language ID="$Language" />
+      <ExcludeApp ID="Groove" />
+      <ExcludeApp ID="Lync" />
+    </Product>
+  </Add>
+  <Updates Enabled="TRUE" Channel="Current" />
+  <Display Level="None" AcceptEULA="TRUE" />
+  <Property Name="FORCEAPPSHUTDOWN" Value="TRUE" />
+</Configuration>
+"@
+}
+
+function Install-WSOffice {
+    <#
+    .SYNOPSIS
+        Instala o Microsoft 365 so em portugues pela Ferramenta de Implantacao do Office (oficial).
+        O pacote do WinGet instala em ingles e o Windows passava a mostrar dois "Office".
+    #>
+    param([string]$Language = 'pt-br')
+    $ErrorActionPreference = 'Continue'
+    $dir = Join-Path $sync.dir 'office'
+    New-Item -Path $dir -ItemType Directory -Force | Out-Null
+    $setup = Join-Path $dir 'setup.exe'
+    Save-WSDownload -Url 'https://officecdn.microsoft.com/pr/wsus/setup.exe' -Path $setup
+    $sig = Get-AuthenticodeSignature -FilePath $setup
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
+        Remove-Item $setup -Force -ErrorAction SilentlyContinue
+        throw "A assinatura da Ferramenta de Implanta$([char]0x00E7)$([char]0x00E3)o do Office n$([char]0x00E3)o confere."
+    }
+    $cfg = Join-Path $dir 'office-pt-br.xml'
+    [IO.File]::WriteAllText($cfg, (Get-WSOfficeConfigXml -Language $Language), (New-Object System.Text.UTF8Encoding($false)))
+    Write-WSLog "Instalando o Microsoft 365 s$([char]0x00F3) em $Language (pode levar de 10 a 30 minutos)..."
+    $p = Start-Process -FilePath $setup -ArgumentList @('/configure', "`"$cfg`"") -WorkingDirectory $dir -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -ne 0) { Write-WSLog "A instala$([char]0x00E7)$([char]0x00E3)o do Office terminou com c$([char]0x00F3)digo $($p.ExitCode)." -Level WARN; return $false }
+    return $true
+}
+
 function Invoke-WSApps {
     <#
     .SYNOPSIS
@@ -203,7 +251,9 @@ function Invoke-WSApps {
         Write-WSLog "$verb $($app.name)..."
         $useChoco = ($Manager -eq 'choco') -and $app.choco -and ($app.choco -ne 'na')
         try {
-            if ($useChoco) {
+            if ($key -eq 'office' -and $Action -eq 'install') {
+                $result = Install-WSOffice
+            } elseif ($useChoco) {
                 $result = Invoke-WSChocoPackage -Action $Action -Id $app.choco
             } else {
                 $result = Invoke-WSWingetPackage -Action $Action -Id $app.winget
@@ -1239,7 +1289,7 @@ function Show-WSMessage {
     param(
         [string]$Message,
         [string]$Title = 'WINSPEED',
-        [ValidateSet('OK', 'OKCancel', 'YesNo')][string]$Buttons = 'OK',
+        [ValidateSet('OK', 'OKCancel', 'YesNo', 'YesNoCancel')][string]$Buttons = 'OK',
         [ValidateSet('None', 'Information', 'Warning', 'Error', 'Question')][string]$Icon = 'Information'
     )
     $owner = $sync.Form
@@ -5573,6 +5623,164 @@ function Set-WSStoreSearch {
 
 #endregion
 
+#region Users.ps1
+# ============================================================================
+#  Usuarios locais do Windows: listar, renomear, adicionar e remover
+# ============================================================================
+
+function Get-WSAdminGroupName {
+    # Nome do grupo Administradores no idioma do Windows (pelo SID fixo)
+    return ([Security.Principal.SecurityIdentifier]'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+}
+
+function Get-WSLocalUsers {
+    <#
+    .SYNOPSIS
+        Lista as contas locais com tipo (administrador/padrao), conta Microsoft e se e a conta em uso.
+    #>
+    $ErrorActionPreference = 'Continue'
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $admins = @()
+    try { $admins = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | ForEach-Object { [string]$_.SID }) }
+    catch { $admins = @(& net.exe localgroup (Get-WSAdminGroupName) 2>$null) }
+    foreach ($u in @(Get-LocalUser)) {
+        $sid = [string]$u.SID
+        $builtin = $sid -match '-(500|501|503|504)$'
+        $o = New-Object PSObject
+        $o | Add-Member NoteProperty Name $u.Name
+        $o | Add-Member NoteProperty FullName $u.FullName
+        $o | Add-Member NoteProperty Enabled ([bool]$u.Enabled)
+        $o | Add-Member NoteProperty Sid $sid
+        $o | Add-Member NoteProperty Admin ([bool]($admins -contains $sid -or $admins -contains $u.Name))
+        $o | Add-Member NoteProperty Microsoft ([string]$u.PrincipalSource -eq 'MicrosoftAccount')
+        $o | Add-Member NoteProperty Current ($sid -eq $me)
+        $o | Add-Member NoteProperty BuiltIn $builtin
+        $o | Add-Member NoteProperty LastLogon $(if ($u.LastLogon) { $u.LastLogon.ToString('dd/MM/yyyy HH:mm') } else { $null })
+        $prof = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue
+        $o | Add-Member NoteProperty ProfilePath $(if ($prof) { $prof.LocalPath } else { $null })
+        $o
+    }
+}
+
+function Test-WSUserName {
+    param([string]$Name)
+    if (-not $Name -or $Name.Trim().Length -eq 0) { return "Digite um nome." }
+    if ($Name.Length -gt 20) { return "O nome pode ter no m$([char]0x00E1)ximo 20 caracteres." }
+    if ($Name -match '["/\\\[\]:;|=,+*?<>@%]') { return "O nome n$([char]0x00E3)o pode ter estes s$([char]0x00ED)mbolos: `" / \ [ ] : ; | = , + * ? < > @ %" }
+    if ($Name.Trim('. ') -eq '') { return "Nome inv$([char]0x00E1)lido." }
+    if (Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) { return "J$([char]0x00E1) existe um usu$([char]0x00E1)rio chamado '$Name'." }
+    return $null
+}
+
+function Rename-WSLocalUser {
+    <#
+    .SYNOPSIS
+        Renomeia a conta (nome de login) e, se informado, o nome completo exibido.
+        A pasta C:\Users\<nome> nao muda (o Windows nao suporta renomear o perfil com seguranca).
+    #>
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$NewName, [string]$FullName)
+    $u = Get-LocalUser -Name $Name -ErrorAction Stop
+    if ($NewName -ne $Name) {
+        $err = Test-WSUserName $NewName
+        if ($err) { throw $err }
+        Rename-LocalUser -Name $Name -NewName $NewName -ErrorAction Stop
+        Write-WSLog "Usu$([char]0x00E1)rio '$Name' renomeado para '$NewName'." -Level OK
+    }
+    if ($PSBoundParameters.ContainsKey('FullName')) {
+        Set-LocalUser -Name $NewName -FullName $FullName -ErrorAction Stop
+        Write-WSLog "Nome exibido de '$NewName': '$FullName'." -Level OK
+    }
+    return $true
+}
+
+function New-WSLocalUser {
+    param([Parameter(Mandatory)][string]$Name, [string]$FullName, [string]$Password, [switch]$Admin)
+    $err = Test-WSUserName $Name
+    if ($err) { throw $err }
+    $p = @{ Name = $Name; ErrorAction = 'Stop'; AccountNeverExpires = $true }
+    if ($FullName) { $p.FullName = $FullName }
+    if ($Password) {
+        $p.Password = ConvertTo-SecureString $Password -AsPlainText -Force
+        $p.PasswordNeverExpires = $true
+    } else { $p.NoPassword = $true }
+    New-LocalUser @p | Out-Null
+    if (-not $Password) { Set-LocalUser -Name $Name -PasswordNeverExpires $true -ErrorAction SilentlyContinue }
+    $group = if ($Admin) { 'S-1-5-32-544' } else { 'S-1-5-32-545' }
+    Add-LocalGroupMember -SID $group -Member $Name -ErrorAction Stop
+    Write-WSLog ("Usu$([char]0x00E1)rio '{0}' criado ({1}{2})." -f $Name, $(if ($Admin) { "administrador" } else { "padr$([char]0x00E3)o" }), $(if ($Password) { '' } else { ", sem senha" })) -Level OK
+    return $true
+}
+
+function Set-WSLocalUserAdmin {
+    param([Parameter(Mandatory)][string]$Name, [bool]$Admin)
+    if ($Admin) { Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $Name -ErrorAction Stop; Write-WSLog "'$Name' agora $([char]0x00E9) administrador." -Level OK }
+    else {
+        $others = @(Get-WSLocalUsers | Where-Object { $_.Admin -and $_.Enabled -and $_.Name -ne $Name })
+        if (-not $others.Count) { throw "'$Name' $([char]0x00E9) o $([char]0x00FA)nico administrador ativo. Crie outro administrador antes." }
+        Remove-LocalGroupMember -SID 'S-1-5-32-544' -Member $Name -ErrorAction Stop
+        Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $Name -ErrorAction SilentlyContinue
+        Write-WSLog "'$Name' agora $([char]0x00E9) usu$([char]0x00E1)rio padr$([char]0x00E3)o." -Level OK
+    }
+    return $true
+}
+
+function Remove-WSLocalUser {
+    <#
+    .SYNOPSIS
+        Remove a conta. Com -DeleteProfile apaga tambem a pasta C:\Users\<nome> (documentos, area de trabalho).
+        Nunca remove a conta em uso nem o ultimo administrador.
+    #>
+    param([Parameter(Mandatory)][string]$Name, [switch]$DeleteProfile)
+    $all = @(Get-WSLocalUsers)
+    $u = $all | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    if (-not $u) { throw "Usu$([char]0x00E1)rio '$Name' n$([char]0x00E3)o encontrado." }
+    if ($u.Current) { throw "N$([char]0x00E3)o d$([char]0x00E1) para remover a conta que est$([char]0x00E1) em uso agora." }
+    if ($u.Admin -and -not @($all | Where-Object { $_.Admin -and $_.Enabled -and $_.Name -ne $Name }).Count) { throw "'$Name' $([char]0x00E9) o $([char]0x00FA)nico administrador ativo." }
+    Remove-LocalUser -Name $Name -ErrorAction Stop
+    Write-WSLog "Usu$([char]0x00E1)rio '$Name' removido." -Level OK
+    if ($DeleteProfile) {
+        $prof = Get-CimInstance Win32_UserProfile -Filter "SID='$($u.Sid)'" -ErrorAction SilentlyContinue
+        if ($prof -and -not $prof.Loaded) {
+            $prof | Remove-CimInstance -ErrorAction Stop
+            Write-WSLog "Pasta do usu$([char]0x00E1)rio apagada: $($prof.LocalPath)" -Level OK
+        } elseif ($prof) { Write-WSLog "A pasta $($prof.LocalPath) est$([char]0x00E1) em uso; reinicie e apague depois." -Level WARN }
+    }
+    return $true
+}
+
+# ----------------------------------------------------- Atalho do WINSPEED ----
+function Get-WSDesktopShortcutPath {
+    return (Join-Path ([Environment]::GetFolderPath('Desktop')) 'WINSPEED.lnk')
+}
+
+function New-WSDesktopShortcut {
+    <#
+    .SYNOPSIS
+        Cria o atalho "WINSPEED" na Area de Trabalho. Ele sempre abre a versao mais nova (baixa do GitHub)
+        e ja pede para rodar como administrador.
+    #>
+    $lnk = Get-WSDesktopShortcutPath
+    $url = if ($sync.Url) { $sync.Url } else { $WSUrl }
+    $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $sh = New-Object -ComObject WScript.Shell
+    $s = $sh.CreateShortcut($lnk)
+    $s.TargetPath = $ps
+    $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -Command `"irm '$url' | iex`""
+    $s.Description = "WINSPEED - Otimizador do Windows"
+    $s.WorkingDirectory = $env:USERPROFILE
+    $s.WindowStyle = 7
+    $s.IconLocation = "$ps,0"
+    $s.Save()
+    # Marca "Executar como administrador" (byte 0x15, bit 0x20 do .lnk)
+    $bytes = [IO.File]::ReadAllBytes($lnk)
+    $bytes[0x15] = $bytes[0x15] -bor 0x20
+    [IO.File]::WriteAllBytes($lnk, $bytes)
+    Write-WSLog "Atalho criado na $([char]0x00C1)rea de Trabalho: $lnk" -Level OK
+    return $lnk
+}
+
+#endregion
+
 #region WindowsUpgrade.ps1
 # ============================================================================
 #  Versao do Windows: compara com a ultima publicada pela Microsoft e atualiza
@@ -8184,6 +8392,8 @@ function Build-WSSettingsPage {
     $card2.Child = $pm
     [void]$body.Children.Add($card2)
 
+    New-WSShortcutSection -Body $body
+    New-WSUsersSection -Body $body
     New-WSProfilesSection -Body $body
 
     [void]$body.Children.Add((New-WSSectionHeader -Title "Backup das sele$([char]0x00E7)$([char]0x00F5)es" -Subtitle "Salve os apps, ajustes e prefer$([char]0x00EA)ncias escolhidos em um arquivo e repita tudo em outro computador (ou ap$([char]0x00F3)s formatar)." -Icon 0xE8C8))
@@ -9804,6 +10014,179 @@ function New-WSProfilesSection {
 
 #endregion
 
+#region Users.ps1
+# ============================================================================
+#  Configuracoes: atalho na Area de Trabalho e usuarios do Windows
+# ============================================================================
+
+function New-WSShortcutSection {
+    param($Body)
+    [void]$Body.Children.Add((New-WSSectionHeader -Title "Atalho na $([char]0x00C1)rea de Trabalho" -Subtitle "Abre o WINSPEED com dois cliques, sempre na vers$([char]0x00E3)o mais nova (como administrador)." -Icon 0xE8A7))
+    $card = New-WSCard
+    $st = New-WSStack
+    $has = Test-Path (Get-WSDesktopShortcutPath)
+    $sync.UI.ShortcutInfo = New-WSText -Text $(if ($has) { "O atalho WINSPEED j$([char]0x00E1) est$([char]0x00E1) na $([char]0x00C1)rea de Trabalho." } else { "Ainda n$([char]0x00E3)o h$([char]0x00E1) atalho na $([char]0x00C1)rea de Trabalho." }) -Size 12 -Brush $(if ($has) { 'SuccessBrush' } else { 'SubTextBrush' }) -Margin '0,0,0,8'
+    [void]$st.Children.Add($sync.UI.ShortcutInfo)
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text $(if ($has) { "Recriar atalho" } else { "Criar atalho na $([char]0x00C1)rea de Trabalho" }) -Icon 0xE8A7 -Kind Primary -OnClick {
+                try {
+                    $l = New-WSDesktopShortcut
+                    $sync.UI.ShortcutInfo.Text = "Atalho criado: $l"
+                    $sync.UI.ShortcutInfo.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'SuccessBrush')
+                } catch { Show-WSMessage -Message "N$([char]0x00E3)o foi poss$([char]0x00ED)vel criar o atalho: $($_.Exception.Message)" -Icon Warning | Out-Null }
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Remover atalho" -Icon 0xE74D -OnClick {
+                Remove-Item (Get-WSDesktopShortcutPath) -Force -ErrorAction SilentlyContinue
+                $sync.UI.ShortcutInfo.Text = "Atalho removido."
+                $sync.UI.ShortcutInfo.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'SubTextBrush')
+            }))
+    [void]$st.Children.Add($row)
+    $card.Child = $st
+    [void]$Body.Children.Add($card)
+}
+
+function New-WSUsersSection {
+    param($Body)
+    [void]$Body.Children.Add((New-WSSectionHeader -Title "Usu$([char]0x00E1)rios do Windows" -Subtitle "Renomeie, adicione ou remova contas deste computador. A conta em uso e o $([char]0x00FA)ltimo administrador ficam protegidos." -Icon 0xE716))
+    $card = New-WSCard
+    $st = New-WSStack
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Adicionar usu$([char]0x00E1)rio" -Icon 0xE8FA -Kind Primary -OnClick { Show-WSNewUserDialog }))
+    [void]$row.Children.Add((New-WSButton -Text "Atualizar lista" -Icon 0xE72C -OnClick { Update-WSUserList }))
+    [void]$st.Children.Add($row)
+    $sync.UI.UserList = New-WSStack -Margin '0,6,0,0'
+    [void]$st.Children.Add($sync.UI.UserList)
+    $card.Child = $st
+    [void]$Body.Children.Add($card)
+    Update-WSUserList
+}
+
+function Update-WSUserList {
+    $list = $sync.UI.UserList
+    if (-not $list) { return }
+    $list.Children.Clear()
+    $users = @(try { Get-WSLocalUsers } catch { Write-WSLog "Usu$([char]0x00E1)rios: $($_.Exception.Message)" -Level WARN })
+    foreach ($u in ($users | Sort-Object @{ E = { -not $_.Enabled } }, @{ E = { $_.BuiltIn } }, Name)) {
+        if ($u.BuiltIn -and -not $u.Enabled) { continue }   # contas internas desativadas (Convidado, WDAGUtility...)
+        $b = New-Object System.Windows.Controls.Border
+        $b.BorderThickness = '0,0,0,1'; $b.Padding = '0,8'
+        $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'BorderBrush')
+        $g = New-Object System.Windows.Controls.Grid
+        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = '*'
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto
+        $g.ColumnDefinitions.Add($c0); $g.ColumnDefinitions.Add($c1)
+        $info = New-WSStack
+        $title = $u.Name + $(if ($u.FullName -and $u.FullName -ne $u.Name) { "  ($($u.FullName))" })
+        [void]$info.Children.Add((New-WSText -Text $title -Size 13.5 -Weight SemiBold))
+        $tags = @($(if ($u.Admin) { "Administrador" } else { "Padr$([char]0x00E3)o" }))
+        if ($u.Microsoft) { $tags += "conta Microsoft" }
+        if ($u.Current) { $tags += "em uso agora" }
+        if (-not $u.Enabled) { $tags += "desativada" }
+        if ($u.LastLogon) { $tags += "$([char]0x00FA)ltimo acesso $($u.LastLogon)" }
+        if ($u.ProfilePath) { $tags += $u.ProfilePath }
+        [void]$info.Children.Add((New-WSText -Text ($tags -join "  $([char]0x00B7)  ") -Size 11.5 -Brush SubTextBrush -Wrap))
+        [System.Windows.Controls.Grid]::SetColumn($info, 0)
+        [void]$g.Children.Add($info)
+        $btns = New-WSStack -Orientation Horizontal
+        $btns.VerticalAlignment = 'Center'
+        [void]$btns.Children.Add((New-WSButton -Text "Renomear" -Icon 0xE8AC -Tag $u -Margin '0,0,6,0' -OnClick { Start-WSRenameUser -User $this.Tag }))
+        $adm = New-WSButton -Text $(if ($u.Admin) { "Tornar padr$([char]0x00E3)o" } else { "Tornar administrador" }) -Icon 0xE7EF -Tag $u -Margin '0,0,6,0' -OnClick { Start-WSToggleAdmin -User $this.Tag }
+        $adm.IsEnabled = -not $u.Current
+        [void]$btns.Children.Add($adm)
+        $rm = New-WSButton -Text "Remover" -Icon 0xE74D -Kind Danger -Tag $u -Margin '0' -OnClick { Start-WSRemoveUser -User $this.Tag }
+        $rm.IsEnabled = -not $u.Current -and -not $u.BuiltIn
+        if ($u.Current) { $rm.ToolTip = "N$([char]0x00E3)o d$([char]0x00E1) para remover a conta em uso" }
+        [void]$btns.Children.Add($rm)
+        [System.Windows.Controls.Grid]::SetColumn($btns, 1)
+        [void]$g.Children.Add($btns)
+        $b.Child = $g
+        [void]$list.Children.Add($b)
+    }
+}
+
+function Start-WSRenameUser {
+    param($User)
+    $new = Read-WSText -Title "Renomear usu$([char]0x00E1)rio" -Message "Novo nome de login de '$($User.Name)' (at$([char]0x00E9) 20 caracteres). A pasta $($User.ProfilePath) continua com o nome antigo; isso $([char]0x00E9) normal e n$([char]0x00E3)o atrapalha.$(if ($User.Microsoft) { "`n`nEsta $([char]0x00E9) uma conta Microsoft: o nome mostrado na tela de entrada vem da conta Microsoft (account.microsoft.com)." })" -Default $User.Name -Action "Continuar"
+    if ($null -eq $new) { return }
+    $new = $new.Trim()
+    $full = Read-WSText -Title "Renomear usu$([char]0x00E1)rio" -Message "Nome completo exibido na tela de entrada (pode ter espa$([char]0x00E7)os e acentos). Deixe igual ao login se preferir." -Default $(if ($User.FullName) { $User.FullName } else { $new }) -Action "Renomear"
+    if ($null -eq $full) { return }
+    try {
+        [void](Rename-WSLocalUser -Name $User.Name -NewName $new -FullName $full.Trim())
+        Show-WSMessage -Message "Pronto. O novo nome aparece na tela de entrada depois de sair da conta ou reiniciar." -Title "Renomear usu$([char]0x00E1)rio" | Out-Null
+    } catch { Show-WSMessage -Message "N$([char]0x00E3)o foi poss$([char]0x00ED)vel renomear: $($_.Exception.Message)" -Title "Renomear usu$([char]0x00E1)rio" -Icon Warning | Out-Null }
+    Update-WSUserList
+}
+
+function Start-WSToggleAdmin {
+    param($User)
+    $to = -not $User.Admin
+    $msg = if ($to) { "Dar permiss$([char]0x00E3)o de administrador para '$($User.Name)'? Administradores podem instalar programas e mudar qualquer configura$([char]0x00E7)$([char]0x00E3)o." } else { "Tornar '$($User.Name)' um usu$([char]0x00E1)rio padr$([char]0x00E3)o (sem permiss$([char]0x00E3)o de administrador)?" }
+    if (-not (Confirm-WSAction -Message $msg -Title "Tipo de conta")) { return }
+    try { [void](Set-WSLocalUserAdmin -Name $User.Name -Admin $to) } catch { Show-WSMessage -Message $_.Exception.Message -Title "Tipo de conta" -Icon Warning | Out-Null }
+    Update-WSUserList
+}
+
+function Start-WSRemoveUser {
+    param($User)
+    $keep = Show-WSMessage -Message "Remover a conta '$($User.Name)'.`n`nApagar tamb$([char]0x00E9)m a pasta do usu$([char]0x00E1)rio ($($User.ProfilePath)) com documentos, $([char]0x00E1)rea de trabalho, downloads e fotos?`n`nSim = apaga a conta E os arquivos`nN$([char]0x00E3)o = apaga s$([char]0x00F3) a conta e mant$([char]0x00E9)m a pasta`nCancelar = n$([char]0x00E3)o faz nada" -Title "Remover usu$([char]0x00E1)rio" -Buttons YesNoCancel -Icon Warning
+    if ($keep -eq 'Cancel' -or $keep -eq 'None') { return }
+    $del = ($keep -eq 'Yes')
+    $what = if ($del) { "a conta e TODOS os arquivos da pasta $($User.ProfilePath)" } else { "a conta (a pasta $($User.ProfilePath) fica)" }
+    if (-not (Confirm-WSTyped -Title "Remover usu$([char]0x00E1)rio" -Message "Isso apaga $what. N$([char]0x00E3)o d$([char]0x00E1) para desfazer.`n`nDigite o nome do usu$([char]0x00E1)rio para confirmar:" -Expected $User.Name -Action "Remover")) { return }
+    Start-WSJob -Name "Removendo o usu$([char]0x00E1)rio $($User.Name)" -Arguments @{ N = $User.Name; D = $del } -ScriptBlock { param($N, $D) Remove-WSLocalUser -Name $N -DeleteProfile:$D } -OnComplete { Update-WSUserList } | Out-Null
+}
+
+function Show-WSNewUserDialog {
+    $w = New-Object System.Windows.Window
+    $w.Title = "Adicionar usu$([char]0x00E1)rio"; $w.Owner = $sync.Form; $w.WindowStartupLocation = 'CenterOwner'
+    $w.SizeToContent = 'Height'; $w.Width = 520; $w.ResizeMode = 'NoResize'
+    $w.Resources.MergedDictionaries.Add($sync.Form.Resources)
+    $w.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'BgBrush')
+    $s = New-WSStack -Margin '20'
+    $mk = {
+        param($label, $ctl)
+        [void]$s.Children.Add((New-WSText -Text $label -Size 12.5 -Margin '0,0,0,4'))
+        $ctl.Padding = '6,4'; $ctl.Margin = '0,0,0,12'; $ctl.FontSize = 13
+        [void]$s.Children.Add($ctl)
+    }
+    $name = New-Object System.Windows.Controls.TextBox; & $mk "Nome de login (at$([char]0x00E9) 20 caracteres, sem espa$([char]0x00E7)os de prefer$([char]0x00EA)ncia)" $name
+    $full = New-Object System.Windows.Controls.TextBox; & $mk "Nome completo (opcional, aparece na tela de entrada)" $full
+    $pw1 = New-Object System.Windows.Controls.PasswordBox; & $mk "Senha (deixe em branco para entrar sem senha)" $pw1
+    $pw2 = New-Object System.Windows.Controls.PasswordBox; & $mk "Repita a senha" $pw2
+    $adm = New-Object System.Windows.Controls.CheckBox
+    $adm.Content = "Administrador (pode instalar programas e mudar configura$([char]0x00E7)$([char]0x00F5)es)"; $adm.Margin = '0,0,0,14'
+    $adm.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')
+    [void]$s.Children.Add($adm)
+    $err = New-WSText -Text "" -Size 12 -Brush DangerBrush -Wrap -Margin '0,0,0,8'
+    [void]$s.Children.Add($err)
+    $row = New-WSStack -Orientation Horizontal
+    $row.HorizontalAlignment = 'Right'
+    $script:WSNewUser = $null
+    [void]$row.Children.Add((New-WSButton -Text "Criar usu$([char]0x00E1)rio" -Kind Primary -Tag @{ W = $w; N = $name; F = $full; P1 = $pw1; P2 = $pw2; A = $adm; E = $err } -OnClick {
+                $t = $this.Tag
+                $n = $t.N.Text.Trim()
+                $e = Test-WSUserName $n
+                if (-not $e -and $t.P1.Password -ne $t.P2.Password) { $e = "As senhas n$([char]0x00E3)o s$([char]0x00E3)o iguais." }
+                if ($e) { $t.E.Text = $e; return }
+                $script:WSNewUser = @{ Name = $n; FullName = $t.F.Text.Trim(); Password = $t.P1.Password; Admin = [bool]$t.A.IsChecked }
+                $t.W.Close()
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Cancelar" -Tag $w -OnClick { $this.Tag.Close() }))
+    [void]$s.Children.Add($row)
+    $w.Content = $s
+    [void]$w.ShowDialog()
+    $u = $script:WSNewUser
+    if (-not $u) { return }
+    try {
+        [void](New-WSLocalUser -Name $u.Name -FullName $u.FullName -Password $u.Password -Admin:$u.Admin)
+        Show-WSMessage -Message "Usu$([char]0x00E1)rio '$($u.Name)' criado. Ele aparece na tela de entrada; a pasta dele $([char]0x00E9) criada no primeiro acesso." -Title "Adicionar usu$([char]0x00E1)rio" | Out-Null
+    } catch { Show-WSMessage -Message "N$([char]0x00E3)o foi poss$([char]0x00ED)vel criar: $($_.Exception.Message)" -Title "Adicionar usu$([char]0x00E1)rio" -Icon Warning | Out-Null }
+    Update-WSUserList
+}
+
+#endregion
+
 #region Window.ps1
 # ============================================================================
 #  Janela principal: navegacao, pesquisa, registro e temporizador
@@ -9823,7 +10206,7 @@ $WSPages = [ordered]@{
     Hardware  = @{ Nav = 'NavHardware'; Title = "Hardware"; Subtitle = "Sa$([char]0x00FA)de dos discos, processador, mem$([char]0x00F3)ria, placa-m$([char]0x00E3)e, v$([char]0x00ED)deo e teste de mem$([char]0x00F3)ria"; Build = 'Build-WSHardwarePage'; Search = $false }
     Network   = @{ Nav = 'NavNetwork'; Title = "Rede e energia"; Subtitle = "DNS, ferramentas de rede e planos de energia"; Build = 'Build-WSNetworkPage'; Search = $false }
     Iso       = @{ Nav = 'NavIso'; Title = "ISO personalizada"; Subtitle = "Crie uma instala$([char]0x00E7)$([char]0x00E3)o do Windows mais leve, sem bloatware e sem exig$([char]0x00EA)ncias"; Build = 'Build-WSIsoPage'; Search = $false }
-    Settings  = @{ Nav = 'NavSettings'; Title = "Configura$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Prefer$([char]0x00EA)ncias do WINSPEED, backup das sele$([char]0x00E7)$([char]0x00F5)es e informa$([char]0x00E7)$([char]0x00F5)es"; Build = 'Build-WSSettingsPage'; Search = $false }
+    Settings  = @{ Nav = 'NavSettings'; Title = "Configura$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Prefer$([char]0x00EA)ncias do WINSPEED, atalho, usu$([char]0x00E1)rios do Windows, perfis e backup"; Build = 'Build-WSSettingsPage'; Search = $false }
 }
 
 # Como cada tela atualiza o que mostra depois que uma acao muda o PC

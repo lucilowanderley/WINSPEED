@@ -78,6 +78,54 @@ function Invoke-WSChocoPackage {
     return (@(0, 1641, 3010) -contains $process.ExitCode)
 }
 
+function Get-WSOfficeConfigXml {
+    <#
+    .SYNOPSIS
+        Configuracao da Ferramenta de Implantacao do Office: Microsoft 365 so em portugues (pt-br),
+        64 bits, sem Skype/Teams classico/OneDrive antigo (Groove).
+    #>
+    param([string]$Language = 'pt-br')
+    @"
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="Current">
+    <Product ID="O365ProPlusRetail">
+      <Language ID="$Language" />
+      <ExcludeApp ID="Groove" />
+      <ExcludeApp ID="Lync" />
+    </Product>
+  </Add>
+  <Updates Enabled="TRUE" Channel="Current" />
+  <Display Level="None" AcceptEULA="TRUE" />
+  <Property Name="FORCEAPPSHUTDOWN" Value="TRUE" />
+</Configuration>
+"@
+}
+
+function Install-WSOffice {
+    <#
+    .SYNOPSIS
+        Instala o Microsoft 365 so em portugues pela Ferramenta de Implantacao do Office (oficial).
+        O pacote do WinGet instala em ingles e o Windows passava a mostrar dois "Office".
+    #>
+    param([string]$Language = 'pt-br')
+    $ErrorActionPreference = 'Continue'
+    $dir = Join-Path $sync.dir 'office'
+    New-Item -Path $dir -ItemType Directory -Force | Out-Null
+    $setup = Join-Path $dir 'setup.exe'
+    Save-WSDownload -Url 'https://officecdn.microsoft.com/pr/wsus/setup.exe' -Path $setup
+    $sig = Get-AuthenticodeSignature -FilePath $setup
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
+        Remove-Item $setup -Force -ErrorAction SilentlyContinue
+        throw "A assinatura da Ferramenta de Implantação do Office não confere."
+    }
+    $cfg = Join-Path $dir 'office-pt-br.xml'
+    [IO.File]::WriteAllText($cfg, (Get-WSOfficeConfigXml -Language $Language), (New-Object System.Text.UTF8Encoding($false)))
+    Write-WSLog "Instalando o Microsoft 365 só em $Language (pode levar de 10 a 30 minutos)..."
+    $p = Start-Process -FilePath $setup -ArgumentList @('/configure', "`"$cfg`"") -WorkingDirectory $dir -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -ne 0) { Write-WSLog "A instalação do Office terminou com código $($p.ExitCode)." -Level WARN; return $false }
+    return $true
+}
+
 function Invoke-WSApps {
     <#
     .SYNOPSIS
@@ -108,7 +156,9 @@ function Invoke-WSApps {
         Write-WSLog "$verb $($app.name)..."
         $useChoco = ($Manager -eq 'choco') -and $app.choco -and ($app.choco -ne 'na')
         try {
-            if ($useChoco) {
+            if ($key -eq 'office' -and $Action -eq 'install') {
+                $result = Install-WSOffice
+            } elseif ($useChoco) {
                 $result = Invoke-WSChocoPackage -Action $Action -Id $app.choco
             } else {
                 $result = Invoke-WSWingetPackage -Action $Action -Id $app.winget

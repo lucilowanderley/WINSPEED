@@ -158,7 +158,7 @@ function Show-WSMessage {
     param(
         [string]$Message,
         [string]$Title = 'WINSPEED',
-        [ValidateSet('OK', 'OKCancel', 'YesNo')][string]$Buttons = 'OK',
+        [ValidateSet('OK', 'OKCancel', 'YesNo', 'YesNoCancel')][string]$Buttons = 'OK',
         [ValidateSet('None', 'Information', 'Warning', 'Error', 'Question')][string]$Icon = 'Information'
     )
     $owner = $sync.Form
