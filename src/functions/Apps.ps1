@@ -6,6 +6,106 @@ function Test-WSWinget {
     return [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
 }
 
+function Test-WSLowMemory {
+    <#
+    .SYNOPSIS
+        $true em PCs com 4 GB de RAM ou menos.
+    #>
+    if ($null -eq $sync.LowMemory) {
+        $bytes = try { [double](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { 0 }
+        $sync.LowMemory = ($bytes -gt 0 -and $bytes -le 4.2GB)
+    }
+    return [bool]$sync.LowMemory
+}
+
+function Get-WSReceivedBytes {
+    $total = 0L
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($n.OperationalStatus -eq 'Up' -and $n.NetworkInterfaceType -ne 'Loopback') { $total += $n.GetIPStatistics().BytesReceived }
+        }
+    } catch { }
+    return $total
+}
+
+function Invoke-WSPackageTool {
+    <#
+    .SYNOPSIS
+        Executa o WinGet/Chocolatey, mostra o tempo na barra de status e encerra o programa se ele travar.
+    .DESCRIPTION
+        Espera so o proprio programa. "Start-Process -Wait" espera tambem tudo o que o instalador
+        deixou aberto, e a tarefa nunca terminava.
+        Travado = por StallSeconds nao escreveu nada, nao baixou nada, quase nao usou o processador
+        e nao tem instalador aberto. Com um instalador aberto nunca e encerrado (ha o botao Cancelar).
+    .PARAMETER Yield
+        Leitura em segundo plano: desiste quando uma tarefa do usuario comeca, para nao disputar
+        memoria e o WinGet com a instalacao.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [int]$StallSeconds = 300,
+        [switch]$Yield
+    )
+    $out = Join-Path $env:TEMP ("winspeed-saida-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    $r = New-Object PSObject -Property @{ ExitCode = $null; Stalled = $false; Yielded = $false; Output = @() }
+    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $out
+    # Sem guardar o Handle, o PowerShell 5.1 perde o codigo de saida
+    [void]$p.Handle
+    $started = Get-Date
+    $lastChange = $started
+    $nextCheck = $started
+    $signature = ''
+    $baseText = [string]$sync.Status.Text
+    try {
+        while (-not $p.WaitForExit(1000)) {
+            $now = Get-Date
+            if ($Yield) {
+                if ($sync.Busy) { $r.Yielded = $true; break }
+            } else {
+                $elapsed = $now - $started
+                Set-WSStatus -Text ("{0} - {1}:{2:00}" -f $baseText, [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds) -Percent $sync.Status.Percent
+            }
+            if ($now -lt $nextCheck) { continue }
+            $nextCheck = $now.AddSeconds([Math]::Min(15, [Math]::Max(1, $StallSeconds / 4)))
+            $kids = @(Get-WSChildProcesses -ParentId $p.Id | Where-Object { $_.Name -ne 'conhost.exe' })
+            $cpu = try { $p.Refresh(); $p.TotalProcessorTime.TotalSeconds } catch { 0 }
+            $size = try { (Get-Item -LiteralPath $out -ErrorAction Stop).Length } catch { 0 }
+            $new = "{0}|{1}|{2}" -f $size, [Math]::Floor($cpu / 10), [Math]::Floor((Get-WSReceivedBytes) / 5MB)
+            if ($kids.Count -or $new -ne $signature) { $signature = $new; $lastChange = $now; continue }
+            if (($now - $lastChange).TotalSeconds -ge $StallSeconds) { $r.Stalled = $true; break }
+        }
+        if ($r.Stalled -or $r.Yielded) {
+            foreach ($k in @(Get-WSChildProcesses -ParentId $p.Id)) { Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue }
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            [void]$p.WaitForExit(10000)
+        } else {
+            $r.ExitCode = $p.ExitCode
+        }
+    } finally {
+        if (-not $Yield) { $sync.Status.Text = $baseText }
+        $r.Output = @(Get-Content -LiteralPath $out -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' })
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    }
+    return $r
+}
+
+function Write-WSPackageFailure {
+    param([string]$Tool, $Result)
+    if ($Result.Stalled) { Write-WSLog "O $Tool ficou parado, sem baixar nem instalar nada, e foi encerrado." -Level WARN; return }
+    Write-WSLog "O $Tool terminou com o código $($Result.ExitCode)." -Level WARN
+    foreach ($l in @($Result.Output | Select-Object -Last 4)) { Write-WSLog "  $l" -Level WARN }
+}
+
+function Wait-WSWingetScan {
+    <#
+    .SYNOPSIS
+        Espera a deteccao de apps em segundo plano soltar o WinGet (ela desiste em cerca de 1 segundo).
+    #>
+    $end = (Get-Date).AddSeconds(20)
+    while ($sync.WingetScan -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 300 }
+}
+
 function Install-WSWinget {
     param([switch]$Force)
     if (-not $Force -and (Test-WSWinget)) { return $true }
@@ -62,11 +162,19 @@ function Invoke-WSWingetPackage {
     }
     if ($Action -ne 'uninstall') { $arguments += '--accept-package-agreements' }
     $arguments += @('--accept-source-agreements', '--silent', '--disable-interactivity')
-    $process = Start-Process -FilePath 'winget.exe' -ArgumentList $arguments -NoNewWindow -Wait -PassThru
-    $code = $process.ExitCode
+    Wait-WSWingetScan
+    $r = Invoke-WSPackageTool -FilePath 'winget.exe' -Arguments $arguments
+    if ($r.ExitCode -eq -1978335231) {
+        # 0x8A150001 = erro interno: acontece quando outro WinGet esta aberto ao mesmo tempo
+        Write-WSLog "O WinGet estava em uso. Tentando de novo..."
+        Start-Sleep -Seconds 8
+        $r = Invoke-WSPackageTool -FilePath 'winget.exe' -Arguments $arguments
+    }
     # 0x8A15002B = nenhuma atualizacao disponivel / 0x8A150061 = ja instalado
     $okCodes = @(0, -1978335189, -1978335135, -1978335212)
-    return ($okCodes -contains $code)
+    if (-not $r.Stalled -and $okCodes -contains $r.ExitCode) { return $true }
+    Write-WSPackageFailure -Tool 'WinGet' -Result $r
+    return $false
 }
 
 function Invoke-WSChocoPackage {
@@ -74,8 +182,10 @@ function Invoke-WSChocoPackage {
         [ValidateSet('install', 'uninstall', 'upgrade')][string]$Action,
         [string]$Id
     )
-    $process = Start-Process -FilePath 'choco.exe' -ArgumentList @($Action, $Id, '-y', '--no-progress', '--limit-output') -NoNewWindow -Wait -PassThru
-    return (@(0, 1641, 3010) -contains $process.ExitCode)
+    $r = Invoke-WSPackageTool -FilePath 'choco.exe' -Arguments @($Action, $Id, '-y', '--no-progress', '--limit-output')
+    if (-not $r.Stalled -and @(0, 1641, 3010) -contains $r.ExitCode) { return $true }
+    Write-WSPackageFailure -Tool 'Chocolatey' -Result $r
+    return $false
 }
 
 function Get-WSOfficeConfigXml {
@@ -162,6 +272,11 @@ function Invoke-WSApps {
                 $result = Invoke-WSChocoPackage -Action $Action -Id $app.choco
             } else {
                 $result = Invoke-WSWingetPackage -Action $Action -Id $app.winget
+                # Plano B em PCs com pouca memoria, onde o WinGet pode travar ou falhar
+                if (-not $result -and $Action -eq 'install' -and $app.choco -and $app.choco -ne 'na' -and -not $sync.Cancelling -and (Test-WSLowMemory)) {
+                    Write-WSLog "Tentando instalar $($app.name) pelo Chocolatey..."
+                    if (Install-WSChoco) { $result = Invoke-WSChocoPackage -Action install -Id $app.choco }
+                }
             }
         } catch {
             $result = $false
@@ -185,12 +300,15 @@ function Update-WSAllApps {
     param([ValidateSet('winget', 'choco')][string]$Manager = 'winget')
     if ($Manager -eq 'choco') {
         if (-not (Install-WSChoco)) { return }
-        Start-Process -FilePath 'choco.exe' -ArgumentList @('upgrade', 'all', '-y', '--no-progress') -NoNewWindow -Wait
+        $r = Invoke-WSPackageTool -FilePath 'choco.exe' -Arguments @('upgrade', 'all', '-y', '--no-progress')
+        if ($r.Stalled -or @(0, 1641, 3010) -notcontains $r.ExitCode) { Write-WSPackageFailure -Tool 'Chocolatey' -Result $r }
         return
     }
     if (-not (Install-WSWinget)) { return }
     Write-WSLog "Atualizando todos os aplicativos com o WinGet..."
-    Start-Process -FilePath 'winget.exe' -ArgumentList @('upgrade', '--all', '--include-unknown', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity') -NoNewWindow -Wait
+    Wait-WSWingetScan
+    $r = Invoke-WSPackageTool -FilePath 'winget.exe' -Arguments @('upgrade', '--all', '--include-unknown', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity')
+    if ($r.Stalled -or $r.ExitCode -ne 0) { Write-WSPackageFailure -Tool 'WinGet' -Result $r }
 }
 
 function Get-WSInstalledApps {
@@ -198,9 +316,12 @@ function Get-WSInstalledApps {
     .SYNOPSIS
         Retorna as chaves (apps.json) dos aplicativos ja instalados, usando "winget export".
     #>
+    param([switch]$Yield)
     if (-not (Install-WSWinget)) { return @() }
     $file = Join-Path $env:TEMP ("winspeed-export-{0}.json" -f [guid]::NewGuid().ToString('N'))
-    Start-Process -FilePath 'winget.exe' -ArgumentList @('export', '-o', $file, '--accept-source-agreements', '--disable-interactivity') -NoNewWindow -Wait | Out-Null
+    $sync.WingetScan = $true
+    try { [void](Invoke-WSPackageTool -FilePath 'winget.exe' -Arguments @('export', '-o', "`"$file`"", '--accept-source-agreements', '--disable-interactivity') -Yield:$Yield) }
+    finally { $sync.WingetScan = $false }
     $ids = @{}
     if (Test-Path $file) {
         $data = Get-Content $file -Raw | ConvertFrom-Json
@@ -335,9 +456,12 @@ function Get-WSAppInventory {
     <#
     .SYNOPSIS
         Detecta os apps do catalogo instalados (WinGet + nome no registro) e lista os demais programas.
+    .PARAMETER Quick
+        So o registro do Windows, sem abrir o WinGet.
     #>
+    param([switch]$Quick)
     $catalog = @()
-    try { if (Test-WSWinget) { $catalog = @(Get-WSInstalledApps) } } catch { }
+    try { if (-not $Quick -and -not $sync.Busy -and (Test-WSWinget)) { $catalog = @(Get-WSInstalledApps -Yield) } } catch { }
     $programs = @(Get-WSInstalledPrograms)
     $names = @($programs | ForEach-Object { $_.Name.ToLowerInvariant() })
     $matched = @{}
