@@ -14814,6 +14814,41 @@ $sync.configs.tweaks = @'
       }
     ]
   },
+  "TweakPowerMenu": {
+    "name": "Menu de energia s\u00f3 com Bloquear, Desligar e Reiniciar",
+    "description": "Tira Suspender e Hibernar do bot\u00e3o de energia do menu Iniciar. A suspens\u00e3o autom\u00e1tica e o bot\u00e3o f\u00edsico do PC continuam funcionando.",
+    "category": "essencial",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+        "Name": "ShowSleepOption",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+        "Name": "ShowHibernateOption",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      },
+      {
+        "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+        "Name": "ShowLockOption",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\nInvoke-WSExplorerUpdate -action \"restart\""
+    ],
+    "undoScript": [
+      "Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\nInvoke-WSExplorerUpdate -action \"restart\""
+    ]
+  },
   "TweakWidget": {
     "name": "Remover Widgets",
     "description": "Remove o painel de Widgets (not\u00edcias e clima) da barra de tarefas.",
@@ -15719,7 +15754,7 @@ $sync.configs.tweaks = @'
       }
     ],
     "invokeScript": [
-      "Set-WSRegistry -Name EnablePrefetcher -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Type DWord -Value 3\n# Ao iniciar, o SysMain pode trocar o EnablePrefetcher conforme o disco: por isso ele nao entra na conferencia\nSet-WSService -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain -ErrorAction SilentlyContinue"
+      "Set-WSRegistry -Name EnablePrefetcher -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Type DWord -Value 3\n# Ao iniciar, o SysMain pode trocar ou apagar o EnablePrefetcher: por isso ele nao entra na conferencia\nSet-WSService -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain -ErrorAction SilentlyContinue"
     ]
   },
   "TweakDiskPower": {

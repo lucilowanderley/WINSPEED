@@ -552,6 +552,17 @@ Invoke-WSTweak -Key TweakBrowserAI -Undo
 $aiLeft = @($aiRegs | Where-Object { Test-WSRegistryEntry -Reg $_ })
 if ($aiLeft.Count) { $failures.Add("Desfazer IA dos navegadores deixou: $(@($aiLeft | ForEach-Object { $_.Name }) -join ', ')") }
 
+# Menu de energia: sem Suspender e Hibernar, com Bloquear; desfazer traz Suspender de volta
+$flyout = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings'
+Invoke-WSTweak -Key TweakPowerMenu
+$pmState = Get-WSTweakState -Key TweakPowerMenu
+$pm = Get-ItemProperty $flyout -ErrorAction SilentlyContinue
+Write-Host "Menu de energia: estado=$pmState Suspender=$($pm.ShowSleepOption) Hibernar=$($pm.ShowHibernateOption) Bloquear=$($pm.ShowLockOption)"
+if ($pmState -ne 'aplicado' -or $pm.ShowSleepOption -ne 0 -or $pm.ShowHibernateOption -ne 0 -or $pm.ShowLockOption -ne 1) { $failures.Add('Menu de energia nao aplicado') }
+Invoke-WSTweak -Key TweakPowerMenu -Undo
+$pm = Get-ItemProperty $flyout -ErrorAction SilentlyContinue
+if ($pm.ShowSleepOption -ne 1 -or $null -ne $pm.ShowHibernateOption) { $failures.Add('Desfazer menu de energia nao restaurou o padrao') }
+
 # Memoria, discos e janelas: aplica, confere e desfaz cada ajuste
 $desk = 'HKCU:\Control Panel\Desktop'
 $mask0 = (Get-ItemProperty $desk).UserPreferencesMask
