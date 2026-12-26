@@ -410,6 +410,7 @@
     "name": "Remover a IA dos navegadores",
     "description": "Desliga a IA embutida no Chrome (botão Peça ao Gemini, Modo IA, modelo local de vários GB), Edge (Copilot), Firefox (inclui a tradução de páginas, que usa IA) e Brave (Leo). Aplicado por política: aparece 'Gerenciado pela organização' no navegador. Feche e abra o navegador para valer. No Edge conectado a uma conta Microsoft pessoal, a Microsoft ignora parte dessas políticas e o botão do Copilot pode continuar. O Opera não tem política para isso: desligue em opera://settings/ai.",
     "category": "privacidade",
+    "novo": "2026-12-26",
     "registry": [
       {
         "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
@@ -1025,7 +1026,7 @@
   "TweakMenuDelay": {
     "name": "Menus e janelas mais rápidos",
     "description": "Reduz o atraso de abertura dos menus e o tempo de espera para fechar apps travados.",
-    "category": "jogos",
+    "category": "janelas",
     "registry": [
       {
         "Path": "HKCU:\\Control Panel\\Desktop",
@@ -1109,6 +1110,283 @@
         "Name": "StartupDelayInMSec",
         "Type": "DWord",
         "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemStoreApps": {
+    "name": "Bloquear apps da Store em segundo plano",
+    "description": "Libera memória fechando os apps da Microsoft Store que ficam rodando sem janela, para todos os usuários. Alarmes, e-mail e outros apps da Store podem parar de avisar quando estão fechados.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy",
+        "Name": "LetAppsRunInBackground",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemWidgets": {
+    "name": "Desligar os Widgets (sem remover)",
+    "description": "Impede o painel de Widgets de rodar, o que libera a memória usada por ele. Nada é desinstalado.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh",
+        "Name": "AllowNewsAndInterests",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemRestartApps": {
+    "name": "Não reabrir apps depois de reiniciar",
+    "description": "Impede o Windows de abrir de novo, no login, os apps que estavam abertos antes de reiniciar.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+        "Name": "RestartApps",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemKernel": {
+    "name": "Manter o núcleo do Windows na memória RAM",
+    "description": "Evita que partes do núcleo e dos drivers vão para o arquivo de paginação no disco. O ganho é pequeno. Só é aplicado em PCs com 16 GB de RAM ou mais, porque com pouca memória piora o desempenho. Vale depois de reiniciar.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "minRamGB": 16,
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
+        "Name": "DisablePagingExecutive",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakDiskLastAccess": {
+    "name": "Não gravar a data do último acesso (HD e SSD)",
+    "description": "O Windows deixa de gravar no disco a data em que cada arquivo foi aberto, o que reduz gravações. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsDisableLastAccessUpdate",
+        "Value": "2147483649",
+        "Type": "DWord",
+        "OriginalValue": "2147483650"
+      }
+    ]
+  },
+  "TweakDisk8dot3": {
+    "name": "Não criar nomes curtos de arquivos (HD e SSD)",
+    "description": "Deixa de criar o nome antigo no formato 8.3 (ARQUIV~1.TXT) fora do disco do sistema, o que acelera pastas com muitos arquivos. Só vale para arquivos novos. Programas muito antigos podem precisar desses nomes. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsDisable8dot3NameCreation",
+        "Value": "3",
+        "Type": "DWord",
+        "OriginalValue": "2"
+      }
+    ]
+  },
+  "TweakDiskNtfsMemory": {
+    "name": "Mais memória para o sistema de arquivos (HD e SSD)",
+    "description": "Reserva mais memória RAM para o NTFS. Ajuda quem abre e fecha muitos arquivos ao mesmo tempo. Só é aplicado em PCs com 8 GB de RAM ou mais. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "minRamGB": 8,
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsMemoryUsage",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakDiskDefaults": {
+    "name": "Garantir TRIM (SSD) e pré-carregamento (HD)",
+    "description": "Religa o TRIM, que mantém o SSD rápido, e o SysMain com o Prefetch, que aceleram a abertura de programas, principalmente no HD. Já é o padrão do Windows: serve para corrigir PCs em que outro otimizador desligou isso. Desfazer mantém tudo ligado.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "DisableDeleteNotification",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "service": [
+      {
+        "Name": "SysMain",
+        "StartupType": "Automatic",
+        "OriginalType": "Automatic"
+      }
+    ],
+    "invokeScript": [
+      "Set-WSRegistry -Name EnablePrefetcher -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Type DWord -Value 3\n# Ao iniciar, o SysMain pode trocar ou apagar o EnablePrefetcher: por isso ele nao entra na conferencia\nSet-WSService -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain -ErrorAction SilentlyContinue"
+    ]
+  },
+  "TweakDiskPower": {
+    "name": "Discos sempre prontos na tomada (HD e SSD)",
+    "description": "Impede o HD de parar de girar e desliga a economia de energia da conexão dos discos (SATA e PCI Express), evitando a travada ao acessar um disco parado. Vale para o plano de energia atual e só com o PC na tomada. Gasta um pouco mais de energia.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "invokeScript": [
+      "Set-WSDiskPower"
+    ],
+    "undoScript": [
+      "Set-WSDiskPower -Undo"
+    ]
+  },
+  "TweakDiskShortcutSearch": {
+    "name": "Não vasculhar o disco por atalhos quebrados",
+    "description": "Quando o destino de um atalho não existe mais, o Windows avisa na hora em vez de procurar o arquivo no disco inteiro. Faz mais diferença no HD.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "NoResolveSearch",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDiskFolderTip": {
+    "name": "Não calcular o tamanho da pasta ao passar o mouse",
+    "description": "O Explorador deixa de ler o conteúdo da pasta só para mostrar o tamanho na dica. Faz mais diferença no HD.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "FolderContentsInfoTip",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakWindowAnimations": {
+    "name": "Abrir janelas e menus sem animação",
+    "description": "Desliga só as animações de janelas, menus, dicas e barra de tarefas, para tudo aparecer na hora. Mantém sombras, miniaturas e transparência. Vale depois de sair da conta e entrar de novo.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop\\WindowMetrics",
+        "Name": "MinAnimate",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarAnimations",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "Set-WSUiAnimation -Enabled $false"
+    ],
+    "undoScript": [
+      "Set-WSUiAnimation -Enabled $true"
+    ]
+  },
+  "TweakMouseHover": {
+    "name": "Dicas e submenus mais rápidos ao passar o mouse",
+    "description": "Reduz de 400 para 100 milésimos de segundo a espera até o Windows reagir ao mouse parado sobre um item. Vale depois de sair da conta e entrar de novo.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseHoverTime",
+        "Value": "100",
+        "Type": "String",
+        "OriginalValue": "400"
+      }
+    ]
+  },
+  "TweakExplorerHome": {
+    "name": "Explorador sem recentes e arquivos da nuvem",
+    "description": "A página Início do Explorador deixa de carregar arquivos recentes, pastas frequentes e arquivos do Office.com, e abre mais rápido. As pastas fixadas continuam lá.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+        "Name": "ShowRecent",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+        "Name": "ShowFrequent",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+        "Name": "ShowCloudFilesInQuickAccess",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakExplorerPreload": {
+    "name": "Pré-carregar o Explorador de Arquivos",
+    "description": "Deixa o Explorador pronto em segundo plano para a janela abrir mais rápido, usando um pouco mais de memória. Só é aplicado em PCs com 8 GB de RAM ou mais. Funciona nas versões recentes do Windows 11 (25H2 em diante); nas outras não muda nada.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "minRamGB": 8,
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShouldPrelaunchFileExplorer",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakStartLocalSearch": {
+    "name": "Pesquisa do menu Iniciar só no PC",
+    "description": "O menu Iniciar deixa de buscar sugestões na internet, e os resultados do PC aparecem mais rápido. Tem prioridade sobre a opção Pesquisa Bing da tela Personalizar.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "Name": "DisableSearchBoxSuggestions",
+        "Value": "1",
+        "Type": "DWord",
         "OriginalValue": "<RemoveEntry>"
       }
     ]
@@ -1389,7 +1667,7 @@
       {
         "Path": "HKCU:\\Control Panel\\Desktop",
         "Name": "MenuShowDelay",
-        "Value": "200",
+        "Value": "50",
         "Type": "String",
         "OriginalValue": "400"
       },

@@ -24,12 +24,13 @@ foreach ($p in $apps.PSObject.Properties) {
 }
 
 # Ajustes e scripts
-$validCat = 'essencial', 'privacidade', 'jogos', 'avancado'
+$validCat = 'essencial', 'privacidade', 'jogos', 'memoria', 'discos', 'janelas', 'avancado'
 $allScripts = New-Object System.Collections.Generic.List[object]
 foreach ($p in $tweaks.PSObject.Properties) {
     $t = $p.Value
     if ($validCat -notcontains $t.category) { Fail "tweaks.$($p.Name): categoria invalida '$($t.category)'" }
     if (-not $t.registry -and -not $t.service -and -not $t.invokeScript -and -not $t.appx) { Fail "tweaks.$($p.Name): nao faz nada" }
+    if ($t.novo -and [string]$t.novo -notmatch '^\d{4}-\d{2}-\d{2}$') { Fail "tweaks.$($p.Name): campo 'novo' deve ser aaaa-MM-dd" }
     foreach ($r in @($t.registry)) {
         if (-not $r) { continue }
         foreach ($f in 'Path', 'Name', 'Type', 'Value', 'OriginalValue') { if ($null -eq $r.$f) { Fail "tweaks.$($p.Name): registro sem '$f'" } }
