@@ -259,6 +259,12 @@ function Invoke-WSWingetPackage {
     $arguments += @('--accept-source-agreements', '--silent', '--disable-interactivity')
     Wait-WSWingetScan
     $r = Invoke-WSPackageTool -FilePath 'winget.exe' -Arguments $arguments
+    if ($r.ExitCode -eq -1978335231) {
+        # 0x8A150001 = erro interno: acontece quando outro WinGet esta aberto ao mesmo tempo
+        Write-WSLog "O WinGet estava em uso. Tentando de novo..."
+        Start-Sleep -Seconds 8
+        $r = Invoke-WSPackageTool -FilePath 'winget.exe' -Arguments $arguments
+    }
     # 0x8A15002B = nenhuma atualizacao disponivel / 0x8A150061 = ja instalado
     $okCodes = @(0, -1978335189, -1978335135, -1978335212)
     if (-not $r.Stalled -and $okCodes -contains $r.ExitCode) { return $true }
