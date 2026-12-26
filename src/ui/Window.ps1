@@ -10,6 +10,7 @@ $WSPages = [ordered]@{
     Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que vêm com o Windows e que você dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
     Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espaço apagando arquivos desnecessários"; Build = 'Build-WSCleanupPage'; Search = $false }
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicialização"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
+    Security  = @{ Nav = 'NavSecurity'; Title = "Segurança"; Subtitle = "Procura sinais de malware nos serviços do Windows (svchost)"; Build = 'Build-WSSecurityPage'; Search = $false; Novo = '2026-12-26' }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e painéis clássicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualizações"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
     Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e faça backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
@@ -311,6 +312,15 @@ function Initialize-WSWindow {
     # Navegacao
     foreach ($name in $WSPages.Keys) {
         $nav = $sync.UI[$WSPages[$name].Nav]
+        if (Test-WSNew $WSPages[$name].Novo) {
+            # Sem cor propria: o texto acompanha a cor do botao do menu
+            $label = New-Object System.Windows.Controls.TextBlock
+            $label.Text = $WSPages[$name].Title
+            $row = New-WSStack -Orientation Horizontal
+            [void]$row.Children.Add($label)
+            [void]$row.Children.Add((New-WSBadge -Text 'NOVO'))
+            $nav.Content = $row
+        }
         $nav.Add_Checked({
                 foreach ($k in $WSPages.Keys) {
                     if ($WSPages[$k].Nav -eq $this.Name) { Show-WSPage -Name $k; break }
