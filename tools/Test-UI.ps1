@@ -509,6 +509,18 @@ Invoke-WSTweak -Key TweakBrowserMemory -Undo
 $cp = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
 if ($null -ne $cp.MemorySaverModeSavings) { $failures.Add('Desfazer Chrome/Edge nao removeu a politica') }
 
+# IA dos navegadores: aplica todas as politicas e desfaz sem deixar nenhuma
+$aiRegs = @($sync.configs.tweaks.TweakBrowserAI.registry)
+Invoke-WSTweak -Key TweakBrowserAI
+$aiState = Get-WSTweakState -Key TweakBrowserAI
+$gemini = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).GeminiSettings
+$ffAi = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\AIControls\Default' -ErrorAction SilentlyContinue).Value
+Write-Host "IA dos navegadores: $($aiRegs.Count) politicas, estado=$aiState GeminiSettings=$gemini Firefox=$ffAi"
+if ($aiState -ne 'aplicado' -or $gemini -ne 1 -or $ffAi -ne 'blocked') { $failures.Add('Politicas de IA dos navegadores nao aplicadas') }
+Invoke-WSTweak -Key TweakBrowserAI -Undo
+$aiLeft = @($aiRegs | Where-Object { Test-WSRegistryEntry -Reg $_ })
+if ($aiLeft.Count) { $failures.Add("Desfazer IA dos navegadores deixou: $(@($aiLeft | ForEach-Object { $_.Name }) -join ', ')") }
+
 # DNS: Cloudflare + dominios internos (NRPT)
 try {
     $di = Get-WSIspDnsInfo

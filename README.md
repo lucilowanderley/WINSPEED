@@ -37,7 +37,7 @@ O iniciador baixa o `winspeed.ps1` da [release mais nova](https://github.com/luc
 |---|---|
 | **Início** | **Check-up de saúde** com nota de 0 a 100 (RAM, tempo ligado, espaço em disco, temporários, inicialização, antivírus, firewall, drivers, reinício pendente e privacidade) e botão para resolver cada ponto, resumo do PC e **otimização rápida com um clique** |
 | **Instalar apps** | 269 programas em 10 categorias, com pesquisa, filtros, detecção dos já instalados, instalar, desinstalar e atualizar tudo (WinGet ou Chocolatey) |
-| **Ajustes** | 56 ajustes em 4 grupos (essenciais, privacidade, desempenho e jogos, avançados), perfis prontos (Recomendado, Mínimo, Jogos, Privacidade, Avançado) e opção de desfazer |
+| **Ajustes** | 58 ajustes em 4 grupos (essenciais, privacidade, desempenho e jogos, avançados), perfis prontos (Recomendado, Mínimo, Jogos, Privacidade, Avançado) e opção de desfazer |
 | **Personalizar** | 29 preferências aplicadas na hora: tema escuro, extensões de arquivos, barra de tarefas, segundos no relógio, aceleração do mouse, Bing no Iniciar, MPO e mais |
 | **Remover bloatware** | 34 apps nativos (Copilot, Xbox, Notícias, Clima, Teams...) com status de instalado e opção de reinstalar |
 | **Limpeza** | 18 tipos de arquivos com o tamanho calculado antes de apagar: temporários, lixeira, cache do Windows Update, miniaturas, shaders de jogos, cache de navegadores, Windows.old, WinSxS |
@@ -58,7 +58,7 @@ O iniciador baixa o `winspeed.ps1` da [release mais nova](https://github.com/luc
 - **Gerenciador de inicialização**
 - **Central de drivers**: problemas, atualizações, backup e restauração
 - **Botão Reiniciar** sempre à mão (reiniciar, abrir a BIOS/UEFI, opções avançadas de inicialização ou desligar), com aviso quando há reinício pendente
-- 16 ajustes extras de **privacidade** e **jogos** (Game DVR, otimizações de tela cheia, prioridade de GPU/CPU para jogos, HAGS, ID de publicidade, anúncios da tela de bloqueio, Recall, Copilot...)
+- 17 ajustes extras de **privacidade** e **jogos** (Game DVR, otimizações de tela cheia, prioridade de GPU/CPU para jogos, HAGS, ID de publicidade, anúncios da tela de bloqueio, Recall, Copilot, IA do Chrome, Edge, Firefox e Brave...)
 - Teste de velocidade dos servidores DNS, com escolha automática do mais rápido
 - Apps populares no Brasil: Firefox em português, Spotify, Deezer, Opera GX, CapCut, Canva, League of Legends (BR), Valorant (BR), Java (exigido por bancos e governo) e outros
 - Relógio sincronizado com os servidores do **NTP.br**
