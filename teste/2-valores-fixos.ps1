@@ -5597,20 +5597,55 @@ function Test-WSNew {
 }
 
 function Set-WSUiAnimation {
+    param([Parameter(Mandatory)][bool]$Enabled)
+    # Valores do Windows com e sem animacoes
+    $mask = if ($Enabled) { 158, 30, 7, 128, 18, 0, 0, 0 } else { 144, 0, 7, 128, 16, 0, 0, 0 }
+    Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name UserPreferencesMask -Type Binary -Value ([byte[]]$mask)
+}
+
+function Set-WSDiskPower {
     <#
     .SYNOPSIS
-        Liga ou desliga so os bits de animacao do UserPreferencesMask, sem mexer nos outros efeitos.
+        Desliga a economia de energia dos discos no plano atual (so na tomada). Guarda os valores
+        anteriores para o -Undo.
     #>
-    param([Parameter(Mandatory)][bool]$Enabled)
-    $path = 'HKCU:\Control Panel\Desktop'
-    $mask = [byte[]](Get-ItemProperty -Path $path -ErrorAction SilentlyContinue).UserPreferencesMask
-    if (-not $mask -or $mask.Count -lt 8) { $mask = [byte[]](0x9E, 0x1E, 0x07, 0x80, 0x12, 0, 0, 0) }
-    # Byte 0: menus, listas e rolagem. Byte 1: esmaecer menus, selecao e dicas. Byte 4: animacoes dentro das janelas
-    $bits = @{ 0 = 0x0E; 1 = 0x1E; 4 = 0x02 }
-    foreach ($i in $bits.Keys) {
-        if ($Enabled) { $mask[$i] = $mask[$i] -bor $bits[$i] } else { $mask[$i] = $mask[$i] -band (0xFF -bxor $bits[$i]) }
+    param([switch]$Undo)
+    $ErrorActionPreference = 'Continue'   # powercfg escreve no stderr
+    $store = 'HKCU:\Software\WINSPEED\DiskPower'
+    if ($Undo) {
+        if (-not (Test-Path $store)) { Write-WSLog "Energia dos discos: nada para desfazer."; return }
+        $key = Get-Item -LiteralPath $store
+        foreach ($name in @($key.GetValueNames())) {
+            $scheme, $sub, $setting = $name -split '\|'
+            powercfg.exe /setacvalueindex $scheme $sub $setting ($key.GetValue($name)) 2>&1 | Out-Null
+        }
+        Remove-Item -LiteralPath $store -Recurse -Force
+    } else {
+        if ("$(powercfg.exe /getactivescheme)" -notmatch '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
+            Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ler o plano de energia atual." -Level WARN
+            return
+        }
+        $scheme = $Matches[0]
+        if (-not (Test-Path $store)) { New-Item -Path $store -Force | Out-Null }
+        $disk = '0012ee47-9041-4b5d-9b77-535fba8b1442'
+        $settings = @(
+            @($disk, '6738e2c4-e8a5-4a42-b16a-e040e769756e'),   # desligar o disco apos (0 = nunca)
+            @($disk, '0b2d69d7-a2a1-449c-9680-f91c70521c60'),   # energia da conexao SATA/AHCI (0 = ativa)
+            @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5')   # PCI Express (0 = desligado)
+        )
+        foreach ($s in $settings) {
+            # /qh tambem mostra opcoes ocultas; os dois ultimos numeros sao tomada e bateria
+            $values = @([regex]::Matches((powercfg.exe /qh $scheme $s[0] $s[1] 2>&1 | Out-String), ':\s*0x([0-9a-fA-F]{8})\s') | ForEach-Object { $_.Groups[1].Value })
+            if ($values.Count -lt 2) { Write-WSLog "Energia dos discos: op$([char]0x00E7)$([char]0x00E3)o $($s[1]) n$([char]0x00E3)o existe neste PC."; continue }
+            $name = "$scheme|$($s[0])|$($s[1])"
+            if ($null -eq (Get-Item -LiteralPath $store).GetValue($name)) {
+                New-ItemProperty -LiteralPath $store -Name $name -Value ([Convert]::ToInt64($values[-2], 16)) -PropertyType QWord -Force | Out-Null
+            }
+            powercfg.exe /setacvalueindex $scheme $s[0] $s[1] 0 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-WSLog "O Windows recusou a op$([char]0x00E7)$([char]0x00E3)o de energia $($s[1])." -Level WARN }
+        }
     }
-    Set-ItemProperty -Path $path -Name UserPreferencesMask -Type Binary -Value $mask
+    powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
 }
 
 function Invoke-WSTweak {
@@ -16620,6 +16655,119 @@ $sync.configs.tweaks = @'
         "Value": "1",
         "Type": "DWord",
         "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakDiskLastAccess": {
+    "name": "N\u00e3o gravar a data do \u00faltimo acesso (HD e SSD)",
+    "description": "O Windows deixa de gravar no disco a data em que cada arquivo foi aberto, o que reduz grava\u00e7\u00f5es. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsDisableLastAccessUpdate",
+        "Value": "2147483649",
+        "Type": "DWord",
+        "OriginalValue": "2147483650"
+      }
+    ]
+  },
+  "TweakDisk8dot3": {
+    "name": "N\u00e3o criar nomes curtos de arquivos (HD e SSD)",
+    "description": "Deixa de criar o nome antigo no formato 8.3 (ARQUIV~1.TXT) fora do disco do sistema, o que acelera pastas com muitos arquivos. S\u00f3 vale para arquivos novos. Programas muito antigos podem precisar desses nomes. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsDisable8dot3NameCreation",
+        "Value": "3",
+        "Type": "DWord",
+        "OriginalValue": "2"
+      }
+    ]
+  },
+  "TweakDiskNtfsMemory": {
+    "name": "Mais mem\u00f3ria para o sistema de arquivos (HD e SSD)",
+    "description": "Reserva mais mem\u00f3ria RAM para o NTFS. Ajuda quem abre e fecha muitos arquivos ao mesmo tempo. S\u00f3 \u00e9 aplicado em PCs com 8 GB de RAM ou mais. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "minRamGB": 8,
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsMemoryUsage",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakDiskDefaults": {
+    "name": "Garantir TRIM (SSD) e pr\u00e9-carregamento (HD)",
+    "description": "Religa o TRIM, que mant\u00e9m o SSD r\u00e1pido, e o SysMain com o Prefetch, que aceleram a abertura de programas, principalmente no HD. J\u00e1 \u00e9 o padr\u00e3o do Windows: serve para corrigir PCs em que outro otimizador desligou isso. Desfazer mant\u00e9m tudo ligado.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "DisableDeleteNotification",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ],
+    "service": [
+      {
+        "Name": "SysMain",
+        "StartupType": "Automatic",
+        "OriginalType": "Automatic"
+      }
+    ],
+    "invokeScript": [
+      "Set-WSRegistry -Name EnablePrefetcher -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Type DWord -Value 3\n# Ao iniciar, o SysMain pode trocar ou apagar o EnablePrefetcher: por isso ele nao entra na conferencia\nSet-WSService -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain -ErrorAction SilentlyContinue"
+    ]
+  },
+  "TweakDiskPower": {
+    "name": "Discos sempre prontos na tomada (HD e SSD)",
+    "description": "Impede o HD de parar de girar e desliga a economia de energia da conex\u00e3o dos discos (SATA e PCI Express), evitando a travada ao acessar um disco parado. Vale para o plano de energia atual e s\u00f3 com o PC na tomada. Gasta um pouco mais de energia.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "invokeScript": [
+      "Set-WSDiskPower"
+    ],
+    "undoScript": [
+      "Set-WSDiskPower -Undo"
+    ]
+  },
+  "TweakDiskShortcutSearch": {
+    "name": "N\u00e3o vasculhar o disco por atalhos quebrados",
+    "description": "Quando o destino de um atalho n\u00e3o existe mais, o Windows avisa na hora em vez de procurar o arquivo no disco inteiro. Faz mais diferen\u00e7a no HD.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "NoResolveSearch",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDiskFolderTip": {
+    "name": "N\u00e3o calcular o tamanho da pasta ao passar o mouse",
+    "description": "O Explorador deixa de ler o conte\u00fado da pasta s\u00f3 para mostrar o tamanho na dica. Faz mais diferen\u00e7a no HD.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "FolderContentsInfoTip",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
       }
     ]
   },
