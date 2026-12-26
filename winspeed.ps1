@@ -14723,6 +14723,7 @@ $sync.configs.tweaks = @'
     "name": "Menu de energia s\u00f3 com Bloquear, Desligar e Reiniciar",
     "description": "Tira Suspender e Hibernar do bot\u00e3o de energia do menu Iniciar. A suspens\u00e3o autom\u00e1tica e o bot\u00e3o f\u00edsico do PC continuam funcionando.",
     "category": "essencial",
+    "novo": "2026-12-26",
     "registry": [
       {
         "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",

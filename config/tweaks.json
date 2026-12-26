@@ -307,6 +307,7 @@
     "name": "Menu de energia só com Bloquear, Desligar e Reiniciar",
     "description": "Tira Suspender e Hibernar do botão de energia do menu Iniciar. A suspensão automática e o botão físico do PC continuam funcionando.",
     "category": "essencial",
+    "novo": "2026-12-26",
     "registry": [
       {
         "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
