@@ -77,18 +77,22 @@ function Test-WSNew {
 function Set-WSUiAnimation {
     <#
     .SYNOPSIS
-        Liga ou desliga so os bits de animacao do UserPreferencesMask, sem mexer nos outros efeitos.
+        Liga ou desliga as animacoes do Windows (UserPreferencesMask), sem mexer nos outros efeitos visuais.
     #>
     param([Parameter(Mandatory)][bool]$Enabled)
     $path = 'HKCU:\Control Panel\Desktop'
-    $mask = [byte[]](Get-ItemProperty -Path $path -ErrorAction SilentlyContinue).UserPreferencesMask
-    if (-not $mask -or $mask.Count -lt 8) { $mask = [byte[]](0x9E, 0x1E, 0x07, 0x80, 0x12, 0, 0, 0) }
-    # Byte 0: menus, listas e rolagem. Byte 1: esmaecer menus, selecao e dicas. Byte 4: animacoes dentro das janelas
-    $bits = @{ 0 = 0x0E; 1 = 0x1E; 4 = 0x02 }
-    foreach ($i in $bits.Keys) {
-        if ($Enabled) { $mask[$i] = $mask[$i] -bor $bits[$i] } else { $mask[$i] = $mask[$i] -band (0xFF -bxor $bits[$i]) }
+    $mask = (Get-ItemProperty -Path $path -ErrorAction SilentlyContinue).UserPreferencesMask
+    if ($mask.Count -lt 8) { $mask = 158, 30, 7, 128, 18, 0, 0, 0 }
+    if ($Enabled) {
+        $mask[0] = $mask[0] -bor 14     # menus, listas e rolagem
+        $mask[1] = $mask[1] -bor 30     # esmaecer menus, selecao e dicas
+        $mask[4] = $mask[4] -bor 2      # animacoes dentro das janelas
+    } else {
+        $mask[0] = $mask[0] -band 241
+        $mask[1] = $mask[1] -band 225
+        $mask[4] = $mask[4] -band 253
     }
-    Set-ItemProperty -Path $path -Name UserPreferencesMask -Type Binary -Value $mask
+    Set-ItemProperty -Path $path -Name UserPreferencesMask -Type Binary -Value ([byte[]]$mask)
 }
 
 function Set-WSDiskPower {
