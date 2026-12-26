@@ -19,6 +19,7 @@ $ids = @{}
 foreach ($p in $apps.PSObject.Properties) {
     $a = $p.Value
     foreach ($f in 'name', 'category', 'description', 'winget', 'link') { if (-not $a.$f) { Fail "apps.$($p.Name): campo '$f' vazio" } }
+    if ($a.novo -and [string]$a.novo -notmatch '^\d{4}-\d{2}-\d{2}$') { Fail "apps.$($p.Name): campo 'novo' deve ser aaaa-MM-dd" }
     if ($a.winget -and $ids.ContainsKey($a.winget)) { Fail "apps.$($p.Name): winget '$($a.winget)' repetido em $($ids[$a.winget])" }
     $ids[$a.winget] = $p.Name
 }

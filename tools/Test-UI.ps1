@@ -604,6 +604,27 @@ $expected = @(Get-WSItems $sync.configs.tweaks | Where-Object { Test-WSNew $_.Va
 Write-Host "Etiqueta NOVO: $($tagged.Count) de $($expected.Count)"
 if ($tagged.Count -ne $expected.Count) { $failures.Add('Etiqueta NOVO nao confere com o catalogo') }
 
+$appsNew = @(Get-WSItems $sync.configs.apps | Where-Object { Test-WSNew $_.Value.novo })
+$appsTagged = @($appsNew | Where-Object { $h = $sync.Controls['apps'][$_.Key].Parent; $h -is [System.Windows.Controls.Grid] -and $h.Children.Count -eq 2 -and $h.Children[1].Child.Text -eq 'NOVO' })
+Write-Host "Etiqueta NOVO nos apps: $($appsTagged.Count) de $($appsNew.Count)"
+if ($appsTagged.Count -ne $appsNew.Count) { $failures.Add('Etiqueta NOVO nos apps nao confere com o catalogo') }
+
+# Filtro da categoria Seguranca (o acento vem do catalogo, este arquivo e ASCII)
+$secName = $sync.configs.apps.bitwarden.category
+$secChip = @($sync.AppChips | Where-Object { $_.Tag -eq $secName })[0]
+if (-not $secChip) { $failures.Add('Filtro da categoria Seguranca nao existe') } else {
+    $sync.UI.NavApps.IsChecked = $true
+    $secChip.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+    Wait-UI 300
+    $secShown = @($sync.Filter['Apps'] | Where-Object { $_.Container.Visibility -eq 'Visible' })
+    $secExpected = @(Get-WSItems $sync.configs.apps | Where-Object { $_.Value.category -eq $secName }).Count
+    Write-Host "Categoria Seguranca: $($secShown.Count) de $secExpected apps"
+    if ($secShown.Count -ne $secExpected -or @($secShown | Where-Object Category -ne $secName).Count) { $failures.Add('Filtro Seguranca mostrou os apps errados') }
+    Save-Shot '60-Apps-seguranca'
+    $sync.AppChips[0].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+    $sync.UI.NavHome.IsChecked = $true
+}
+
 # DNS: Cloudflare + dominios internos (NRPT)
 try {
     $di = Get-WSIspDnsInfo

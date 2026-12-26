@@ -442,7 +442,8 @@ function Build-WSAppsPage {
     param($Page)
     $sync.AppCategory = ''
     $sync.OnlySelected = $false
-    $categories = @("Navegadores", "Comunicação", "Utilitários", "Multimídia", "Documentos e escritório", "Jogos", "Desenvolvimento", "Ferramentas Microsoft", "Ferramentas Pro", "Servidores e streaming")
+    $categories = @("Navegadores", "Comunicação", "Utilitários", "Multimídia", "Documentos e escritório", "Jogos", "Desenvolvimento", "Ferramentas Microsoft", "Ferramentas Pro", "Servidores e streaming", "Segurança")
+    $newCategories = @{ "Segurança" = '2026-12-26' }
     foreach ($item in Get-WSItems $sync.configs.apps) { if ($categories -notcontains $item.Value.category) { $categories += $item.Value.category } }
 
     # Filtros por categoria
@@ -452,6 +453,14 @@ function Build-WSAppsPage {
         $chip = New-Object System.Windows.Controls.Primitives.ToggleButton
         $chip.Style = $sync.Form.FindResource('Chip')
         $chip.Content = $cat
+        if (Test-WSNew $newCategories[$cat]) {
+            $label = New-WSStack -Orientation Horizontal
+            $text = New-Object System.Windows.Controls.TextBlock   # sem cor propria: acompanha a do filtro
+            $text.Text = $cat
+            [void]$label.Children.Add($text)
+            [void]$label.Children.Add((New-WSNewTag -Margin '8,0,0,0'))
+            $chip.Content = $label
+        }
         $chip.Tag = if ($cat -eq "Todas") { '' } else { $cat }
         $chip.IsChecked = ($cat -eq "Todas")
         $chip.Add_Click({
@@ -560,6 +569,18 @@ function Build-WSAppsPage {
         $titleRow.Children[0].MaxWidth = 150
         $titleRow.Children[0].TextWrapping = 'NoWrap'
         $titleRow.Children[0].TextTrimming = 'CharacterEllipsis'
+        if (Test-WSNew $app.novo) {
+            # Na borda de cima do cartao, para nao tirar espaco do nome e dos botoes
+            $tag = New-WSNewTag -Margin '0,-21,0,0'
+            $tag.HorizontalAlignment = 'Right'
+            $tag.VerticalAlignment = 'Top'
+            $tag.IsHitTestVisible = $false
+            $holder = New-Object System.Windows.Controls.Grid
+            $card.Child = $null
+            [void]$holder.Children.Add($cb)
+            [void]$holder.Children.Add($tag)
+            $card.Child = $holder
+        }
         [void]$groups[$app.category].Children.Add($card)
     }
     # Todos os outros programas do PC (aparece depois de Detectar instalados)

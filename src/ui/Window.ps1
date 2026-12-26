@@ -4,7 +4,7 @@
 
 $WSPages = [ordered]@{
     Home      = @{ Nav = 'NavHome'; Title = "Início"; Subtitle = "Visão geral do seu PC e otimizações com um clique"; Build = 'Build-WSHomePage'; Search = $false }
-    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 260 programas instalados em lote"; Build = 'Build-WSAppsPage'; Search = $true }
+    Apps      = @{ Nav = 'NavApps'; Title = "Instalar apps"; Subtitle = "Mais de 330 programas instalados em lote"; Build = 'Build-WSAppsPage'; Search = $true }
     Tweaks    = @{ Nav = 'NavTweaks'; Title = "Ajustes"; Subtitle = "Desempenho, privacidade e jogos (tudo reversível)"; Build = 'Build-WSTweaksPage'; Search = $true }
     Customize = @{ Nav = 'NavCustomize'; Title = "Personalizar"; Subtitle = "Preferências do Windows aplicadas na hora"; Build = 'Build-WSCustomizePage'; Search = $true }
     Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que vêm com o Windows e que você dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
