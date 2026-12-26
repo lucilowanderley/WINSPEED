@@ -53,6 +53,89 @@ function Invoke-WSScript {
     }
 }
 
+function Get-WSRamGB {
+    <#
+    .SYNOPSIS
+        Memoria RAM instalada em GB (soma dos pentes; sem essa informacao, a memoria visivel).
+    #>
+    $bytes = (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | Measure-Object Capacity -Sum).Sum
+    if (-not $bytes) { $bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory }
+    return [int][Math]::Round($bytes / 1GB)
+}
+
+function Test-WSNew {
+    <#
+    .SYNOPSIS
+        $true se a opcao foi adicionada ao WINSPEED ha 30 dias ou menos (campo "novo", aaaa-MM-dd).
+    #>
+    param([string]$Date, [datetime]$Today = (Get-Date))
+    if (-not $Date) { return $false }
+    $added = [datetime]::ParseExact($Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    return (($Today.Date - $added).TotalDays -le 30)
+}
+
+function Set-WSUiAnimation {
+    <#
+    .SYNOPSIS
+        Liga ou desliga so os bits de animacao do UserPreferencesMask, sem mexer nos outros efeitos.
+    #>
+    param([Parameter(Mandatory)][bool]$Enabled)
+    $path = 'HKCU:\Control Panel\Desktop'
+    $mask = [byte[]](Get-ItemProperty -Path $path -ErrorAction SilentlyContinue).UserPreferencesMask
+    if (-not $mask -or $mask.Count -lt 8) { $mask = [byte[]](0x9E, 0x1E, 0x07, 0x80, 0x12, 0, 0, 0) }
+    # Byte 0: menus, listas e rolagem. Byte 1: esmaecer menus, selecao e dicas. Byte 4: animacoes dentro das janelas
+    $bits = @{ 0 = 0x0E; 1 = 0x1E; 4 = 0x02 }
+    foreach ($i in $bits.Keys) {
+        if ($Enabled) { $mask[$i] = $mask[$i] -bor $bits[$i] } else { $mask[$i] = $mask[$i] -band (0xFF -bxor $bits[$i]) }
+    }
+    Set-ItemProperty -Path $path -Name UserPreferencesMask -Type Binary -Value $mask
+}
+
+function Set-WSDiskPower {
+    <#
+    .SYNOPSIS
+        Desliga a economia de energia dos discos no plano atual (so na tomada). Guarda os valores
+        anteriores para o -Undo.
+    #>
+    param([switch]$Undo)
+    $ErrorActionPreference = 'Continue'   # powercfg escreve no stderr
+    $store = 'HKCU:\Software\WINSPEED\DiskPower'
+    if ($Undo) {
+        if (-not (Test-Path $store)) { Write-WSLog "Energia dos discos: nada para desfazer."; return }
+        $key = Get-Item -LiteralPath $store
+        foreach ($name in @($key.GetValueNames())) {
+            $scheme, $sub, $setting = $name -split '\|'
+            powercfg.exe /setacvalueindex $scheme $sub $setting ($key.GetValue($name)) 2>&1 | Out-Null
+        }
+        Remove-Item -LiteralPath $store -Recurse -Force
+    } else {
+        if ("$(powercfg.exe /getactivescheme)" -notmatch '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
+            Write-WSLog "Não foi possível ler o plano de energia atual." -Level WARN
+            return
+        }
+        $scheme = $Matches[0]
+        if (-not (Test-Path $store)) { New-Item -Path $store -Force | Out-Null }
+        $disk = '0012ee47-9041-4b5d-9b77-535fba8b1442'
+        $settings = @(
+            @($disk, '6738e2c4-e8a5-4a42-b16a-e040e769756e'),   # desligar o disco apos (0 = nunca)
+            @($disk, '0b2d69d7-a2a1-449c-9680-f91c70521c60'),   # energia da conexao SATA/AHCI (0 = ativa)
+            @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5')   # PCI Express (0 = desligado)
+        )
+        foreach ($s in $settings) {
+            # /qh tambem mostra opcoes ocultas; os dois ultimos numeros sao tomada e bateria
+            $values = @([regex]::Matches((powercfg.exe /qh $scheme $s[0] $s[1] 2>&1 | Out-String), ':\s*0x([0-9a-fA-F]{8})\s') | ForEach-Object { $_.Groups[1].Value })
+            if ($values.Count -lt 2) { Write-WSLog "Energia dos discos: opção $($s[1]) não existe neste PC."; continue }
+            $name = "$scheme|$($s[0])|$($s[1])"
+            if ($null -eq (Get-Item -LiteralPath $store).GetValue($name)) {
+                New-ItemProperty -LiteralPath $store -Name $name -Value ([Convert]::ToInt64($values[-2], 16)) -PropertyType QWord -Force | Out-Null
+            }
+            powercfg.exe /setacvalueindex $scheme $s[0] $s[1] 0 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-WSLog "O Windows recusou a opção de energia $($s[1])." -Level WARN }
+        }
+    }
+    powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
+}
+
 function Invoke-WSTweak {
     <#
     .SYNOPSIS
@@ -65,6 +148,11 @@ function Invoke-WSTweak {
     )
     $tweak = $sync.configs.$Source.$Key
     if (-not $tweak) { Write-WSLog "Ajuste desconhecido: $Key" -Level WARN; return }
+    if (-not $Undo -and $tweak.minRamGB -and (Get-WSRamGB) -lt [int]$tweak.minRamGB) {
+        Write-WSLog "Pulado: $($tweak.name) (este PC tem menos de $($tweak.minRamGB) GB de RAM)" -Level WARN
+        if ($null -ne $sync.SkippedTweaks) { [void]$sync.SkippedTweaks.Add([string]$tweak.name) }
+        return
+    }
     $action = if ($Undo) { 'Desfazendo' } else { 'Aplicando' }
     Write-WSLog "$action : $($tweak.name)"
 
@@ -105,6 +193,7 @@ function Invoke-WSTweaks {
     if (-not $Undo -and $keys -contains 'TweakRestorePoint') {
         $keys = @('TweakRestorePoint') + @($keys | Where-Object { $_ -ne 'TweakRestorePoint' })
     }
+    $sync.SkippedTweaks = New-Object System.Collections.ArrayList
     $i = 0
     foreach ($key in $keys) {
         $i++

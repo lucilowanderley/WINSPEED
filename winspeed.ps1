@@ -1,6 +1,6 @@
 <#
     WINSPEED - Otimizador do Windows em Portugues do Brasil
-    Versao: 26.12.20
+    Versao: 26.12.26
     https://github.com/lucilowanderley/WINSPEED
 
     Inspirado no WinUtil (Chris Titus Tech), licenca MIT.
@@ -14,7 +14,7 @@ param(
     [switch]$Run
 )
 
-$WSVersion = '26.12.20'
+$WSVersion = '26.12.26'
 $WSUrl = 'https://raw.githubusercontent.com/lucilowanderley/WINSPEED/main/winspeed.ps1'
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -5575,6 +5575,89 @@ function Invoke-WSScript {
     }
 }
 
+function Get-WSRamGB {
+    <#
+    .SYNOPSIS
+        Memoria RAM instalada em GB (soma dos pentes; sem essa informacao, a memoria visivel).
+    #>
+    $bytes = (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | Measure-Object Capacity -Sum).Sum
+    if (-not $bytes) { $bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory }
+    return [int][Math]::Round($bytes / 1GB)
+}
+
+function Test-WSNew {
+    <#
+    .SYNOPSIS
+        $true se a opcao foi adicionada ao WINSPEED ha 30 dias ou menos (campo "novo", aaaa-MM-dd).
+    #>
+    param([string]$Date, [datetime]$Today = (Get-Date))
+    if (-not $Date) { return $false }
+    $added = [datetime]::ParseExact($Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    return (($Today.Date - $added).TotalDays -le 30)
+}
+
+function Set-WSUiAnimation {
+    <#
+    .SYNOPSIS
+        Liga ou desliga so os bits de animacao do UserPreferencesMask, sem mexer nos outros efeitos.
+    #>
+    param([Parameter(Mandatory)][bool]$Enabled)
+    $path = 'HKCU:\Control Panel\Desktop'
+    $mask = [byte[]](Get-ItemProperty -Path $path -ErrorAction SilentlyContinue).UserPreferencesMask
+    if (-not $mask -or $mask.Count -lt 8) { $mask = [byte[]](0x9E, 0x1E, 0x07, 0x80, 0x12, 0, 0, 0) }
+    # Byte 0: menus, listas e rolagem. Byte 1: esmaecer menus, selecao e dicas. Byte 4: animacoes dentro das janelas
+    $bits = @{ 0 = 0x0E; 1 = 0x1E; 4 = 0x02 }
+    foreach ($i in $bits.Keys) {
+        if ($Enabled) { $mask[$i] = $mask[$i] -bor $bits[$i] } else { $mask[$i] = $mask[$i] -band (0xFF -bxor $bits[$i]) }
+    }
+    Set-ItemProperty -Path $path -Name UserPreferencesMask -Type Binary -Value $mask
+}
+
+function Set-WSDiskPower {
+    <#
+    .SYNOPSIS
+        Desliga a economia de energia dos discos no plano atual (so na tomada). Guarda os valores
+        anteriores para o -Undo.
+    #>
+    param([switch]$Undo)
+    $ErrorActionPreference = 'Continue'   # powercfg escreve no stderr
+    $store = 'HKCU:\Software\WINSPEED\DiskPower'
+    if ($Undo) {
+        if (-not (Test-Path $store)) { Write-WSLog "Energia dos discos: nada para desfazer."; return }
+        $key = Get-Item -LiteralPath $store
+        foreach ($name in @($key.GetValueNames())) {
+            $scheme, $sub, $setting = $name -split '\|'
+            powercfg.exe /setacvalueindex $scheme $sub $setting ($key.GetValue($name)) 2>&1 | Out-Null
+        }
+        Remove-Item -LiteralPath $store -Recurse -Force
+    } else {
+        if ("$(powercfg.exe /getactivescheme)" -notmatch '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
+            Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ler o plano de energia atual." -Level WARN
+            return
+        }
+        $scheme = $Matches[0]
+        if (-not (Test-Path $store)) { New-Item -Path $store -Force | Out-Null }
+        $disk = '0012ee47-9041-4b5d-9b77-535fba8b1442'
+        $settings = @(
+            @($disk, '6738e2c4-e8a5-4a42-b16a-e040e769756e'),   # desligar o disco apos (0 = nunca)
+            @($disk, '0b2d69d7-a2a1-449c-9680-f91c70521c60'),   # energia da conexao SATA/AHCI (0 = ativa)
+            @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5')   # PCI Express (0 = desligado)
+        )
+        foreach ($s in $settings) {
+            # /qh tambem mostra opcoes ocultas; os dois ultimos numeros sao tomada e bateria
+            $values = @([regex]::Matches((powercfg.exe /qh $scheme $s[0] $s[1] 2>&1 | Out-String), ':\s*0x([0-9a-fA-F]{8})\s') | ForEach-Object { $_.Groups[1].Value })
+            if ($values.Count -lt 2) { Write-WSLog "Energia dos discos: op$([char]0x00E7)$([char]0x00E3)o $($s[1]) n$([char]0x00E3)o existe neste PC."; continue }
+            $name = "$scheme|$($s[0])|$($s[1])"
+            if ($null -eq (Get-Item -LiteralPath $store).GetValue($name)) {
+                New-ItemProperty -LiteralPath $store -Name $name -Value ([Convert]::ToInt64($values[-2], 16)) -PropertyType QWord -Force | Out-Null
+            }
+            powercfg.exe /setacvalueindex $scheme $s[0] $s[1] 0 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-WSLog "O Windows recusou a op$([char]0x00E7)$([char]0x00E3)o de energia $($s[1])." -Level WARN }
+        }
+    }
+    powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
+}
+
 function Invoke-WSTweak {
     <#
     .SYNOPSIS
@@ -5587,6 +5670,11 @@ function Invoke-WSTweak {
     )
     $tweak = $sync.configs.$Source.$Key
     if (-not $tweak) { Write-WSLog "Ajuste desconhecido: $Key" -Level WARN; return }
+    if (-not $Undo -and $tweak.minRamGB -and (Get-WSRamGB) -lt [int]$tweak.minRamGB) {
+        Write-WSLog "Pulado: $($tweak.name) (este PC tem menos de $($tweak.minRamGB) GB de RAM)" -Level WARN
+        if ($null -ne $sync.SkippedTweaks) { [void]$sync.SkippedTweaks.Add([string]$tweak.name) }
+        return
+    }
     $action = if ($Undo) { 'Desfazendo' } else { 'Aplicando' }
     Write-WSLog "$action : $($tweak.name)"
 
@@ -5627,6 +5715,7 @@ function Invoke-WSTweaks {
     if (-not $Undo -and $keys -contains 'TweakRestorePoint') {
         $keys = @('TweakRestorePoint') + @($keys | Where-Object { $_ -ne 'TweakRestorePoint' })
     }
+    $sync.SkippedTweaks = New-Object System.Collections.ArrayList
     $i = 0
     foreach ($key in $keys) {
         $i++
@@ -7586,7 +7675,9 @@ function Build-WSTweaksPage {
             if ($answer -eq 'Yes') { $keys = @('TweakRestorePoint') + $keys }
         }
         Start-WSJob -Name "Aplicando $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys } -OnComplete {
-            Show-WSMessage -Message "Ajustes aplicados! Alguns s$([char]0x00F3) ter$([char]0x00E3)o efeito depois de reiniciar o computador." -Title "Ajustes" | Out-Null
+            $msg = "Ajustes aplicados! Alguns s$([char]0x00F3) ter$([char]0x00E3)o efeito depois de reiniciar o computador."
+            if (@($sync.SkippedTweaks).Count) { $msg += "`n`nN$([char]0x00E3)o aplicados, porque este PC tem pouca mem$([char]0x00F3)ria RAM para eles:`n  - " + (@($sync.SkippedTweaks) -join "`n  - ") }
+            Show-WSMessage -Message $msg -Title "Ajustes" | Out-Null
         } | Out-Null
     }
     [void]$actions.Children.Add($sync.UI.TweaksApplyButton)
@@ -7615,6 +7706,9 @@ function Build-WSTweaksPage {
         @{ Id = 'essencial'; Title = "Essenciais"; Sub = "Seguros para qualquer computador. Recomendados para todos."; Icon = 0xE73E; Brush = 'SuccessBrush' },
         @{ Id = 'privacidade'; Title = "Privacidade"; Sub = "Menos rastreamento, an$([char]0x00FA)ncios e coleta de dados."; Icon = 0xE72E; Brush = 'AccentBrush' },
         @{ Id = 'jogos'; Title = "Desempenho e jogos"; Sub = "Menos lat$([char]0x00EA)ncia e mais prioridade para jogos e programas pesados."; Icon = 0xE7FC; Brush = 'AccentBrush' },
+        @{ Id = 'memoria'; Title = "Mem$([char]0x00F3)ria"; Sub = "Menos programas ocupando a RAM sem voc$([char]0x00EA) usar."; Icon = 0xE950; Brush = 'AccentBrush' },
+        @{ Id = 'discos'; Title = "Discos (HD e SSD)"; Sub = "Menos leituras e grava$([char]0x00E7)$([char]0x00F5)es desnecess$([char]0x00E1)rias."; Icon = 0xEDA2; Brush = 'AccentBrush' },
+        @{ Id = 'janelas'; Title = "Janelas e menus"; Sub = "Janelas, menus e Explorador abrindo mais r$([char]0x00E1)pido."; Icon = 0xE737; Brush = 'AccentBrush' },
         @{ Id = 'avancado'; Title = "Avan$([char]0x00E7)ados"; Sub = "Use com cuidado: alguns ajustes removem componentes do Windows. Leia a descri$([char]0x00E7)$([char]0x00E3)o de cada um."; Icon = 0xE7BA; Brush = 'WarningBrush' }
     )
     foreach ($s in $sections) {
@@ -7622,7 +7716,8 @@ function Build-WSTweaksPage {
         $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
         foreach ($item in Get-WSItems $sync.configs.tweaks) {
             if ($item.Value.category -ne $s.Id) { continue }
-            $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
+            $badge = if (Test-WSNew $item.Value.novo) { 'NOVO' } else { '' }
+            $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Badge $badge -BadgeBrush AccentBrush -Page Tweaks
             $sync.Controls['tweaks'][$item.Key].Add_Click({ Update-WSTweakCount })
             [void]$grid.Children.Add($row)
         }
@@ -14791,6 +14886,7 @@ $sync.configs.tweaks = @'
     "name": "Remover a IA dos navegadores",
     "description": "Desliga a IA embutida no Chrome (bot\u00e3o Pe\u00e7a ao Gemini, Modo IA, modelo local de v\u00e1rios GB), Edge (Copilot), Firefox (inclui a tradu\u00e7\u00e3o de p\u00e1ginas, que usa IA) e Brave (Leo). Aplicado por pol\u00edtica: aparece 'Gerenciado pela organiza\u00e7\u00e3o' no navegador. Feche e abra o navegador para valer. No Edge conectado a uma conta Microsoft pessoal, a Microsoft ignora parte dessas pol\u00edticas e o bot\u00e3o do Copilot pode continuar. O Opera n\u00e3o tem pol\u00edtica para isso: desligue em opera://settings/ai.",
     "category": "privacidade",
+    "novo": "2026-12-26",
     "registry": [
       {
         "Path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
@@ -15406,7 +15502,7 @@ $sync.configs.tweaks = @'
   "TweakMenuDelay": {
     "name": "Menus e janelas mais r\u00e1pidos",
     "description": "Reduz o atraso de abertura dos menus e o tempo de espera para fechar apps travados.",
-    "category": "jogos",
+    "category": "janelas",
     "registry": [
       {
         "Path": "HKCU:\\Control Panel\\Desktop",
@@ -15490,6 +15586,283 @@ $sync.configs.tweaks = @'
         "Name": "StartupDelayInMSec",
         "Type": "DWord",
         "Value": "0",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemStoreApps": {
+    "name": "Bloquear apps da Store em segundo plano",
+    "description": "Libera mem\u00f3ria fechando os apps da Microsoft Store que ficam rodando sem janela, para todos os usu\u00e1rios. Alarmes, e-mail e outros apps da Store podem parar de avisar quando est\u00e3o fechados.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy",
+        "Name": "LetAppsRunInBackground",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemWidgets": {
+    "name": "Desligar os Widgets (sem remover)",
+    "description": "Impede o painel de Widgets de rodar, o que libera a mem\u00f3ria usada por ele. Nada \u00e9 desinstalado.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh",
+        "Name": "AllowNewsAndInterests",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemRestartApps": {
+    "name": "N\u00e3o reabrir apps depois de reiniciar",
+    "description": "Impede o Windows de abrir de novo, no login, os apps que estavam abertos antes de reiniciar.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+        "Name": "RestartApps",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakMemKernel": {
+    "name": "Manter o n\u00facleo do Windows na mem\u00f3ria RAM",
+    "description": "Evita que partes do n\u00facleo e dos drivers v\u00e3o para o arquivo de pagina\u00e7\u00e3o no disco. O ganho \u00e9 pequeno. S\u00f3 \u00e9 aplicado em PCs com 16 GB de RAM ou mais, porque com pouca mem\u00f3ria piora o desempenho. Vale depois de reiniciar.",
+    "category": "memoria",
+    "novo": "2026-12-26",
+    "minRamGB": 16,
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
+        "Name": "DisablePagingExecutive",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakDiskLastAccess": {
+    "name": "N\u00e3o gravar a data do \u00faltimo acesso (HD e SSD)",
+    "description": "O Windows deixa de gravar no disco a data em que cada arquivo foi aberto, o que reduz grava\u00e7\u00f5es. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsDisableLastAccessUpdate",
+        "Value": "2147483649",
+        "Type": "DWord",
+        "OriginalValue": "2147483650"
+      }
+    ]
+  },
+  "TweakDisk8dot3": {
+    "name": "N\u00e3o criar nomes curtos de arquivos (HD e SSD)",
+    "description": "Deixa de criar o nome antigo no formato 8.3 (ARQUIV~1.TXT) fora do disco do sistema, o que acelera pastas com muitos arquivos. S\u00f3 vale para arquivos novos. Programas muito antigos podem precisar desses nomes. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsDisable8dot3NameCreation",
+        "Value": "3",
+        "Type": "DWord",
+        "OriginalValue": "2"
+      }
+    ]
+  },
+  "TweakDiskNtfsMemory": {
+    "name": "Mais mem\u00f3ria para o sistema de arquivos (HD e SSD)",
+    "description": "Reserva mais mem\u00f3ria RAM para o NTFS. Ajuda quem abre e fecha muitos arquivos ao mesmo tempo. S\u00f3 \u00e9 aplicado em PCs com 8 GB de RAM ou mais. Vale depois de reiniciar.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "minRamGB": 8,
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "NtfsMemoryUsage",
+        "Value": "2",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      }
+    ]
+  },
+  "TweakDiskDefaults": {
+    "name": "Garantir TRIM (SSD) e pr\u00e9-carregamento (HD)",
+    "description": "Religa o TRIM, que mant\u00e9m o SSD r\u00e1pido, e o SysMain com o Prefetch, que aceleram a abertura de programas, principalmente no HD. J\u00e1 \u00e9 o padr\u00e3o do Windows: serve para corrigir PCs em que outro otimizador desligou isso. Desfazer mant\u00e9m tudo ligado.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "Name": "DisableDeleteNotification",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "0"
+      },
+      {
+        "Path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters",
+        "Name": "EnablePrefetcher",
+        "Value": "3",
+        "Type": "DWord",
+        "OriginalValue": "3"
+      }
+    ],
+    "invokeScript": [
+      "Set-WSService -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain -ErrorAction SilentlyContinue"
+    ]
+  },
+  "TweakDiskPower": {
+    "name": "Discos sempre prontos na tomada (HD e SSD)",
+    "description": "Impede o HD de parar de girar e desliga a economia de energia da conex\u00e3o dos discos (SATA e PCI Express), evitando a travada ao acessar um disco parado. Vale para o plano de energia atual e s\u00f3 com o PC na tomada. Gasta um pouco mais de energia.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "invokeScript": [
+      "Set-WSDiskPower"
+    ],
+    "undoScript": [
+      "Set-WSDiskPower -Undo"
+    ]
+  },
+  "TweakDiskShortcutSearch": {
+    "name": "N\u00e3o vasculhar o disco por atalhos quebrados",
+    "description": "Quando o destino de um atalho n\u00e3o existe mais, o Windows avisa na hora em vez de procurar o arquivo no disco inteiro. Faz mais diferen\u00e7a no HD.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "Name": "NoResolveSearch",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakDiskFolderTip": {
+    "name": "N\u00e3o calcular o tamanho da pasta ao passar o mouse",
+    "description": "O Explorador deixa de ler o conte\u00fado da pasta s\u00f3 para mostrar o tamanho na dica. Faz mais diferen\u00e7a no HD.",
+    "category": "discos",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "FolderContentsInfoTip",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakWindowAnimations": {
+    "name": "Abrir janelas e menus sem anima\u00e7\u00e3o",
+    "description": "Desliga s\u00f3 as anima\u00e7\u00f5es de janelas, menus, dicas e barra de tarefas, para tudo aparecer na hora. Mant\u00e9m sombras, miniaturas e transpar\u00eancia. Vale depois de sair da conta e entrar de novo.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Desktop\\WindowMetrics",
+        "Name": "MinAnimate",
+        "Value": "0",
+        "Type": "String",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "TaskbarAnimations",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ],
+    "invokeScript": [
+      "Set-WSUiAnimation -Enabled $false"
+    ],
+    "undoScript": [
+      "Set-WSUiAnimation -Enabled $true"
+    ]
+  },
+  "TweakMouseHover": {
+    "name": "Dicas e submenus mais r\u00e1pidos ao passar o mouse",
+    "description": "Reduz de 400 para 100 mil\u00e9simos de segundo a espera at\u00e9 o Windows reagir ao mouse parado sobre um item. Vale depois de sair da conta e entrar de novo.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Control Panel\\Mouse",
+        "Name": "MouseHoverTime",
+        "Value": "100",
+        "Type": "String",
+        "OriginalValue": "400"
+      }
+    ]
+  },
+  "TweakExplorerHome": {
+    "name": "Explorador sem recentes e arquivos da nuvem",
+    "description": "A p\u00e1gina In\u00edcio do Explorador deixa de carregar arquivos recentes, pastas frequentes e arquivos do Office.com, e abre mais r\u00e1pido. As pastas fixadas continuam l\u00e1.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+        "Name": "ShowRecent",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+        "Name": "ShowFrequent",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      },
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+        "Name": "ShowCloudFilesInQuickAccess",
+        "Value": "0",
+        "Type": "DWord",
+        "OriginalValue": "1"
+      }
+    ]
+  },
+  "TweakExplorerPreload": {
+    "name": "Pr\u00e9-carregar o Explorador de Arquivos",
+    "description": "Deixa o Explorador pronto em segundo plano para a janela abrir mais r\u00e1pido, usando um pouco mais de mem\u00f3ria. S\u00f3 \u00e9 aplicado em PCs com 8 GB de RAM ou mais. Funciona nas vers\u00f5es recentes do Windows 11 (25H2 em diante); nas outras n\u00e3o muda nada.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "minRamGB": 8,
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "Name": "ShouldPrelaunchFileExplorer",
+        "Value": "1",
+        "Type": "DWord",
+        "OriginalValue": "<RemoveEntry>"
+      }
+    ]
+  },
+  "TweakStartLocalSearch": {
+    "name": "Pesquisa do menu Iniciar s\u00f3 no PC",
+    "description": "O menu Iniciar deixa de buscar sugest\u00f5es na internet, e os resultados do PC aparecem mais r\u00e1pido. Tem prioridade sobre a op\u00e7\u00e3o Pesquisa Bing da tela Personalizar.",
+    "category": "janelas",
+    "novo": "2026-12-26",
+    "registry": [
+      {
+        "Path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "Name": "DisableSearchBoxSuggestions",
+        "Value": "1",
+        "Type": "DWord",
         "OriginalValue": "<RemoveEntry>"
       }
     ]
@@ -15770,7 +16143,7 @@ $sync.configs.tweaks = @'
       {
         "Path": "HKCU:\\Control Panel\\Desktop",
         "Name": "MenuShowDelay",
-        "Value": "200",
+        "Value": "50",
         "Type": "String",
         "OriginalValue": "400"
       },

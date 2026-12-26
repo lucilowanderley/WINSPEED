@@ -224,6 +224,11 @@ $tw[$k1].IsChecked = $false
 Restore-WSPageSelection -Name Tweaks
 if (-not $tw[$k1].IsChecked) { $failures.Add('Selecao salva nao foi restaurada') }
 Save-Shot '38-Ajustes-salvar'
+foreach ($shot in @(@('39-Ajustes-memoria-discos', 'TweakMemStoreApps'), @('40-Ajustes-janelas', 'TweakMenuDelay'))) {
+    $pos = $tw[$shot[1]].TransformToAncestor($sync.Pages['Tweaks'].Body).Transform((New-Object System.Windows.Point(0, 0)))
+    $sync.Pages['Tweaks'].Scroll.ScrollToVerticalOffset([Math]::Max(0, $pos.Y - 90))
+    Save-Shot $shot[0]
+}
 $sync.UI.NavHome.IsChecked = $true
 
 # Escanear o PC e salvar perfil (caixas de dialogo respondidas automaticamente)
@@ -546,6 +551,58 @@ if ($aiState -ne 'aplicado' -or $gemini -ne 1 -or $ffAi -ne 'blocked') { $failur
 Invoke-WSTweak -Key TweakBrowserAI -Undo
 $aiLeft = @($aiRegs | Where-Object { Test-WSRegistryEntry -Reg $_ })
 if ($aiLeft.Count) { $failures.Add("Desfazer IA dos navegadores deixou: $(@($aiLeft | ForEach-Object { $_.Name }) -join ', ')") }
+
+# Memoria, discos e janelas: aplica, confere e desfaz cada ajuste
+$desk = 'HKCU:\Control Panel\Desktop'
+$mask0 = (Get-ItemProperty $desk).UserPreferencesMask
+$ramReal = Get-WSRamGB
+Write-Host "RAM: $ramReal GB; padrao do NTFS: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' | Select-Object NtfsDisableLastAccessUpdate, NtfsDisable8dot3NameCreation, NtfsMemoryUsage, DisableDeleteNotification | Out-String).Trim())"
+if ($ramReal -lt 1) { $failures.Add('Get-WSRamGB nao leu a memoria') }
+$origRam = ${function:Get-WSRamGB}
+$sync.SkippedTweaks = New-Object System.Collections.ArrayList
+function Get-WSRamGB { 4 }
+Invoke-WSTweak -Key TweakMemKernel
+if ((Get-WSTweakState -Key TweakMemKernel) -ne 'nao' -or $sync.SkippedTweaks.Count -ne 1) { $failures.Add('Ajuste de 16 GB nao foi pulado em PC com 4 GB') }
+function Get-WSRamGB { 32 }
+foreach ($item in @(Get-WSItems $sync.configs.tweaks | Where-Object { $_.Value.category -in 'memoria', 'discos', 'janelas' })) {
+    Invoke-WSTweak -Key $item.Key
+    $on = Get-WSTweakState -Key $item.Key
+    if ($item.Key -eq 'TweakDiskPower') {
+        $pw = Get-Item 'HKCU:\Software\WINSPEED\DiskPower'
+        $saved = @($pw.GetValueNames() | ForEach-Object { [pscustomobject]@{ Id = $_ -split '\|'; Old = $pw.GetValue($_) } })
+        $read = { param($i) [Convert]::ToInt64(@([regex]::Matches((powercfg.exe /qh $i[0] $i[1] $i[2] | Out-String), ':\s*0x([0-9a-fA-F]{8})\s') | ForEach-Object { $_.Groups[1].Value })[-2], 16) }
+        Write-Host "Energia dos discos: $($saved.Count) opcoes, antes=$(@($saved.Old) -join ',')"
+        if (-not $saved.Count) { $failures.Add('Energia dos discos: nenhuma opcao lida') }
+        foreach ($s in $saved) { if ((& $read $s.Id) -ne 0) { $failures.Add("Energia dos discos nao aplicada: $($s.Id[2])") } }
+        Invoke-WSTweak -Key $item.Key -Undo
+        foreach ($s in $saved) { if ((& $read $s.Id) -ne $s.Old) { $failures.Add("Energia dos discos nao desfeita: $($s.Id[2])") } }
+        continue
+    }
+    if ($item.Key -eq 'TweakWindowAnimations') {
+        $m = (Get-ItemProperty $desk).UserPreferencesMask
+        Write-Host "UserPreferencesMask: $($mask0 -join ',') -> $($m -join ',')"
+        if (($m[0] -band 0x0E) -or ($m[1] -band 0x1E) -or ($m[4] -band 0x02)) { $failures.Add('Animacoes nao foram desligadas') }
+    }
+    Invoke-WSTweak -Key $item.Key -Undo
+    $bad = @(@($item.Value.registry) | Where-Object {
+            $now = (Get-ItemProperty -LiteralPath $_.Path -ErrorAction SilentlyContinue).($_.Name)
+            if ($_.OriginalValue -eq '<RemoveEntry>') { $null -ne $now } else { [string]$now -ne [string]$_.OriginalValue }
+        } | ForEach-Object Name)
+    Write-Host "$($item.Key): aplicado=$on$(if ($bad) { " NAO DESFEITO: $($bad -join ', ')" })"
+    if ($on -ne 'aplicado') { $failures.Add("$($item.Key) nao foi aplicado ($on)") }
+    if ($bad) { $failures.Add("$($item.Key) nao foi desfeito: $($bad -join ', ')") }
+}
+$m = (Get-ItemProperty $desk).UserPreferencesMask
+if (-not ($m[4] -band 0x02) -or -not ($m[0] -band 0x02)) { $failures.Add('Animacoes nao voltaram ao desfazer') }
+Set-ItemProperty -Path $desk -Name UserPreferencesMask -Type Binary -Value ([byte[]]$mask0)
+Set-Item function:Get-WSRamGB $origRam
+
+# Etiqueta NOVO: aparece por 30 dias
+if (-not (Test-WSNew '2026-12-26' ([datetime]'2027-01-25')) -or (Test-WSNew '2026-12-26' ([datetime]'2027-01-26')) -or (Test-WSNew '')) { $failures.Add('Test-WSNew errado') }
+$tagged = @($sync.Controls['tweaks'].Keys | Where-Object { @($sync.Controls['tweaks'][$_].Content.Children[0].Children | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Child.Text -eq 'NOVO' }).Count })
+$expected = @(Get-WSItems $sync.configs.tweaks | Where-Object { Test-WSNew $_.Value.novo })
+Write-Host "Etiqueta NOVO: $($tagged.Count) de $($expected.Count)"
+if ($tagged.Count -ne $expected.Count) { $failures.Add('Etiqueta NOVO nao confere com o catalogo') }
 
 # DNS: Cloudflare + dominios internos (NRPT)
 try {

@@ -674,7 +674,9 @@ function Build-WSTweaksPage {
             if ($answer -eq 'Yes') { $keys = @('TweakRestorePoint') + $keys }
         }
         Start-WSJob -Name "Aplicando $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys } -OnComplete {
-            Show-WSMessage -Message "Ajustes aplicados! Alguns só terão efeito depois de reiniciar o computador." -Title "Ajustes" | Out-Null
+            $msg = "Ajustes aplicados! Alguns só terão efeito depois de reiniciar o computador."
+            if (@($sync.SkippedTweaks).Count) { $msg += "`n`nNão aplicados, porque este PC tem pouca memória RAM para eles:`n  - " + (@($sync.SkippedTweaks) -join "`n  - ") }
+            Show-WSMessage -Message $msg -Title "Ajustes" | Out-Null
         } | Out-Null
     }
     [void]$actions.Children.Add($sync.UI.TweaksApplyButton)
@@ -703,6 +705,9 @@ function Build-WSTweaksPage {
         @{ Id = 'essencial'; Title = "Essenciais"; Sub = "Seguros para qualquer computador. Recomendados para todos."; Icon = 0xE73E; Brush = 'SuccessBrush' },
         @{ Id = 'privacidade'; Title = "Privacidade"; Sub = "Menos rastreamento, anúncios e coleta de dados."; Icon = 0xE72E; Brush = 'AccentBrush' },
         @{ Id = 'jogos'; Title = "Desempenho e jogos"; Sub = "Menos latência e mais prioridade para jogos e programas pesados."; Icon = 0xE7FC; Brush = 'AccentBrush' },
+        @{ Id = 'memoria'; Title = "Memória"; Sub = "Menos programas ocupando a RAM sem você usar."; Icon = 0xE950; Brush = 'AccentBrush' },
+        @{ Id = 'discos'; Title = "Discos (HD e SSD)"; Sub = "Menos leituras e gravações desnecessárias."; Icon = 0xEDA2; Brush = 'AccentBrush' },
+        @{ Id = 'janelas'; Title = "Janelas e menus"; Sub = "Janelas, menus e Explorador abrindo mais rápido."; Icon = 0xE737; Brush = 'AccentBrush' },
         @{ Id = 'avancado'; Title = "Avançados"; Sub = "Use com cuidado: alguns ajustes removem componentes do Windows. Leia a descrição de cada um."; Icon = 0xE7BA; Brush = 'WarningBrush' }
     )
     foreach ($s in $sections) {
@@ -710,7 +715,8 @@ function Build-WSTweaksPage {
         $grid = New-WSUniformGrid -Columns 2 -MinItemWidth 330
         foreach ($item in Get-WSItems $sync.configs.tweaks) {
             if ($item.Value.category -ne $s.Id) { continue }
-            $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Page Tweaks
+            $badge = if (Test-WSNew $item.Value.novo) { 'NOVO' } else { '' }
+            $row = New-WSCheckRow -Group tweaks -Key $item.Key -Title $item.Value.name -Description $item.Value.description -Badge $badge -BadgeBrush AccentBrush -Page Tweaks
             $sync.Controls['tweaks'][$item.Key].Add_Click({ Update-WSTweakCount })
             [void]$grid.Children.Add($row)
         }
