@@ -2101,7 +2101,7 @@ function Get-WSInstalledDrivers {
 function Find-WSDriverUpdates {
     <#
     .SYNOPSIS
-        Procura drivers novos no Windows Update (mesma fonte de "Atualiza??es opcionais").
+        Procura drivers novos no Windows Update (mesma fonte de "Atualizacoes opcionais").
     #>
     Write-WSLog "Procurando drivers no Windows Update. Isso pode levar alguns minutos..."
     $session = New-Object -ComObject Microsoft.Update.Session
@@ -2205,7 +2205,7 @@ function Restore-WSDrivers {
 function Update-WSDeviceScan {
     <#
     .SYNOPSIS
-        Procura alteracoes de hardware (como "Verificar se h? altera??es de hardware").
+        Procura alteracoes de hardware (como "Verificar se ha alteracoes de hardware").
     #>
     $ErrorActionPreference = 'Continue'
     & pnputil.exe /scan-devices 2>&1 | Out-Null
@@ -6135,7 +6135,7 @@ function Install-WSPcHealthCheck {
 function Start-WSWindowsUpgradeAssistant {
     <#
     .SYNOPSIS
-        Baixa o Assistente de Instala??o do Windows 11 (oficial da Microsoft) e abre.
+        Baixa o Assistente de Instalacao do Windows 11 (oficial da Microsoft) e abre.
         Instala antes a Verificacao de Integridade do PC, que o Assistente exige.
     #>
     $ErrorActionPreference = 'Continue'
