@@ -1533,7 +1533,7 @@ function Get-WSModuleText {
         Devolve o codigo de um modulo opcional (pasta modulos/ ao lado do script ou baixado do GitHub).
         Usado em jobs com: . ([scriptblock]::Create($Modulo))
     #>
-    param([Parameter(Mandatory)][ValidateSet('clone')][string]$Name)
+    param([Parameter(Mandatory)][ValidateSet('clone', 'svchost')][string]$Name)
     if (-not $sync.Modules) { $sync.Modules = @{} }
     if ($sync.Modules[$Name]) { return $sync.Modules[$Name] }
     $local = @()
@@ -10362,6 +10362,95 @@ function New-WSProfilesSection {
 
 #endregion
 
+#region Security.ps1
+# ============================================================================
+#  Tela Seguranca: analise do svchost.exe
+# ============================================================================
+
+function Build-WSSecurityPage {
+    param($Page)
+    $body = $Page.Body
+    $head = New-WSSectionHeader -Title "An$([char]0x00E1)lise do svchost" -Icon 0xEA18 -Subtitle "O svchost.exe $([char]0x00E9) o programa do Windows que roda os servi$([char]0x00E7)os, por isso $([char]0x00E9) normal ter dezenas abertos. Malwares costumam imitar o nome dele ou se esconder dentro dele."
+    if (Test-WSNew $WSPages.Security.Novo) { [void]$head.Children[0].Children.Add((New-WSBadge -Text 'NOVO')) }
+    [void]$body.Children.Add($head)
+    $card = New-WSStack
+    [void]$card.Children.Add((New-WSText -Wrap -Size 12.5 -Text "A an$([char]0x00E1)lise confere: pasta e assinatura de cada svchost aberto, quem o abriu, nomes parecidos (scvhost, svch0st...), a DLL de cada servi$([char]0x00E7)o e as DLLs carregadas agora. Ela s$([char]0x00F3) l$([char]0x00EA): n$([char]0x00E3)o encerra, n$([char]0x00E3)o apaga e n$([char]0x00E3)o envia nada."))
+    $actions = New-WSWrap -Margin '0,14,0,0'
+    $sync.UI.SvcHostRun = New-WSButton -Text "Analisar o svchost" -Icon 0xE721 -Kind Primary -OnClick { Start-WSSvcHostAnalysis }
+    [void]$actions.Children.Add($sync.UI.SvcHostRun)
+    $sync.UI.SvcHostCopy = New-WSButton -Text "Copiar relat$([char]0x00F3)rio" -Icon 0xE8C8 -OnClick {
+        try { [System.Windows.Clipboard]::SetText((Get-WSSvcHostReport -Result $sync.SvcHostResult)); Set-WSStatus -Text "Relat$([char]0x00F3)rio copiado" -Percent -2 }
+        catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel copiar o relat$([char]0x00F3)rio: $($_.Exception.Message)" -Level WARN }
+    }
+    $sync.UI.SvcHostCopy.Visibility = 'Collapsed'
+    [void]$actions.Children.Add($sync.UI.SvcHostCopy)
+    [void]$actions.Children.Add((New-WSButton -Text "Seguran$([char]0x00E7)a do Windows" -Icon 0xE72E -ToolTip "Abre o antiv$([char]0x00ED)rus do Windows para fazer uma verifica$([char]0x00E7)$([char]0x00E3)o completa" -OnClick { Start-Process 'windowsdefender:' }))
+    [void]$card.Children.Add($actions)
+    [void]$body.Children.Add((New-WSCard -Child $card))
+    $sync.UI.SvcHostResults = New-WSStack
+    [void]$body.Children.Add($sync.UI.SvcHostResults)
+    [void]$body.Children.Add((New-WSText -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,0' -Text "Esta an$([char]0x00E1)lise aponta sinais suspeitos e n$([char]0x00E3)o substitui o antiv$([char]0x00ED)rus."))
+}
+
+function Start-WSSvcHostAnalysis {
+    try { $mod = Get-WSModuleText -Name svchost } catch { Show-WSMessage -Message $_.Exception.Message -Title "An$([char]0x00E1)lise do svchost" -Icon Warning | Out-Null; return }
+    Start-WSJob -Name "Analisando o svchost" -Arguments @{ Modulo = $mod } -ScriptBlock { param($Modulo) . ([scriptblock]::Create($Modulo)); Get-WSSvcHostAnalysis } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['SvcHostAnalysis'] })[-1]
+        if ($r) { Show-WSSvcHostResult -Result $r }
+    } | Out-Null
+}
+
+function Show-WSSvcHostResult {
+    param($Result)
+    $sync.SvcHostResult = $Result
+    $sync.UI.SvcHostCopy.Visibility = 'Visible'
+    Set-WSButtonText $sync.UI.SvcHostRun "Analisar de novo"
+    $list = $sync.UI.SvcHostResults
+    $list.Children.Clear()
+
+    $title, $icon, $brush = switch ($Result.State) {
+        'bad' { "$($Result.Bad) item(ns) com forte sinal de malware", 0xE7BA, 'DangerBrush' }
+        'warn' { "$($Result.Warn) item(ns) para conferir", 0xE7BA, 'WarningBrush' }
+        default { "Nenhum sinal de malware no svchost", 0xE73E, 'SuccessBrush' }
+    }
+    $detail = "$($Result.Processes) processos, $($Result.Services) servi$([char]0x00E7)os e $($Result.Files) arquivos conferidos em $($Result.Time)."
+    if ($Result.Protected) { $detail += " $($Result.Protected) svchost s$([char]0x00E3)o protegidos pelo Windows: deles foi conferido o que o Windows deixa ver, sem a lista de DLLs carregadas." }
+    if ($Result.State -ne 'ok') { $detail += "`nN$([char]0x00E3)o apague nem encerre por conta pr$([char]0x00F3)pria: pesquise o arquivo no VirusTotal e fa$([char]0x00E7)a uma verifica$([char]0x00E7)$([char]0x00E3)o completa com o seu antiv$([char]0x00ED)rus." }
+    [void]$list.Children.Add((New-WSListRow -Icon $icon -IconBrush $brush -Title $title -Detail $detail))
+
+    $sections = @(
+        @{ State = 'bad'; Badge = "SUSPEITO"; Icon = 0xE7BA; Brush = 'DangerBrush' },
+        @{ State = 'warn'; Badge = "CONFERIR"; Icon = 0xE7BA; Brush = 'WarningBrush' },
+        @{ State = 'info'; Badge = "INFORMA$([char]0x00C7)$([char]0x00C3)O"; Icon = 0xE946; Brush = 'SubTextBrush' }
+    )
+    foreach ($s in $sections) {
+        foreach ($it in @($Result.Items | Where-Object State -eq $s.State)) {
+            $right = $null
+            if ($it.Sha256) {
+                $right = New-WSStack -Orientation Horizontal
+                [void]$right.Children.Add((New-WSButton -Text "Abrir pasta" -Icon 0xE838 -Margin '0,0,8,0' -Tag $it.Path -OnClick { Start-Process explorer.exe -ArgumentList "/select,`"$($this.Tag)`"" }))
+                [void]$right.Children.Add((New-WSButton -Text "VirusTotal" -Icon 0xE721 -Margin '0' -Tag $it.Sha256 -ToolTip "Pesquisa a identifica$([char]0x00E7)$([char]0x00E3)o (SHA-256) no site. O arquivo n$([char]0x00E3)o $([char]0x00E9) enviado." -OnClick { Start-Process "https://www.virustotal.com/gui/file/$($this.Tag)" }))
+            }
+            $text = if ($it.Path) { "$($it.Detail)`n$($it.Path)" } else { $it.Detail }
+            [void]$list.Children.Add((New-WSListRow -Icon $s.Icon -IconBrush $s.Brush -Title $it.Title -Detail $text -Badge $s.Badge -BadgeBrush $s.Brush -Right $right))
+        }
+    }
+}
+
+function Get-WSSvcHostReport {
+    param($Result)
+    $lines = @("WINSPEED - An$([char]0x00E1)lise do svchost em $($Result.Time)",
+        "$($Result.Processes) processos, $($Result.Services) servi$([char]0x00E7)os, $($Result.Files) arquivos. Suspeitos: $($Result.Bad). Para conferir: $($Result.Warn).", '')
+    foreach ($it in $Result.Items) {
+        $lines += "[$($it.State)] $($it.Title): $($it.Detail)"
+        if ($it.Path) { $lines += "    $($it.Path)" }
+        if ($it.Sha256) { $lines += "    SHA-256: $($it.Sha256)" }
+    }
+    return $lines -join "`r`n"
+}
+
+#endregion
+
 #region Users.ps1
 # ============================================================================
 #  Configuracoes: atalho na Area de Trabalho e usuarios do Windows
@@ -10548,6 +10637,7 @@ $WSPages = [ordered]@{
     Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que v$([char]0x00EA)m com o Windows e que voc$([char]0x00EA) dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
     Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espa$([char]0x00E7)o apagando arquivos desnecess$([char]0x00E1)rios"; Build = 'Build-WSCleanupPage'; Search = $false }
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicializa$([char]0x00E7)$([char]0x00E3)o"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
+    Security  = @{ Nav = 'NavSecurity'; Title = "Seguran$([char]0x00E7)a"; Subtitle = "Procura sinais de malware nos servi$([char]0x00E7)os do Windows (svchost)"; Build = 'Build-WSSecurityPage'; Search = $false; Novo = '2026-12-26' }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e pain$([char]0x00E9)is cl$([char]0x00E1)ssicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualiza$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
     Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e fa$([char]0x00E7)a backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
@@ -10849,6 +10939,15 @@ function Initialize-WSWindow {
     # Navegacao
     foreach ($name in $WSPages.Keys) {
         $nav = $sync.UI[$WSPages[$name].Nav]
+        if (Test-WSNew $WSPages[$name].Novo) {
+            # Sem cor propria: o texto acompanha a cor do botao do menu
+            $label = New-Object System.Windows.Controls.TextBlock
+            $label.Text = $WSPages[$name].Title
+            $row = New-WSStack -Orientation Horizontal
+            [void]$row.Children.Add($label)
+            [void]$row.Children.Add((New-WSBadge -Text 'NOVO'))
+            $nav.Content = $row
+        }
         $nav.Add_Checked({
                 foreach ($k in $WSPages.Keys) {
                     if ($WSPages[$k].Nav -eq $this.Name) { Show-WSPage -Name $k; break }
@@ -17191,6 +17290,7 @@ $inputXML = @'
                             <RadioButton x:Name="NavCleanup" Content="Limpeza" Tag="&#xEA99;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavStartup" Content="Inicializa&#xE7;&#xE3;o" Tag="&#xE7E8;" Style="{StaticResource NavButton}"/>
                             <TextBlock Text="SISTEMA" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavSecurity" Content="Seguran&#xE7;a" Tag="&#xEA18;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavUpdates" Content="Atualiza&#xE7;&#xF5;es" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavDrivers" Content="Drivers" Tag="&#xE772;" Style="{StaticResource NavButton}"/>

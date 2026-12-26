@@ -563,6 +563,7 @@
                             <RadioButton x:Name="NavCleanup" Content="Limpeza" Tag="&#xEA99;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavStartup" Content="Inicialização" Tag="&#xE7E8;" Style="{StaticResource NavButton}"/>
                             <TextBlock Text="SISTEMA" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavSecurity" Content="Segurança" Tag="&#xEA18;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavUpdates" Content="Atualizações" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavDrivers" Content="Drivers" Tag="&#xE772;" Style="{StaticResource NavButton}"/>

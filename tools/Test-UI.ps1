@@ -625,6 +625,29 @@ $expected = @(Get-WSItems $sync.configs.tweaks | Where-Object { Test-WSNew $_.Va
 Write-Host "Etiqueta NOVO: $($tagged.Count) de $($expected.Count)"
 if ($tagged.Count -ne $expected.Count) { $failures.Add('Etiqueta NOVO nao confere com o catalogo') }
 
+# Tela Seguranca: analise do svchost pela interface (a analise em si e testada no Test-Svchost.ps1)
+$sync.UI.NavSecurity.IsChecked = $true
+Wait-UI 300
+if (@($sync.UI.NavSecurity.Content.Children)[-1].Child.Text -ne 'NOVO') { $failures.Add('Menu Seguranca sem a etiqueta NOVO') }
+$sync.ScriptDir = $root
+Start-WSSvcHostAnalysis
+Wait-Jobs -TimeoutSeconds 300
+$sv = $sync.SvcHostResult
+if (-not $sv) { $failures.Add('Analise do svchost sem resultado') }
+else {
+    if ((Get-WSSvcHostReport -Result $sv) -notmatch "$($sv.Processes) processos") { $failures.Add('Relatorio do svchost errado') }
+    Save-Shot '47-Seguranca-svchost'
+    $sv.State = 'bad'; $sv.Bad = 1; $sv.Warn = 1
+    $sv.Items = @(
+        [pscustomobject]@{ State = 'bad'; Title = 'svchost.exe (processo 4321)'; Detail = "Exemplo de item suspeito."; Path = 'C:\Users\Teste\AppData\Local\Temp\svchost.exe'; Trust = 'unsigned'; Sha256 = ('A' * 64) },
+        [pscustomobject]@{ State = 'warn'; Title = 'exemplo.dll'; Detail = "Exemplo de item para conferir."; Path = 'C:\Windows\System32\exemplo.dll'; Trust = 'unsigned'; Sha256 = ('B' * 64) }
+    ) + @($sv.Items)
+    Show-WSSvcHostResult -Result $sv
+    if ($sync.UI.SvcHostResults.Children.Count -ne $sv.Items.Count + 1) { $failures.Add('Tela Seguranca nao mostrou todos os itens') }
+    Save-Shot '48-Seguranca-svchost-suspeito'
+}
+$sync.UI.NavHome.IsChecked = $true
+
 # DNS: Cloudflare + dominios internos (NRPT)
 try {
     $di = Get-WSIspDnsInfo
