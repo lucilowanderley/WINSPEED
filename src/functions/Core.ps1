@@ -278,7 +278,7 @@ function Get-WSModuleText {
         Devolve o codigo de um modulo opcional (pasta modulos/ ao lado do script ou baixado do GitHub).
         Usado em jobs com: . ([scriptblock]::Create($Modulo))
     #>
-    param([Parameter(Mandatory)][ValidateSet('clone')][string]$Name)
+    param([Parameter(Mandatory)][ValidateSet('clone', 'svchost', 'defender')][string]$Name)
     if (-not $sync.Modules) { $sync.Modules = @{} }
     if ($sync.Modules[$Name]) { return $sync.Modules[$Name] }
     $local = @()

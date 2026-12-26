@@ -1533,7 +1533,7 @@ function Get-WSModuleText {
         Devolve o codigo de um modulo opcional (pasta modulos/ ao lado do script ou baixado do GitHub).
         Usado em jobs com: . ([scriptblock]::Create($Modulo))
     #>
-    param([Parameter(Mandatory)][ValidateSet('clone')][string]$Name)
+    param([Parameter(Mandatory)][ValidateSet('clone', 'svchost', 'defender')][string]$Name)
     if (-not $sync.Modules) { $sync.Modules = @{} }
     if ($sync.Modules[$Name]) { return $sync.Modules[$Name] }
     $local = @()
@@ -7012,6 +7012,153 @@ function Read-WSText {
 
 #endregion
 
+#region Defender.ps1
+# ============================================================================
+#  Seguranca: exclusoes do Windows Defender
+#  O codigo que le e muda as exclusoes fica em modulos/defender.ps1 e so e
+#  baixado quando a pessoa clica em "Ver exclusoes" ou adiciona uma.
+# ============================================================================
+
+$WSExclusionLabels = @{
+    Path      = @{ Title = "Pastas e arquivos"; Icon = 0xE8B7 }
+    Process   = @{ Title = "Programas (os arquivos que eles abrem)"; Icon = 0xE7AC }
+    Extension = @{ Title = "Tipos de arquivo"; Icon = 0xE7C3 }
+}
+
+function New-WSDefenderSection {
+    param($Body)
+    $header = New-WSSectionHeader -Title "Exclus$([char]0x00F5)es do Windows Defender" -Subtitle "Veja, adicione e remova o que o antiv$([char]0x00ED)rus do Windows deixa de verificar. O WINSPEED n$([char]0x00E3)o cria nenhuma exclus$([char]0x00E3)o sozinho." -Icon 0xEA18
+    if (Test-WSNew '2026-12-26') { [void]$header.Children[0].Children.Add((New-WSBadge -Text "NOVO")) }
+    [void]$Body.Children.Add($header)
+    $card = New-WSCard
+    $st = New-WSStack
+    [void]$st.Children.Add((New-WSText -Text "O que estiver nesta lista n$([char]0x00E3)o $([char]0x00E9) verificado pelo Defender. Adicione s$([char]0x00F3) o que voc$([char]0x00EA) conhece e confia." -Size 12 -Brush WarningBrush -Wrap -Margin '0,0,0,10'))
+    $row = New-WSWrap
+    [void]$row.Children.Add((New-WSButton -Text "Ver exclus$([char]0x00F5)es" -Icon 0xE72C -Kind Primary -OnClick { Update-WSDefenderList }))
+    [void]$row.Children.Add((New-WSButton -Text "Adicionar pasta" -Icon 0xE8B7 -OnClick {
+                $v = Select-WSFolder -Description "Pasta que o Defender n$([char]0x00E3)o deve verificar"
+                if ($v) { Start-WSAddExclusion -Kind Path -Value $v }
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Adicionar arquivo" -Icon 0xE8A5 -OnClick {
+                $v = Select-WSOpenFile -Title "Arquivo que o Defender n$([char]0x00E3)o deve verificar"
+                if ($v) { Start-WSAddExclusion -Kind Path -Value $v }
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Adicionar programa" -Icon 0xE7AC -ToolTip "Os arquivos que o programa abrir deixam de ser verificados. O pr$([char]0x00F3)prio programa continua sendo." -OnClick {
+                $v = Select-WSOpenFile -Title "Programa cujos arquivos abertos n$([char]0x00E3)o devem ser verificados" -Filter "Programas (*.exe)|*.exe"
+                if ($v) { Start-WSAddExclusion -Kind Process -Value $v }
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Adicionar tipo de arquivo" -Icon 0xE7C3 -OnClick {
+                $v = Read-WSText -Title "Adicionar tipo de arquivo" -Message "Digite a extens$([char]0x00E3)o que o Defender n$([char]0x00E3)o deve verificar, como vhdx. Vale para todos os arquivos desse tipo, em qualquer pasta." -Action "Continuar"
+                if ($v) { Start-WSAddExclusion -Kind Extension -Value $v }
+            }))
+    [void]$row.Children.Add((New-WSButton -Text "Abrir Seguran$([char]0x00E7)a do Windows" -Icon 0xE8A7 -OnClick { Start-Process 'windowsdefender:' }))
+    [void]$st.Children.Add($row)
+    $sync.UI.DefenderList = New-WSStack -Margin '0,6,0,0'
+    [void]$st.Children.Add($sync.UI.DefenderList)
+    $card.Child = $st
+    [void]$Body.Children.Add($card)
+}
+
+function Update-WSDefenderList {
+    $list = $sync.UI.DefenderList
+    if (-not $list) { return }
+    $list.Children.Clear()
+    [void]$list.Children.Add((New-WSText -Text "Lendo as exclus$([char]0x00F5)es..." -Size 12 -Brush SubTextBrush))
+    $sync.DefenderError = $null
+    Start-WSJob -Name "Exclus$([char]0x00F5)es do Defender" -Background -ScriptBlock {
+        try {
+            . ([scriptblock]::Create((Get-WSModuleText -Name defender)))
+            Get-WSDefenderExclusions
+        } catch { $sync.DefenderError = $_.Exception.Message }
+    } -OnComplete { Show-WSDefenderList -State ($args[0] | Select-Object -First 1) } | Out-Null
+}
+
+function Show-WSDefenderList {
+    param($State)
+    $list = $sync.UI.DefenderList
+    $list.Children.Clear()
+    if (-not $State -or -not $State.Available) {
+        $why = if ($State) { $State.Message } else { "N$([char]0x00E3)o foi poss$([char]0x00ED)vel ler as exclus$([char]0x00F5)es. $($sync.DefenderError)" }
+        if ($State -and $State.OtherAV) { $why = "Quem protege este PC $([char]0x00E9) o $($State.OtherAV), e o Windows Defender est$([char]0x00E1) desligado. As exclus$([char]0x00F5)es precisam ser feitas no $($State.OtherAV)." }
+        [void]$list.Children.Add((New-WSText -Text $why -Size 12.5 -Brush WarningBrush -Wrap))
+        return
+    }
+    if ($State.OtherAV) {
+        [void]$list.Children.Add((New-WSText -Text "Quem protege este PC $([char]0x00E9) o $($State.OtherAV). As exclus$([char]0x00F5)es abaixo valem s$([char]0x00F3) para o Windows Defender; para o $($State.OtherAV), use as configura$([char]0x00E7)$([char]0x00F5)es dele." -Size 12.5 -Brush WarningBrush -Wrap -Margin '0,0,0,8'))
+    } elseif (-not $State.Active) {
+        [void]$list.Children.Add((New-WSText -Text "A prote$([char]0x00E7)$([char]0x00E3)o em tempo real do Defender est$([char]0x00E1) desligada neste PC." -Size 12.5 -Brush WarningBrush -Wrap -Margin '0,0,0,8'))
+    }
+    $items = @($State.Items)
+    if (-not $items.Count) {
+        [void]$list.Children.Add((New-WSText -Text "Nenhuma exclus$([char]0x00E3)o: o Defender verifica tudo." -Size 12.5 -Brush SuccessBrush -Wrap))
+        return
+    }
+    $risky = @($items | Where-Object { $_.Risk }).Count
+    if ($risky) {
+        [void]$list.Children.Add((New-WSText -Text "$(if ($risky -eq 1) { "1 exclus$([char]0x00E3)o arriscada" } else { "$risky exclus$([char]0x00F5)es arriscadas" }). V$([char]0x00ED)rus tamb$([char]0x00E9)m criam exclus$([char]0x00F5)es para n$([char]0x00E3)o serem encontrados: se voc$([char]0x00EA) n$([char]0x00E3)o reconhece alguma, remova." -Size 12.5 -Brush DangerBrush -Wrap -Margin '0,0,0,8'))
+    }
+    foreach ($kind in 'Path', 'Process', 'Extension') {
+        $group = @($items | Where-Object { $_.Kind -eq $kind })
+        if (-not $group.Count) { continue }
+        [void]$list.Children.Add((New-WSText -Text "$($WSExclusionLabels[$kind].Title) ($($group.Count))" -Size 13 -Weight SemiBold -Margin '0,8,0,6'))
+        foreach ($item in $group) {
+            $detail = @()
+            if ($item.Risk) { $detail += "Arriscada: $($item.Risk)." }
+            if ($item.Missing) { $detail += "N$([char]0x00E3)o existe mais neste PC." }
+            if ($item.Policy) { $detail += "Definida por uma pol$([char]0x00ED)tica deste computador; n$([char]0x00E3)o d$([char]0x00E1) para remover por aqui." }
+            $btn = New-WSButton -Text "Remover" -Icon 0xE74D -Kind Danger -Tag $item -OnClick { Start-WSRemoveExclusion -Item $this.Tag }
+            $btn.IsEnabled = -not $item.Policy
+            $title = if ($kind -eq 'Extension') { '.' + $item.Value.TrimStart('.') } else { $item.Value }
+            $p = @{ Icon = $WSExclusionLabels[$kind].Icon; Title = $title; Detail = ($detail -join ' '); Right = $btn }
+            if ($item.Risk) { $p.Badge = "ARRISCADA"; $p.BadgeBrush = 'DangerBrush'; $p.IconBrush = 'DangerBrush' }
+            [void]$list.Children.Add((New-WSListRow @p))
+        }
+    }
+}
+
+function Start-WSAddExclusion {
+    param([string]$Kind, [string]$Value)
+    try {
+        . ([scriptblock]::Create((Get-WSModuleText -Name defender)))
+    } catch { Show-WSMessage -Message $_.Exception.Message -Title "Exclus$([char]0x00F5)es do Defender" -Icon Warning | Out-Null; return }
+    $v = Format-WSExclusion -Kind $Kind -Value $Value
+    $problem = Test-WSExclusionValue -Kind $Kind -Value $v
+    if ($problem) { Show-WSMessage -Message $problem -Title "Exclus$([char]0x00F5)es do Defender" -Icon Warning | Out-Null; return }
+    $what = switch ($Kind) { 'Path' { $v } 'Process' { "os arquivos abertos por $v" } default { "todos os arquivos .$v" } }
+    $risk = Get-WSExclusionRisk -Kind $Kind -Value $v
+    if ($risk) {
+        $ok = Confirm-WSTyped -Title "Exclus$([char]0x00E3)o arriscada" -Message "O Defender deixaria de verificar $what.`n`nIsso $([char]0x00E9) arriscado: $risk. Se der, escolha algo mais espec$([char]0x00ED)fico." -Expected 'EXCLUIR' -Action "Adicionar mesmo assim"
+    } else {
+        $ok = Confirm-WSAction -Message "O Defender vai deixar de verificar $what.`n`nContinue s$([char]0x00F3) se voc$([char]0x00EA) confia nisso. Adicionar?" -Title "Exclus$([char]0x00F5)es do Defender"
+    }
+    if ($ok) { Start-WSExclusionJob -Action Add -Kind $Kind -Value $v }
+}
+
+function Start-WSRemoveExclusion {
+    param($Item)
+    if (-not (Confirm-WSAction -Message "Remover a exclus$([char]0x00E3)o de $($Item.Value)?`n`nO arquivo ou pasta n$([char]0x00E3)o $([char]0x00E9) apagado: o Defender s$([char]0x00F3) volta a verificar." -Title "Exclus$([char]0x00F5)es do Defender")) { return }
+    Start-WSExclusionJob -Action Remove -Kind $Item.Kind -Value $Item.Value
+}
+
+function Start-WSExclusionJob {
+    param([ValidateSet('Add', 'Remove')][string]$Action, [string]$Kind, [string]$Value)
+    $sync.DefenderError = $null
+    $name = if ($Action -eq 'Add') { "Adicionando exclus$([char]0x00E3)o do Defender" } else { "Removendo exclus$([char]0x00E3)o do Defender" }
+    Start-WSJob -Name $name -Arguments @{ Acao = $Action; Tipo = $Kind; Valor = $Value } -ScriptBlock {
+        param($Acao, $Tipo, $Valor)
+        try {
+            . ([scriptblock]::Create((Get-WSModuleText -Name defender)))
+            if ($Acao -eq 'Add') { Add-WSDefenderExclusion -Kind $Tipo -Value $Valor } else { Remove-WSDefenderExclusion -Kind $Tipo -Value $Valor }
+        } catch { $sync.DefenderError = $_.Exception.Message; throw }
+    } -OnComplete {
+        $err = $sync.DefenderError
+        Update-WSDefenderList
+        if ($err) { Show-WSMessage -Message "N$([char]0x00E3)o deu certo: $err" -Title "Exclus$([char]0x00F5)es do Defender" -Icon Warning | Out-Null }
+    } | Out-Null
+}
+
+#endregion
+
 #region PagesMain.ps1
 # ============================================================================
 #  Paginas: Inicio, Apps, Ajustes, Personalizar
@@ -10397,6 +10544,96 @@ function New-WSProfilesSection {
 
 #endregion
 
+#region Security.ps1
+# ============================================================================
+#  Tela Seguranca: analise do svchost.exe (as exclusoes do Defender ficam em Defender.ps1)
+# ============================================================================
+
+function Build-WSSecurityPage {
+    param($Page)
+    $body = $Page.Body
+    $head = New-WSSectionHeader -Title "An$([char]0x00E1)lise do svchost" -Icon 0xEA18 -Subtitle "O svchost.exe $([char]0x00E9) o programa do Windows que roda os servi$([char]0x00E7)os, por isso $([char]0x00E9) normal ter dezenas abertos. Malwares costumam imitar o nome dele ou se esconder dentro dele."
+    if (Test-WSNew $WSPages.Security.Novo) { [void]$head.Children[0].Children.Add((New-WSBadge -Text 'NOVO')) }
+    [void]$body.Children.Add($head)
+    $card = New-WSStack
+    [void]$card.Children.Add((New-WSText -Wrap -Size 12.5 -Text "A an$([char]0x00E1)lise confere: pasta e assinatura de cada svchost aberto, quem o abriu, nomes parecidos (scvhost, svch0st...), a DLL de cada servi$([char]0x00E7)o e as DLLs carregadas agora. Ela s$([char]0x00F3) l$([char]0x00EA): n$([char]0x00E3)o encerra, n$([char]0x00E3)o apaga e n$([char]0x00E3)o envia nada."))
+    $actions = New-WSWrap -Margin '0,14,0,0'
+    $sync.UI.SvcHostRun = New-WSButton -Text "Analisar o svchost" -Icon 0xE721 -Kind Primary -OnClick { Start-WSSvcHostAnalysis }
+    [void]$actions.Children.Add($sync.UI.SvcHostRun)
+    $sync.UI.SvcHostCopy = New-WSButton -Text "Copiar relat$([char]0x00F3)rio" -Icon 0xE8C8 -OnClick {
+        try { [System.Windows.Clipboard]::SetText((Get-WSSvcHostReport -Result $sync.SvcHostResult)); Set-WSStatus -Text "Relat$([char]0x00F3)rio copiado" -Percent -2 }
+        catch { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel copiar o relat$([char]0x00F3)rio: $($_.Exception.Message)" -Level WARN }
+    }
+    $sync.UI.SvcHostCopy.Visibility = 'Collapsed'
+    [void]$actions.Children.Add($sync.UI.SvcHostCopy)
+    [void]$actions.Children.Add((New-WSButton -Text "Seguran$([char]0x00E7)a do Windows" -Icon 0xE72E -ToolTip "Abre o antiv$([char]0x00ED)rus do Windows para fazer uma verifica$([char]0x00E7)$([char]0x00E3)o completa" -OnClick { Start-Process 'windowsdefender:' }))
+    [void]$card.Children.Add($actions)
+    [void]$body.Children.Add((New-WSCard -Child $card))
+    $sync.UI.SvcHostResults = New-WSStack
+    [void]$body.Children.Add($sync.UI.SvcHostResults)
+    [void]$body.Children.Add((New-WSText -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,0' -Text "Esta an$([char]0x00E1)lise aponta sinais suspeitos e n$([char]0x00E3)o substitui o antiv$([char]0x00ED)rus."))
+    New-WSDefenderSection -Body $body
+}
+
+function Start-WSSvcHostAnalysis {
+    try { $mod = Get-WSModuleText -Name svchost } catch { Show-WSMessage -Message $_.Exception.Message -Title "An$([char]0x00E1)lise do svchost" -Icon Warning | Out-Null; return }
+    Start-WSJob -Name "Analisando o svchost" -Arguments @{ Modulo = $mod } -ScriptBlock { param($Modulo) . ([scriptblock]::Create($Modulo)); Get-WSSvcHostAnalysis } -OnComplete {
+        $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['SvcHostAnalysis'] })[-1]
+        if ($r) { Show-WSSvcHostResult -Result $r }
+    } | Out-Null
+}
+
+function Show-WSSvcHostResult {
+    param($Result)
+    $sync.SvcHostResult = $Result
+    $sync.UI.SvcHostCopy.Visibility = 'Visible'
+    Set-WSButtonText $sync.UI.SvcHostRun "Analisar de novo"
+    $list = $sync.UI.SvcHostResults
+    $list.Children.Clear()
+
+    $title, $icon, $brush = switch ($Result.State) {
+        'bad' { "$($Result.Bad) item(ns) com forte sinal de malware", 0xE7BA, 'DangerBrush' }
+        'warn' { "$($Result.Warn) item(ns) para conferir", 0xE7BA, 'WarningBrush' }
+        default { "Nenhum sinal de malware no svchost", 0xE73E, 'SuccessBrush' }
+    }
+    $detail = "$($Result.Processes) processos, $($Result.Services) servi$([char]0x00E7)os e $($Result.Files) arquivos conferidos em $($Result.Time)."
+    if ($Result.Protected) { $detail += " $($Result.Protected) svchost s$([char]0x00E3)o protegidos pelo Windows: deles foi conferido o que o Windows deixa ver, sem a lista de DLLs carregadas." }
+    if ($Result.State -ne 'ok') { $detail += "`nN$([char]0x00E3)o apague nem encerre por conta pr$([char]0x00F3)pria: pesquise o arquivo no VirusTotal e fa$([char]0x00E7)a uma verifica$([char]0x00E7)$([char]0x00E3)o completa com o seu antiv$([char]0x00ED)rus." }
+    [void]$list.Children.Add((New-WSListRow -Icon $icon -IconBrush $brush -Title $title -Detail $detail))
+
+    $sections = @(
+        @{ State = 'bad'; Badge = "SUSPEITO"; Icon = 0xE7BA; Brush = 'DangerBrush' },
+        @{ State = 'warn'; Badge = "CONFERIR"; Icon = 0xE7BA; Brush = 'WarningBrush' },
+        @{ State = 'info'; Badge = "INFORMA$([char]0x00C7)$([char]0x00C3)O"; Icon = 0xE946; Brush = 'SubTextBrush' }
+    )
+    foreach ($s in $sections) {
+        foreach ($it in @($Result.Items | Where-Object State -eq $s.State)) {
+            $right = $null
+            if ($it.Sha256) {
+                $right = New-WSStack -Orientation Horizontal
+                [void]$right.Children.Add((New-WSButton -Text "Abrir pasta" -Icon 0xE838 -Margin '0,0,8,0' -Tag $it.Path -OnClick { Start-Process explorer.exe -ArgumentList "/select,`"$($this.Tag)`"" }))
+                [void]$right.Children.Add((New-WSButton -Text "VirusTotal" -Icon 0xE721 -Margin '0' -Tag $it.Sha256 -ToolTip "Pesquisa a identifica$([char]0x00E7)$([char]0x00E3)o (SHA-256) no site. O arquivo n$([char]0x00E3)o $([char]0x00E9) enviado." -OnClick { Start-Process "https://www.virustotal.com/gui/file/$($this.Tag)" }))
+            }
+            $text = if ($it.Path) { "$($it.Detail)`n$($it.Path)" } else { $it.Detail }
+            [void]$list.Children.Add((New-WSListRow -Icon $s.Icon -IconBrush $s.Brush -Title $it.Title -Detail $text -Badge $s.Badge -BadgeBrush $s.Brush -Right $right))
+        }
+    }
+}
+
+function Get-WSSvcHostReport {
+    param($Result)
+    $lines = @("WINSPEED - An$([char]0x00E1)lise do svchost em $($Result.Time)",
+        "$($Result.Processes) processos, $($Result.Services) servi$([char]0x00E7)os, $($Result.Files) arquivos. Suspeitos: $($Result.Bad). Para conferir: $($Result.Warn).", '')
+    foreach ($it in $Result.Items) {
+        $lines += "[$($it.State)] $($it.Title): $($it.Detail)"
+        if ($it.Path) { $lines += "    $($it.Path)" }
+        if ($it.Sha256) { $lines += "    SHA-256: $($it.Sha256)" }
+    }
+    return $lines -join "`r`n"
+}
+
+#endregion
+
 #region Users.ps1
 # ============================================================================
 #  Configuracoes: atalho na Area de Trabalho e usuarios do Windows
@@ -10583,6 +10820,7 @@ $WSPages = [ordered]@{
     Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que v$([char]0x00EA)m com o Windows e que voc$([char]0x00EA) dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
     Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espa$([char]0x00E7)o apagando arquivos desnecess$([char]0x00E1)rios"; Build = 'Build-WSCleanupPage'; Search = $false }
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicializa$([char]0x00E7)$([char]0x00E3)o"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
+    Security  = @{ Nav = 'NavSecurity'; Title = "Seguran$([char]0x00E7)a"; Subtitle = "Procura sinais de malware no svchost e administra as exclus$([char]0x00F5)es do Windows Defender"; Build = 'Build-WSSecurityPage'; Search = $false; Novo = '2026-12-26' }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e pain$([char]0x00E9)is cl$([char]0x00E1)ssicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualiza$([char]0x00E7)$([char]0x00F5)es"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
     Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e fa$([char]0x00E7)a backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
@@ -10884,6 +11122,15 @@ function Initialize-WSWindow {
     # Navegacao
     foreach ($name in $WSPages.Keys) {
         $nav = $sync.UI[$WSPages[$name].Nav]
+        if (Test-WSNew $WSPages[$name].Novo) {
+            # Sem cor propria: o texto acompanha a cor do botao do menu
+            $label = New-Object System.Windows.Controls.TextBlock
+            $label.Text = $WSPages[$name].Title
+            $row = New-WSStack -Orientation Horizontal
+            [void]$row.Children.Add($label)
+            [void]$row.Children.Add((New-WSBadge -Text 'NOVO'))
+            $nav.Content = $row
+        }
         $nav.Add_Checked({
                 foreach ($k in $WSPages.Keys) {
                     if ($WSPages[$k].Nav -eq $this.Name) { Show-WSPage -Name $k; break }
@@ -17926,6 +18173,7 @@ $inputXML = @'
                             <RadioButton x:Name="NavCleanup" Content="Limpeza" Tag="&#xEA99;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavStartup" Content="Inicializa&#xE7;&#xE3;o" Tag="&#xE7E8;" Style="{StaticResource NavButton}"/>
                             <TextBlock Text="SISTEMA" Style="{StaticResource NavHeader}"/>
+                            <RadioButton x:Name="NavSecurity" Content="Seguran&#xE7;a" Tag="&#xEA18;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavRepair" Content="Recursos e reparos" Tag="&#xE90F;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavUpdates" Content="Atualiza&#xE7;&#xF5;es" Tag="&#xE895;" Style="{StaticResource NavButton}"/>
                             <RadioButton x:Name="NavDrivers" Content="Drivers" Tag="&#xE772;" Style="{StaticResource NavButton}"/>
