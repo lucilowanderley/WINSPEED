@@ -5602,7 +5602,6 @@ function Set-WSUiAnimation {
         Liga ou desliga as animacoes do Windows (UserPreferencesMask), sem mexer nos outros efeitos visuais.
     #>
     param([Parameter(Mandatory)][bool]$Enabled)
-    # Escrita direta de proposito: com um laco e -bxor, o Kaspersky confundia esta funcao com malware
     $path = 'HKCU:\Control Panel\Desktop'
     $mask = (Get-ItemProperty -Path $path -ErrorAction SilentlyContinue).UserPreferencesMask
     if ($mask.Count -lt 8) { $mask = 158, 30, 7, 128, 18, 0, 0, 0 }
