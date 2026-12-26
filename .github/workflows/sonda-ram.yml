@@ -1,0 +1,41 @@
+name: Sonda RAM (temporaria)
+on:
+  push:
+    branches: [claude/project-thread-uh2r9t]
+jobs:
+  sonda:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $o = Get-CimInstance Win32_OperatingSystem
+          "SO $($o.Caption) $($o.Version) RAM $([int]($o.TotalVisibleMemorySize/1024)) MB"
+          Get-Command winget.exe, choco.exe -ErrorAction SilentlyContinue | Format-Table Name, Source -AutoSize | Out-String
+          function Medir([string]$Nome, [object[]]$Cmds) {
+            $t = Get-Date; $ps = @()
+            foreach ($c in $Cmds) {
+              $f = Join-Path $env:TEMP ("o" + [guid]::NewGuid().ToString('N'))
+              $p = Start-Process $c[0] -ArgumentList $c[1] -NoNewWindow -PassThru -RedirectStandardOutput $f; [void]$p.Handle
+              $ps += [pscustomobject]@{ P = $p; F = $f; WS = 0; PM = 0; Fim = $null }
+            }
+            $min = [double]::MaxValue; $ini = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024
+            while (@($ps | Where-Object { -not $_.P.HasExited }).Count -and ((Get-Date) - $t).TotalMinutes -lt 6) {
+              foreach ($x in $ps) { if (-not $x.P.HasExited) { $x.P.Refresh(); try { $x.WS = [Math]::Max($x.WS, $x.P.PeakWorkingSet64); $x.PM = [Math]::Max($x.PM, $x.P.PeakPagedMemorySize64) } catch {} } elseif (-not $x.Fim) { $x.Fim = Get-Date } }
+              $min = [Math]::Min($min, (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+              Start-Sleep -Milliseconds 200
+            }
+            foreach ($x in $ps) {
+              if (-not $x.P.HasExited) { "TRAVOU"; Stop-Process -Id $x.P.Id -Force }
+              $s = if ($x.Fim) { ($x.Fim - $t).TotalSeconds } else { ((Get-Date) - $t).TotalSeconds }
+              "## $Nome | $($x.P.StartInfo.FileName) cod=$($x.P.ExitCode) seg=$([int]$s) picoWS=$([int]($x.WS/1MB))MB picoCommit=$([int]($x.PM/1MB))MB quedaRAMlivre=$([int]($ini-$min))MB"
+              Get-Content $x.F | Where-Object { $_.Trim() } | Select-Object -Last 8
+            }
+          }
+          $exp = @('winget.exe', @('export','-o',"$env:TEMP\e.json",'--accept-source-agreements','--disable-interactivity'))
+          function Inst($id) { ,@('winget.exe', @('install','--id',$id,'--exact','--source','winget','--accept-package-agreements','--accept-source-agreements','--silent','--disable-interactivity')) }
+          Medir 'juntos, 1a vez' @($exp, (Inst '7zip.7zip')[0])
+          Medir 'export sozinho' @(,$exp)
+          Medir 'install sozinho' @(,(Inst 'Notepad++.Notepad++')[0])
+          Medir 'choco' @(,@('choco.exe', @('install','7zip','-y','--no-progress','--limit-output')))
