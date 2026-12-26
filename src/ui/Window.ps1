@@ -10,7 +10,7 @@ $WSPages = [ordered]@{
     Bloat     = @{ Nav = 'NavBloat'; Title = "Remover bloatware"; Subtitle = "Apps que vêm com o Windows e que você dispensa"; Build = 'Build-WSBloatPage'; Search = $true }
     Cleanup   = @{ Nav = 'NavCleanup'; Title = "Limpeza"; Subtitle = "Libere espaço apagando arquivos desnecessários"; Build = 'Build-WSCleanupPage'; Search = $false }
     Startup   = @{ Nav = 'NavStartup'; Title = "Inicialização"; Subtitle = "Escolha quais programas abrem junto com o Windows"; Build = 'Build-WSStartupPage'; Search = $false }
-    Security  = @{ Nav = 'NavSecurity'; Title = "Segurança"; Subtitle = "Procura sinais de malware nos serviços do Windows (svchost)"; Build = 'Build-WSSecurityPage'; Search = $false; Novo = '2026-12-26' }
+    Security  = @{ Nav = 'NavSecurity'; Title = "Segurança"; Subtitle = "Procura sinais de malware no svchost e administra as exclusões do Windows Defender"; Build = 'Build-WSSecurityPage'; Search = $false; Novo = '2026-12-26' }
     Repair    = @{ Nav = 'NavRepair'; Title = "Recursos e reparos"; Subtitle = "Reparos do sistema, recursos opcionais e painéis clássicos"; Build = 'Build-WSRepairPage'; Search = $false }
     Updates   = @{ Nav = 'NavUpdates'; Title = "Atualizações"; Subtitle = "Controle como o Windows Update funciona"; Build = 'Build-WSUpdatesPage'; Search = $false }
     Drivers   = @{ Nav = 'NavDrivers'; Title = "Drivers"; Subtitle = "Encontre dispositivos com problema, atualize e faça backup dos drivers"; Build = 'Build-WSDriversPage'; Search = $false }
