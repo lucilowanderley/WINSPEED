@@ -11,15 +11,34 @@ on:
 
 permissions:
   contents: write
+  actions: read
+
+# Uma publicacao por vez. Se uma na fila for trocada por outra, nao se perde nada:
+# cada execucao publica o commit mais novo ja aprovado, e nao o que a disparou.
+concurrency:
+  group: publicar-versao
+  cancel-in-progress: false
 
 jobs:
   release:
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
+      # Os testes de dois commits podem terminar fora de ordem; o mais antigo nao pode
+      # substituir a release do mais novo.
+      - name: Escolher o commit mais novo do main que passou nos testes
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30" \
+            --jq '.workflow_runs | sort_by(.run_number) | last | .head_sha // empty')
+          if [ -z "$sha" ]; then echo "::error::Nenhum commit do main passou nos testes."; exit 1; fi
+          echo "Publicando $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ steps.commit.outputs.sha }}
       - name: Gerar SHA-256
         id: info
         run: |
@@ -31,7 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ steps.info.outputs.versao }}
-          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          SHA: ${{ steps.commit.outputs.sha }}
         run: |
           tag="v$VERSAO"
           notas="WINSPEED $VERSAO (commit ${SHA:0:7}). Para abrir: irm \"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/index.ps1\" | iex"
