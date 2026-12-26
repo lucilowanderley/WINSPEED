@@ -1,5 +1,5 @@
 # ============================================================================
-#  Tela Seguranca: analise do svchost.exe
+#  Tela Seguranca: analise do svchost.exe (as exclusoes do Defender ficam em Defender.ps1)
 # ============================================================================
 
 function Build-WSSecurityPage {
@@ -25,6 +25,7 @@ function Build-WSSecurityPage {
     $sync.UI.SvcHostResults = New-WSStack
     [void]$body.Children.Add($sync.UI.SvcHostResults)
     [void]$body.Children.Add((New-WSText -Size 12 -Brush SubTextBrush -Wrap -Margin '0,4,0,0' -Text "Esta análise aponta sinais suspeitos e não substitui o antivírus."))
+    New-WSDefenderSection -Body $body
 }
 
 function Start-WSSvcHostAnalysis {

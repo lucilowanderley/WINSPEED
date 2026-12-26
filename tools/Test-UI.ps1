@@ -467,6 +467,51 @@ Write-Host "Cancelar: filhos ping=$($kidsT.Count) ocupado=$($sync.Busy) botao=$(
 if ($sync.Busy) { $failures.Add('Cancelar nao encerrou a tarefa presa') }
 if (Get-Process ping -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @($kidsT | ForEach-Object ProcessId) }) { $failures.Add('Cancelar nao fechou o processo preso') }
 
+# Exclusoes do Defender: avisos de risco e ciclo completo (adicionar, listar, remover) com itens de teste
+. ([scriptblock]::Create((Get-WSModuleText -Name defender)))
+$riscos = @(
+    @('Path', 'C:\', $true), @('Path', 'D:', $true), @('Path', 'C:\*', $true), @('Path', '%WINDIR%\System32', $true), @('Path', 'C:\Users\Ana', $true),
+    @('Path', 'C:\Users\Ana\Downloads\', $true), @('Path', 'C:\Users\Ana\AppData\Local\Temp\x', $true), @('Path', 'D:\Jogos\*.exe', $true), @('Path', 'C:\Program Files', $true),
+    @('Path', 'D:\Jogos', $false), @('Path', 'C:\laragon\www', $false), @('Path', 'C:\Program Files\MeuApp', $false), @('Path', 'C:\Users\Ana\Projetos', $false),
+    @('Extension', '.EXE', $true), @('Extension', '*', $true), @('Extension', 'vhdx', $false),
+    @('Process', 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe', $true), @('Process', '*.exe', $true), @('Process', 'D:\Jogos\jogo.exe', $false)
+)
+foreach ($c in $riscos) { if ([bool](Get-WSExclusionRisk -Kind $c[0] -Value $c[1]) -ne $c[2]) { $failures.Add("Exclusoes: risco errado em $($c[0]) $($c[1])") } }
+if ((Format-WSExclusion -Kind Extension -Value '*.VHDX') -ne 'vhdx' -or (Format-WSExclusion -Kind Path -Value '"D:\Jogos\"') -ne 'D:\Jogos' -or (Format-WSExclusion -Kind Path -Value 'D:') -ne 'D:\') { $failures.Add('Exclusoes: valor nao padronizado') }
+if (-not (Test-WSExclusionValue -Kind Path -Value 'Jogos') -or -not (Test-WSExclusionValue -Kind Extension -Value 'a\b') -or (Test-WSExclusionValue -Kind Path -Value 'D:\Jogos')) { $failures.Add('Exclusoes: validacao') }
+$sync.UI.NavSecurity.IsChecked = $true
+Update-WSDefenderList; Wait-Jobs
+$antes = Get-WSDefenderExclusions
+Write-Host "Defender: disponivel=$($antes.Available) ativo=$($antes.Active) outro='$($antes.OtherAV)' $($antes.Message) exclusoes=$(@($antes.Items | ForEach-Object { "$($_.Kind):$($_.Value)$(if ($_.Risk) { '(!)' })" }) -join ' ; ')"
+if ($sync.DefenderError) { $failures.Add("Exclusoes: $($sync.DefenderError)") }
+if (-not $antes.Available) { $failures.Add('Exclusoes: o Defender nao respondeu neste executor, o ciclo nao foi testado') }
+else {
+    $origMsg = ${function:Show-WSMessage}; $origTyped = ${function:Confirm-WSTyped}
+    $teste = @(@('Path', (Join-Path $env:SystemDrive 'WSTeste Excl')), @('Process', 'C:\WSTeste\app.exe'), @('Extension', 'wsteste'))
+    try {
+        function Show-WSMessage { param($Message, $Title, $Buttons, $Icon) 'No' }
+        Start-WSAddExclusion -Kind Extension -Value 'wsteste'; Wait-Jobs
+        if (Find-WSExclusion -Kind Extension -Value 'wsteste') { $failures.Add('Exclusoes: adicionou sem confirmacao') }
+        function Show-WSMessage { param($Message, $Title, $Buttons, $Icon) 'Yes' }
+        $script:digitou = 0
+        function Confirm-WSTyped { $script:digitou++; $false }
+        Start-WSAddExclusion -Kind Extension -Value 'exe'; Wait-Jobs
+        if ($script:digitou -ne 1 -or (Find-WSExclusion -Kind Extension -Value 'exe')) { $failures.Add('Exclusoes: item arriscado sem a confirmacao forte') }
+        foreach ($t in $teste) { Start-WSAddExclusion -Kind $t[0] -Value $t[1]; Wait-Jobs }
+        $meio = Get-WSDefenderExclusions
+        foreach ($t in $teste) { if (-not @($meio.Items | Where-Object { $_.Kind -eq $t[0] -and $_.Value -eq $t[1] }).Count) { $failures.Add("Exclusoes: nao adicionou $($t[1])") } }
+        $sync.Pages['Security'].Scroll.ScrollToEnd()
+        Save-Shot '49-Seguranca-exclusoes'
+        foreach ($t in $teste) { Start-WSRemoveExclusion -Item ([pscustomobject]@{ Kind = $t[0]; Value = $t[1] }); Wait-Jobs }
+        $fim = Get-WSDefenderExclusions
+        if ((@($fim.Items | ForEach-Object Value) -join '|') -ne (@($antes.Items | ForEach-Object Value) -join '|')) { $failures.Add("Exclusoes: a lista nao voltou ao que era ($(@($fim.Items | ForEach-Object Value) -join '|'))") }
+    } catch { $failures.Add("Exclusoes: $($_.Exception.Message)") }
+    finally {
+        ${function:Show-WSMessage} = $origMsg; ${function:Confirm-WSTyped} = $origTyped
+        foreach ($t in $teste) { try { Remove-WSDefenderExclusion -Kind $t[0] -Value $t[1] } catch { } }
+    }
+}
+
 # Usuarios do Windows: criar, renomear, tornar admin, remover
 try {
     $us = @(Get-WSLocalUsers); Write-Host "Usuarios: $(($us | ForEach-Object { "$($_.Name)[$(if ($_.Admin) {'adm'} else {'pad'})$(if ($_.Current) {',atual'})]" }) -join ' ')"
