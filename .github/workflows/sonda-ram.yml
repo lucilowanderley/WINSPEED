@@ -5,37 +5,46 @@ on:
 jobs:
   sonda:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        livre: [0, 900, 400]
+        app: ['7zip.7zip', 'Notepad++.Notepad++']
     steps:
       - shell: powershell
+        env: { LIVRE: '${{ matrix.livre }}', APP: '${{ matrix.app }}' }
         run: |
           $ErrorActionPreference = 'Continue'
-          $o = Get-CimInstance Win32_OperatingSystem
-          "SO $($o.Caption) $($o.Version) RAM $([int]($o.TotalVisibleMemorySize/1024)) MB"
-          Get-Command winget.exe, choco.exe -ErrorAction SilentlyContinue | Format-Table Name, Source -AutoSize | Out-String
-          function Medir([string]$Nome, [object[]]$Cmds) {
-            $t = Get-Date; $ps = @()
-            foreach ($c in $Cmds) {
-              $f = Join-Path $env:TEMP ("o" + [guid]::NewGuid().ToString('N'))
-              $p = Start-Process $c[0] -ArgumentList $c[1] -NoNewWindow -PassThru -RedirectStandardOutput $f; [void]$p.Handle
-              $ps += [pscustomobject]@{ P = $p; F = $f; WS = 0; PM = 0; Fim = $null }
-            }
-            $min = [double]::MaxValue; $ini = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024
-            while (@($ps | Where-Object { -not $_.P.HasExited }).Count -and ((Get-Date) - $t).TotalMinutes -lt 6) {
-              foreach ($x in $ps) { if (-not $x.P.HasExited) { $x.P.Refresh(); try { $x.WS = [Math]::Max($x.WS, $x.P.PeakWorkingSet64); $x.PM = [Math]::Max($x.PM, $x.P.PeakPagedMemorySize64) } catch {} } elseif (-not $x.Fim) { $x.Fim = Get-Date } }
-              $min = [Math]::Min($min, (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
-              Start-Sleep -Milliseconds 200
-            }
-            foreach ($x in $ps) {
-              if (-not $x.P.HasExited) { "TRAVOU"; Stop-Process -Id $x.P.Id -Force }
-              $s = if ($x.Fim) { ($x.Fim - $t).TotalSeconds } else { ((Get-Date) - $t).TotalSeconds }
-              "## $Nome | $($x.P.StartInfo.FileName) cod=$($x.P.ExitCode) seg=$([int]$s) picoWS=$([int]($x.WS/1MB))MB picoCommit=$([int]($x.PM/1MB))MB quedaRAMlivre=$([int]($ini-$min))MB"
-              Get-Content $x.F | Where-Object { $_.Trim() } | Select-Object -Last 8
-            }
+          function Livre { [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024) }
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class Mem {
+            [DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr a, UIntPtr s, uint t, uint p);
+            [DllImport("kernel32.dll", SetLastError=true)] static extern bool VirtualLock(IntPtr a, UIntPtr s);
+            [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr a, IntPtr b);
+            public static bool Lock(long bytes) {
+              SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, (IntPtr)(bytes + 300000000L), (IntPtr)(bytes + 900000000L));
+              var p = VirtualAlloc(IntPtr.Zero, (UIntPtr)(ulong)bytes, 0x3000, 4);
+              return VirtualLock(p, (UIntPtr)(ulong)bytes); } }'
+          if ([int]$env:LIVRE) {
+            $l = Livre; $mb = $l - [int]$env:LIVRE; $n = 0
+            while ($mb -gt 0) { $q = [Math]::Min(512, $mb); if (-not [Mem]::Lock([long]$q * 1MB)) { "falhou travar em $n MB" ; break }; $n += $q; $mb -= $q }
+            "## travados $n MB; livre antes $l, agora $(Livre) MB"
           }
-          $exp = @('winget.exe', @('export','-o',"$env:TEMP\e.json",'--accept-source-agreements','--disable-interactivity'))
-          function Inst($id) { ,@('winget.exe', @('install','--id',$id,'--exact','--source','winget','--accept-package-agreements','--accept-source-agreements','--silent','--disable-interactivity')) }
-          Medir 'juntos, 1a vez' @($exp, (Inst '7zip.7zip')[0])
-          Medir 'export sozinho' @(,$exp)
-          Medir 'install sozinho' @(,(Inst 'Notepad++.Notepad++')[0])
-          Medir 'choco' @(,@('choco.exe', @('install','7zip','-y','--no-progress','--limit-output')))
+          function Rodar([string]$Exe, [string[]]$A) {
+            $f = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N') + '.txt')
+            $p = Start-Process -FilePath $Exe -ArgumentList $A -NoNewWindow -PassThru -RedirectStandardOutput $f; [void]$p.Handle
+            [pscustomobject]@{ P = $p; F = $f; Pico = 0; T = Get-Date }
+          }
+          $e = Rodar 'winget.exe' @('export','-o',"$env:TEMP\e.json",'--accept-source-agreements','--disable-interactivity')
+          $i = Rodar 'winget.exe' @('install','--id',$env:APP,'--exact','--source','winget','--accept-package-agreements','--accept-source-agreements','--silent','--disable-interactivity')
+          $lim = (Get-Date).AddMinutes(4); $min = 99999
+          while (((-not $e.P.HasExited) -or (-not $i.P.HasExited)) -and (Get-Date) -lt $lim) {
+            foreach ($x in $e, $i) { try { $x.P.Refresh(); $x.Pico = [Math]::Max($x.Pico, $x.P.PeakWorkingSet64) } catch {} }
+            $min = [Math]::Min($min, (Livre)); Start-Sleep -Milliseconds 300
+          }
+          foreach ($x in $e, $i) {
+            $fim = $x.P.HasExited
+            "## juntos: $($x.P.Id) terminou=$fim cod=$(if ($fim) { $x.P.ExitCode }) seg=$(if ($fim) { [int]($x.P.ExitTime - $x.T).TotalSeconds }) pico=$([int]($x.Pico/1MB))MB minLivre=$min"
+            if ($x -eq $i) { Get-Content $x.F -Encoding UTF8 | Where-Object { $_ -match '\w{3}' } | Select-Object -Last 8 }
+          }
+          Get-Process | Where-Object { $_.Name -match 'winget|WindowsPackage|msiexec|AppInstaller' } | ForEach-Object { "   vivo: $($_.Name) $($_.Id)" }
