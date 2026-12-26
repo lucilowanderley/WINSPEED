@@ -35,15 +35,6 @@
     "link": "https://dotnet.microsoft.com/download/dotnet/9.0",
     "foss": true
   },
-  "1password": {
-    "name": "1Password",
-    "category": "Utilitários",
-    "description": "Gerenciador de senhas seguro.",
-    "winget": "AgileBits.1Password",
-    "choco": "1password",
-    "link": "https://1password.com/",
-    "foss": false
-  },
   "7zip": {
     "name": "7-Zip",
     "category": "Utilitários",
@@ -197,15 +188,6 @@
     "link": "https://www.betterbird.eu/",
     "foss": true
   },
-  "bitwarden": {
-    "name": "Bitwarden",
-    "category": "Utilitários",
-    "description": "Gerenciador de senhas de código aberto.",
-    "winget": "Bitwarden.Bitwarden",
-    "choco": "bitwarden",
-    "link": "https://bitwarden.com/",
-    "foss": true
-  },
   "blender": {
     "name": "Blender (3D Graphics)",
     "category": "Multimídia",
@@ -214,6 +196,26 @@
     "choco": "blender",
     "link": "https://www.blender.org/",
     "foss": true
+  },
+  "etcher": {
+    "name": "balenaEtcher",
+    "category": "Utilitários",
+    "description": "Grava imagens em pendrives e cartões SD.",
+    "winget": "Balena.Etcher",
+    "choco": "etcher",
+    "link": "https://etcher.balena.io/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "bleachbit": {
+    "name": "BleachBit",
+    "category": "Utilitários",
+    "description": "Limpa arquivos temporários e rastros de uso.",
+    "winget": "BleachBit.BleachBit",
+    "choco": "bleachbit",
+    "link": "https://www.bleachbit.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "blurautoclicker": {
     "name": "BlurAutoClicker",
@@ -232,6 +234,26 @@
     "choco": "brave",
     "link": "https://www.brave.com",
     "foss": true
+  },
+  "androidstudio": {
+    "name": "Android Studio",
+    "category": "Desenvolvimento",
+    "description": "Ambiente oficial para criar apps Android.",
+    "winget": "Google.AndroidStudio",
+    "choco": "androidstudio",
+    "link": "https://developer.android.com/studio",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "arduinoide": {
+    "name": "Arduino IDE",
+    "category": "Desenvolvimento",
+    "description": "Programa placas Arduino e compatíveis.",
+    "winget": "ArduinoSA.IDE.stable",
+    "choco": "arduino",
+    "link": "https://www.arduino.cc/en/software",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "bruno": {
     "name": "Bruno",
@@ -422,6 +444,16 @@
     "link": "https://cursor.com/",
     "foss": false
   },
+  "darktable": {
+    "name": "darktable",
+    "category": "Multimídia",
+    "description": "Revelação e edição de fotos RAW.",
+    "winget": "darktable.darktable",
+    "choco": "darktable",
+    "link": "https://www.darktable.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "deezer": {
     "name": "Deezer",
     "category": "Multimídia",
@@ -430,6 +462,16 @@
     "choco": "na",
     "link": "https://www.deezer.com/br/",
     "foss": false
+  },
+  "czkawka": {
+    "name": "Czkawka",
+    "category": "Utilitários",
+    "description": "Encontra arquivos duplicados e pastas vazias.",
+    "winget": "qarmin.czkawka.gui",
+    "choco": "na",
+    "link": "https://github.com/qarmin/czkawka",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "deskflow": {
     "name": "Deskflow",
@@ -476,6 +518,26 @@
     "link": "https://www.wagnardsoft.com/display-driver-uninstaller-DDU-",
     "foss": true
   },
+  "sqlitebrowser": {
+    "name": "DB Browser for SQLite",
+    "category": "Desenvolvimento",
+    "description": "Abre e edita bancos SQLite.",
+    "winget": "DBBrowserForSQLite.DBBrowserForSQLite",
+    "choco": "sqlitebrowser",
+    "link": "https://sqlitebrowser.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "dbeaver": {
+    "name": "DBeaver Community",
+    "category": "Desenvolvimento",
+    "description": "Gerencia vários tipos de banco de dados.",
+    "winget": "DBeaver.DBeaver.Community",
+    "choco": "dbeaver",
+    "link": "https://dbeaver.io/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "dockerdesktop": {
     "name": "Docker Desktop",
     "category": "Desenvolvimento",
@@ -493,6 +555,16 @@
     "choco": "dorion",
     "link": "https://spikehd.dev/projects/dorion/",
     "foss": true
+  },
+  "ditto": {
+    "name": "Ditto",
+    "category": "Utilitários",
+    "description": "Histórico da área de transferência.",
+    "winget": "Ditto.Ditto",
+    "choco": "ditto",
+    "link": "https://sabrogden.github.io/Ditto/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "dropbox": {
     "name": "Dropbox",
@@ -520,6 +592,16 @@
     "choco": "ea-app",
     "link": "https://www.ea.com/ea-app",
     "foss": false
+  },
+  "digikam": {
+    "name": "digiKam",
+    "category": "Multimídia",
+    "description": "Organiza e edita grandes coleções de fotos.",
+    "winget": "KDE.digiKam",
+    "choco": "digikam",
+    "link": "https://www.digikam.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "eartrumpet": {
     "name": "EarTrumpet (Audio)",
@@ -557,15 +639,6 @@
     "link": "https://es-de.org/",
     "foss": true
   },
-  "enteauth": {
-    "name": "Ente Auth",
-    "category": "Utilitários",
-    "description": "Autenticador 2FA de código aberto com backup criptografado.",
-    "winget": "ente-io.auth-desktop",
-    "choco": "ente-auth",
-    "link": "https://ente.io/auth/",
-    "foss": true
-  },
   "epicgames": {
     "name": "Epic Games Launcher",
     "category": "Jogos",
@@ -574,6 +647,16 @@
     "choco": "epicgameslauncher",
     "link": "https://www.epicgames.com/store/en-US/",
     "foss": false
+  },
+  "duplicati": {
+    "name": "Duplicati",
+    "category": "Utilitários",
+    "description": "Backup criptografado para nuvem ou disco.",
+    "winget": "Duplicati.Duplicati",
+    "choco": "duplicati",
+    "link": "https://www.duplicati.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "everything": {
     "name": "Everything",
@@ -665,6 +748,16 @@
     "link": "https://floorp.app/",
     "foss": true
   },
+  "flameshot": {
+    "name": "Flameshot",
+    "category": "Multimídia",
+    "description": "Captura de tela com anotações.",
+    "winget": "Flameshot.Flameshot",
+    "choco": "na",
+    "link": "https://flameshot.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "foobar": {
     "name": "foobar2000 (Music Player)",
     "category": "Multimídia",
@@ -674,6 +767,26 @@
     "link": "https://www.foobar2000.org/",
     "foss": false
   },
+  "anki": {
+    "name": "Anki",
+    "category": "Documentos e escritório",
+    "description": "Cartões de memorização para estudar.",
+    "winget": "Anki.Anki",
+    "choco": "anki",
+    "link": "https://apps.ankiweb.net/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "drawio": {
+    "name": "draw.io",
+    "category": "Documentos e escritório",
+    "description": "Fluxogramas e diagramas sem internet.",
+    "winget": "JGraph.Draw",
+    "choco": "drawio",
+    "link": "https://www.drawio.com/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "foxpdfreader": {
     "name": "Foxit PDF Reader",
     "category": "Documentos e escritório",
@@ -682,6 +795,16 @@
     "choco": "foxitreader",
     "link": "https://www.foxit.com/pdf-reader/",
     "foss": false
+  },
+  "flowlauncher": {
+    "name": "Flow Launcher",
+    "category": "Utilitários",
+    "description": "Busca rápida de programas, arquivos e web.",
+    "winget": "Flow-Launcher.Flow-Launcher",
+    "choco": "flow-launcher",
+    "link": "https://www.flowlauncher.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "fdm": {
     "name": "Free Download Manager",
@@ -700,6 +823,26 @@
     "choco": "nvidia-geforce-now",
     "link": "https://www.nvidia.com/en-us/geforce-now/",
     "foss": false
+  },
+  "freecad": {
+    "name": "FreeCAD",
+    "category": "Multimídia",
+    "description": "Modelagem 3D para projetos e peças.",
+    "winget": "FreeCAD.FreeCAD",
+    "choco": "freecad",
+    "link": "https://www.freecad.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "fxsound": {
+    "name": "FxSound",
+    "category": "Multimídia",
+    "description": "Equalizador que melhora o som do PC.",
+    "winget": "FxSound.FxSound",
+    "choco": "fxsound",
+    "link": "https://www.fxsound.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "gimp": {
     "name": "GIMP (Image Editor)",
@@ -782,6 +925,26 @@
     "link": "https://www.google.com/drive/",
     "foss": false
   },
+  "fancontrol": {
+    "name": "FanControl",
+    "category": "Ferramentas Pro",
+    "description": "Controla a velocidade das ventoinhas.",
+    "winget": "Rem0o.FanControl",
+    "choco": "fancontrol",
+    "link": "https://getfancontrol.com/",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "furmark": {
+    "name": "FurMark 2",
+    "category": "Ferramentas Pro",
+    "description": "Teste de estresse da placa de vídeo.",
+    "winget": "Geeks3D.FurMark.2",
+    "choco": "na",
+    "link": "https://geeks3d.com/furmark/",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
   "gpuz": {
     "name": "GPU-Z",
     "category": "Ferramentas Pro",
@@ -835,6 +998,26 @@
     "choco": "heroic-games-launcher",
     "link": "https://heroicgameslauncher.com/",
     "foss": true
+  },
+  "godot": {
+    "name": "Godot Engine",
+    "category": "Desenvolvimento",
+    "description": "Criação de jogos 2D e 3D.",
+    "winget": "GodotEngine.GodotEngine",
+    "choco": "godot",
+    "link": "https://godotengine.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "heidisql": {
+    "name": "HeidiSQL",
+    "category": "Desenvolvimento",
+    "description": "Cliente leve para MySQL, MariaDB e outros.",
+    "winget": "HeidiSQL.HeidiSQL",
+    "choco": "heidisql",
+    "link": "https://www.heidisql.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "hugo": {
     "name": "Hugo",
@@ -899,6 +1082,16 @@
     "link": "https://www.internetdownloadmanager.com/",
     "foss": false
   },
+  "inkscape": {
+    "name": "Inkscape",
+    "category": "Multimídia",
+    "description": "Desenho vetorial, alternativa ao Illustrator.",
+    "winget": "Inkscape.Inkscape",
+    "choco": "inkscape",
+    "link": "https://inkscape.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "irfanview": {
     "name": "IrfanView",
     "category": "Multimídia",
@@ -962,6 +1155,16 @@
     "link": "https://www.jetbrains.com/toolbox/",
     "foss": false
   },
+  "gnucash": {
+    "name": "GnuCash",
+    "category": "Documentos e escritório",
+    "description": "Controle de finanças pessoais e de empresas.",
+    "winget": "GnuCash.GnuCash",
+    "choco": "gnucash",
+    "link": "https://www.gnucash.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "joplin": {
     "name": "Joplin",
     "category": "Documentos e escritório",
@@ -996,15 +1199,6 @@
     "winget": "KDE.Kdenlive",
     "choco": "kdenlive",
     "link": "https://kdenlive.org/",
-    "foss": true
-  },
-  "keepassxc": {
-    "name": "KeePassXC",
-    "category": "Utilitários",
-    "description": "Gerenciador de senhas offline de código aberto.",
-    "winget": "KeePassXCTeam.KeePassXC",
-    "choco": "keepassxc",
-    "link": "https://keepassxc.org/",
     "foss": true
   },
   "kodi": {
@@ -1079,6 +1273,16 @@
     "link": "https://localsend.org/",
     "foss": true
   },
+  "librehardwaremonitor": {
+    "name": "LibreHardwareMonitor",
+    "category": "Utilitários",
+    "description": "Temperaturas, tensões e rotação das ventoinhas.",
+    "winget": "LibreHardwareMonitor.LibreHardwareMonitor",
+    "choco": "librehardwaremonitor",
+    "link": "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "lghub": {
     "name": "Logitech G HUB",
     "category": "Utilitários",
@@ -1097,15 +1301,6 @@
     "link": "https://github.com/rjpcomputing/luaforwindows",
     "foss": true
   },
-  "malwarebytes": {
-    "name": "Malwarebytes",
-    "category": "Utilitários",
-    "description": "Remove malwares, adwares e ransomwares.",
-    "winget": "Malwarebytes.Malwarebytes",
-    "choco": "malwarebytes",
-    "link": "https://www.malwarebytes.com/",
-    "foss": false
-  },
   "mpchc": {
     "name": "Media Player Classic - Home Cinema",
     "category": "Multimídia",
@@ -1114,6 +1309,16 @@
     "choco": "mpc-hc-clsid2",
     "link": "https://mpc-hc.org/",
     "foss": true
+  },
+  "logseq": {
+    "name": "Logseq",
+    "category": "Documentos e escritório",
+    "description": "Anotações e tarefas guardadas no próprio PC.",
+    "winget": "Logseq.Logseq",
+    "choco": "na",
+    "link": "https://logseq.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "office": {
     "name": "Microsoft 365 (Office)",
@@ -1151,6 +1356,36 @@
     "link": "https://moonlight-stream.org/",
     "foss": true
   },
+  "mediainfo": {
+    "name": "MediaInfo",
+    "category": "Multimídia",
+    "description": "Detalhes técnicos de vídeos e áudios.",
+    "winget": "MediaArea.MediaInfo.GUI",
+    "choco": "mediainfo",
+    "link": "https://mediaarea.net/MediaInfo",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "mkvtoolnix": {
+    "name": "MKVToolNix",
+    "category": "Multimídia",
+    "description": "Cria e edita arquivos MKV sem recodificar.",
+    "winget": "MoritzBunkus.MKVToolNix",
+    "choco": "mkvtoolnix",
+    "link": "https://mkvtoolnix.download/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "mp3tag": {
+    "name": "Mp3tag",
+    "category": "Multimídia",
+    "description": "Edita as etiquetas e capas das músicas.",
+    "winget": "FlorianHeidenreich.Mp3tag",
+    "choco": "mp3tag",
+    "link": "https://www.mp3tag.de/en/",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
   "mpc-qt": {
     "name": "mpc-qt",
     "category": "Multimídia",
@@ -1177,6 +1412,26 @@
     "choco": "msedgeredirect",
     "link": "https://github.com/rcmaehl/MSEdgeRedirect",
     "foss": true
+  },
+  "latencymon": {
+    "name": "LatencyMon",
+    "category": "Ferramentas Pro",
+    "description": "Descobre drivers que causam travadas no áudio.",
+    "winget": "Resplendence.LatencyMon",
+    "choco": "latencymon",
+    "link": "https://www.resplendence.com/latencymon",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "mobaxterm": {
+    "name": "MobaXterm",
+    "category": "Ferramentas Pro",
+    "description": "Terminal com SSH, SFTP e área remota.",
+    "winget": "Mobatek.MobaXterm",
+    "choco": "mobaxterm",
+    "link": "https://mobaxterm.mobatek.net/",
+    "foss": false,
+    "novo": "2026-12-26"
   },
   "msiafterburner": {
     "name": "MSI Afterburner",
@@ -1285,6 +1540,16 @@
     "choco": "nodejs-lts",
     "link": "https://nodejs.org/",
     "foss": true
+  },
+  "musescore": {
+    "name": "MuseScore Studio",
+    "category": "Multimídia",
+    "description": "Escreve e toca partituras.",
+    "winget": "Musescore.Musescore",
+    "choco": "musescore",
+    "link": "https://musescore.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "nomacs": {
     "name": "nomacs",
@@ -1439,6 +1704,16 @@
     "link": "https://openrgb.org/",
     "foss": true
   },
+  "occt": {
+    "name": "OCCT",
+    "category": "Ferramentas Pro",
+    "description": "Teste de estabilidade (grátis para uso pessoal).",
+    "winget": "OCBase.OCCT.Personal",
+    "choco": "occt",
+    "link": "https://www.ocbase.com/",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
   "OpenVPN": {
     "name": "OpenVPN Connect",
     "category": "Ferramentas Pro",
@@ -1474,6 +1749,16 @@
     "choco": "virtualbox",
     "link": "https://www.virtualbox.org/",
     "foss": true
+  },
+  "openshot": {
+    "name": "OpenShot",
+    "category": "Multimídia",
+    "description": "Editor de vídeo fácil para iniciantes.",
+    "winget": "OpenShot.OpenShot",
+    "choco": "openshot",
+    "link": "https://www.openshot.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "Paintdotnet": {
     "name": "Paint.NET",
@@ -1538,6 +1823,16 @@
     "link": "https://peazip.github.io/",
     "foss": true
   },
+  "pcsx2": {
+    "name": "PCSX2",
+    "category": "Jogos",
+    "description": "Emulador de PlayStation 2.",
+    "winget": "PCSX2Team.PCSX2",
+    "choco": "pcsx2",
+    "link": "https://pcsx2.net/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "playnite": {
     "name": "Playnite",
     "category": "Jogos",
@@ -1583,6 +1878,16 @@
     "link": "https://github.com/Fleex255/PolicyPlus",
     "foss": true
   },
+  "podmandesktop": {
+    "name": "Podman Desktop",
+    "category": "Desenvolvimento",
+    "description": "Contêineres, alternativa ao Docker Desktop.",
+    "winget": "RedHat.Podman-Desktop",
+    "choco": "podman-desktop",
+    "link": "https://podman-desktop.io/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "postman": {
     "name": "Postman",
     "category": "Desenvolvimento",
@@ -1609,6 +1914,16 @@
     "choco": "powertoys",
     "link": "https://github.com/microsoft/PowerToys",
     "foss": true
+  },
+  "ppsspp": {
+    "name": "PPSSPP",
+    "category": "Jogos",
+    "description": "Emulador de PSP.",
+    "winget": "PPSSPPTeam.PPSSPP",
+    "choco": "ppsspp",
+    "link": "https://www.ppsspp.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "prismlauncher": {
     "name": "Prism Launcher",
@@ -1646,15 +1961,6 @@
     "link": "https://docs.microsoft.com/en-us/sysinternals/downloads/procmon",
     "foss": false
   },
-  "protonauth": {
-    "name": "Proton Authenticator",
-    "category": "Utilitários",
-    "description": "Autenticador 2FA da Proton.",
-    "winget": "Proton.ProtonAuthenticator",
-    "choco": "protonauth",
-    "link": "https://proton.me/authenticator",
-    "foss": true
-  },
   "protondrive": {
     "name": "Proton Drive",
     "category": "Utilitários",
@@ -1664,6 +1970,36 @@
     "link": "https://proton.me/drive",
     "foss": true
   },
+  "ferdium": {
+    "name": "Ferdium",
+    "category": "Comunicação",
+    "description": "Reúne WhatsApp, Slack e outros em uma janela.",
+    "winget": "Ferdium.Ferdium",
+    "choco": "ferdium",
+    "link": "https://ferdium.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "jitsi": {
+    "name": "Jitsi Meet",
+    "category": "Comunicação",
+    "description": "Videochamadas sem precisar criar conta.",
+    "winget": "Jitsi.Meet",
+    "choco": "jitsi-meet-electron",
+    "link": "https://jitsi.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "mumble": {
+    "name": "Mumble",
+    "category": "Comunicação",
+    "description": "Conversa por voz de baixa latência.",
+    "winget": "Mumble.Mumble.Client",
+    "choco": "mumble",
+    "link": "https://www.mumble.info/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "protonmail": {
     "name": "Proton Mail",
     "category": "Comunicação",
@@ -1671,15 +2007,6 @@
     "winget": "Proton.ProtonMail",
     "choco": "protonmail",
     "link": "https://proton.me/mail",
-    "foss": true
-  },
-  "protonpass": {
-    "name": "Proton Pass",
-    "category": "Utilitários",
-    "description": "Gerenciador de senhas da Proton.",
-    "winget": "Proton.ProtonPass",
-    "choco": "protonpass",
-    "link": "https://proton.me/pass",
     "foss": true
   },
   "protonvpn": {
@@ -1754,6 +2081,46 @@
     "link": "https://learn.microsoft.com/en-us/sysinternals/downloads/rdcman",
     "foss": false
   },
+  "quickshare": {
+    "name": "Quick Share",
+    "category": "Utilitários",
+    "description": "Troca arquivos com celulares Android.",
+    "winget": "Google.QuickShare",
+    "choco": "na",
+    "link": "https://www.android.com/better-together/quick-share-app/",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "quicklook": {
+    "name": "QuickLook",
+    "category": "Utilitários",
+    "description": "Prévia de arquivos com a barra de espaço.",
+    "winget": "QL-Win.QuickLook",
+    "choco": "na",
+    "link": "https://github.com/QL-Win/QuickLook",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "rainmeter": {
+    "name": "Rainmeter",
+    "category": "Utilitários",
+    "description": "Widgets e temas para a área de trabalho.",
+    "winget": "Rainmeter.Rainmeter",
+    "choco": "rainmeter",
+    "link": "https://www.rainmeter.net/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "recuva": {
+    "name": "Recuva",
+    "category": "Utilitários",
+    "description": "Recupera arquivos apagados por engano.",
+    "winget": "Piriform.Recuva",
+    "choco": "recuva",
+    "link": "https://www.ccleaner.com/recuva",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
   "revo": {
     "name": "Revo Uninstaller",
     "category": "Utilitários",
@@ -1762,6 +2129,16 @@
     "choco": "revo-uninstaller",
     "link": "https://www.revouninstaller.com/",
     "foss": false
+  },
+  "retroarch": {
+    "name": "RetroArch",
+    "category": "Jogos",
+    "description": "Reúne emuladores de consoles antigos.",
+    "winget": "Libretro.RetroArch",
+    "choco": "retroarch",
+    "link": "https://www.retroarch.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "roblox": {
     "name": "Roblox",
@@ -1799,6 +2176,26 @@
     "link": "https://www.rust-lang.org/",
     "foss": true
   },
+  "rawtherapee": {
+    "name": "RawTherapee",
+    "category": "Multimídia",
+    "description": "Processa fotos RAW com controle fino.",
+    "winget": "RawTherapee.RawTherapee",
+    "choco": "na",
+    "link": "https://www.rawtherapee.com/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "screentogif": {
+    "name": "ScreenToGif",
+    "category": "Multimídia",
+    "description": "Grava a tela e salva como GIF ou vídeo.",
+    "winget": "NickeManarin.ScreenToGif",
+    "choco": "screentogif",
+    "link": "https://www.screentogif.com/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "sharex": {
     "name": "ShareX (Screenshots)",
     "category": "Multimídia",
@@ -1807,6 +2204,16 @@
     "choco": "sharex",
     "link": "https://getsharex.com/",
     "foss": true
+  },
+  "session": {
+    "name": "Session",
+    "category": "Comunicação",
+    "description": "Mensagens privadas sem número de telefone.",
+    "winget": "Session.Session",
+    "choco": "session",
+    "link": "https://getsession.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "signal": {
     "name": "Signal",
@@ -1826,6 +2233,16 @@
     "link": "https://www.signalrgb.com/",
     "foss": false
   },
+  "scribus": {
+    "name": "Scribus",
+    "category": "Documentos e escritório",
+    "description": "Diagramação de revistas, folhetos e cartazes.",
+    "winget": "Scribus.Scribus",
+    "choco": "scribus",
+    "link": "https://www.scribus.net/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "simplenote": {
     "name": "Simplenote",
     "category": "Documentos e escritório",
@@ -1833,15 +2250,6 @@
     "winget": "Automattic.Simplenote",
     "choco": "simplenote",
     "link": "https://simplenote.com/",
-    "foss": true
-  },
-  "simplewall": {
-    "name": "Simplewall",
-    "category": "Ferramentas Pro",
-    "description": "Firewall simples para controlar o acesso à internet.",
-    "winget": "Henry++.simplewall",
-    "choco": "simplewall",
-    "link": "https://github.com/henrypp/simplewall",
     "foss": true
   },
   "slack": {
@@ -1880,6 +2288,16 @@
     "link": "https://www.speedtest.net/apps/windows",
     "foss": false
   },
+  "shotcut": {
+    "name": "Shotcut",
+    "category": "Multimídia",
+    "description": "Editor de vídeo completo e gratuito.",
+    "winget": "Meltytech.Shotcut",
+    "choco": "shotcut",
+    "link": "https://shotcut.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "spotify": {
     "name": "Spotify",
     "category": "Multimídia",
@@ -1906,6 +2324,16 @@
     "choco": "StartAllBack",
     "link": "https://www.startallback.com/",
     "foss": false
+  },
+  "scummvm": {
+    "name": "ScummVM",
+    "category": "Jogos",
+    "description": "Roda jogos clássicos de aventura.",
+    "winget": "ScummVM.ScummVM",
+    "choco": "scummvm",
+    "link": "https://www.scummvm.org/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "steam": {
     "name": "Steam",
@@ -2051,6 +2479,16 @@
     "link": "https://www.thunderbird.net/",
     "foss": true
   },
+  "teracopy": {
+    "name": "TeraCopy",
+    "category": "Utilitários",
+    "description": "Copia arquivos com verificação e retomada.",
+    "winget": "CodeSector.TeraCopy",
+    "choco": "teracopy",
+    "link": "https://codesector.com/teracopy",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
   "tightvnc": {
     "name": "TightVNC",
     "category": "Utilitários",
@@ -2087,6 +2525,16 @@
     "link": "https://translucenttb.github.io",
     "foss": true
   },
+  "transmission": {
+    "name": "Transmission",
+    "category": "Utilitários",
+    "description": "Cliente de torrent leve e simples.",
+    "winget": "Transmission.Transmission",
+    "choco": "transmission",
+    "link": "https://transmissionbt.com/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "treesize": {
     "name": "TreeSize Free",
     "category": "Utilitários",
@@ -2113,6 +2561,16 @@
     "choco": "ungoogled-chromium",
     "link": "https://github.com/Eloston/ungoogled-chromium",
     "foss": true
+  },
+  "twinkletray": {
+    "name": "Twinkle Tray",
+    "category": "Utilitários",
+    "description": "Ajusta o brilho de vários monitores na bandeja.",
+    "winget": "xanderfrangos.twinkletray",
+    "choco": "twinkle-tray",
+    "link": "https://twinkletray.com/",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "wingetui": {
     "name": "UniGetUI",
@@ -2158,6 +2616,16 @@
     "choco": "na",
     "link": "https://playvalorant.com/pt-br/",
     "foss": false
+  },
+  "testdisk": {
+    "name": "TestDisk e PhotoRec",
+    "category": "Ferramentas Pro",
+    "description": "Recupera partições e arquivos perdidos.",
+    "winget": "CGSecurity.TestDisk",
+    "choco": "testdisk-photorec",
+    "link": "https://www.cgsecurity.org/wiki/TestDisk",
+    "foss": true,
+    "novo": "2026-12-26"
   },
   "ventoy": {
     "name": "Ventoy",
@@ -2240,6 +2708,16 @@
     "link": "https://vivaldi.com/",
     "foss": false
   },
+  "upscayl": {
+    "name": "Upscayl",
+    "category": "Multimídia",
+    "description": "Aumenta a resolução de imagens com IA local.",
+    "winget": "Upscayl.Upscayl",
+    "choco": "upscayl",
+    "link": "https://upscayl.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
   "vlc": {
     "name": "VLC (Video Player)",
     "category": "Multimídia",
@@ -2321,6 +2799,26 @@
     "link": "https://www.win-rar.com/",
     "foss": false
   },
+  "whocrashed": {
+    "name": "WhoCrashed",
+    "category": "Ferramentas Pro",
+    "description": "Explica a causa das telas azuis.",
+    "winget": "Resplendence.WhoCrashed",
+    "choco": "whocrashed",
+    "link": "https://www.resplendence.com/whocrashed",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "winbox": {
+    "name": "WinBox",
+    "category": "Ferramentas Pro",
+    "description": "Administra roteadores MikroTik.",
+    "winget": "Mikrotik.Winbox",
+    "choco": "winbox",
+    "link": "https://mikrotik.com/download",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
   "winscp": {
     "name": "WinSCP",
     "category": "Ferramentas Pro",
@@ -2347,6 +2845,16 @@
     "choco": "wireshark",
     "link": "https://www.wireshark.org/",
     "foss": true
+  },
+  "zerotier": {
+    "name": "ZeroTier One",
+    "category": "Ferramentas Pro",
+    "description": "Rede virtual privada entre os seus aparelhos.",
+    "winget": "ZeroTier.ZeroTierOne",
+    "choco": "zerotier-one",
+    "link": "https://www.zerotier.com/",
+    "foss": false,
+    "novo": "2026-12-26"
   },
   "WiseProgramUninstaller": {
     "name": "Wise Program Uninstaller (WiseCleaner)",
@@ -2419,5 +2927,197 @@
     "choco": "zotero",
     "link": "https://www.zotero.org/",
     "foss": true
+  },
+  "1password": {
+    "name": "1Password",
+    "category": "Segurança",
+    "description": "Gerenciador de senhas seguro.",
+    "winget": "AgileBits.1Password",
+    "choco": "1password",
+    "link": "https://1password.com/",
+    "foss": false
+  },
+  "adwcleaner": {
+    "name": "AdwCleaner",
+    "category": "Segurança",
+    "description": "Remove adwares, barras e programas indesejados.",
+    "winget": "Malwarebytes.AdwCleaner",
+    "choco": "adwcleaner",
+    "link": "https://www.malwarebytes.com/adwcleaner",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "bitwarden": {
+    "name": "Bitwarden",
+    "category": "Segurança",
+    "description": "Gerenciador de senhas de código aberto.",
+    "winget": "Bitwarden.Bitwarden",
+    "choco": "bitwarden",
+    "link": "https://bitwarden.com/",
+    "foss": true
+  },
+  "cryptomator": {
+    "name": "Cryptomator",
+    "category": "Segurança",
+    "description": "Criptografa arquivos guardados na nuvem.",
+    "winget": "Cryptomator.Cryptomator",
+    "choco": "cryptomator",
+    "link": "https://cryptomator.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "enteauth": {
+    "name": "Ente Auth",
+    "category": "Segurança",
+    "description": "Autenticador 2FA de código aberto com backup criptografado.",
+    "winget": "ente-io.auth-desktop",
+    "choco": "ente-auth",
+    "link": "https://ente.io/auth/",
+    "foss": true
+  },
+  "eraser": {
+    "name": "Eraser",
+    "category": "Segurança",
+    "description": "Apaga arquivos sem chance de recuperação.",
+    "winget": "Eraser.Eraser",
+    "choco": "eraser",
+    "link": "https://eraser.heidi.ie/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "gpg4win": {
+    "name": "Gpg4win",
+    "category": "Segurança",
+    "description": "Criptografia e assinatura de e-mails e arquivos.",
+    "winget": "GnuPG.Gpg4win",
+    "choco": "gpg4win",
+    "link": "https://www.gpg4win.org/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "keepass": {
+    "name": "KeePass",
+    "category": "Segurança",
+    "description": "Cofre de senhas clássico, guardado só no PC.",
+    "winget": "DominikReichl.KeePass",
+    "choco": "keepass",
+    "link": "https://keepass.info/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "keepassxc": {
+    "name": "KeePassXC",
+    "category": "Segurança",
+    "description": "Gerenciador de senhas offline de código aberto.",
+    "winget": "KeePassXCTeam.KeePassXC",
+    "choco": "keepassxc",
+    "link": "https://keepassxc.org/",
+    "foss": true
+  },
+  "malwarebytes": {
+    "name": "Malwarebytes",
+    "category": "Segurança",
+    "description": "Remove malwares, adwares e ransomwares.",
+    "winget": "Malwarebytes.Malwarebytes",
+    "choco": "malwarebytes",
+    "link": "https://www.malwarebytes.com/",
+    "foss": false
+  },
+  "shutup10": {
+    "name": "O&O ShutUp10++",
+    "category": "Segurança",
+    "description": "Desliga telemetria e coleta de dados do Windows.",
+    "winget": "OO-Software.ShutUp10",
+    "choco": "shutup10",
+    "link": "https://www.oo-software.com/en/shutup10",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "openhashtab": {
+    "name": "OpenHashTab",
+    "category": "Segurança",
+    "description": "Confere o hash de arquivos baixados.",
+    "winget": "namazso.OpenHashTab",
+    "choco": "openhashtab",
+    "link": "https://github.com/namazso/OpenHashTab",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "portmaster": {
+    "name": "Portmaster",
+    "category": "Segurança",
+    "description": "Firewall que mostra e bloqueia conexões por programa.",
+    "winget": "Safing.Portmaster",
+    "choco": "portmaster",
+    "link": "https://safing.io/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "protonauth": {
+    "name": "Proton Authenticator",
+    "category": "Segurança",
+    "description": "Autenticador 2FA da Proton.",
+    "winget": "Proton.ProtonAuthenticator",
+    "choco": "protonauth",
+    "link": "https://proton.me/authenticator",
+    "foss": true
+  },
+  "protonpass": {
+    "name": "Proton Pass",
+    "category": "Segurança",
+    "description": "Gerenciador de senhas da Proton.",
+    "winget": "Proton.ProtonPass",
+    "choco": "protonpass",
+    "link": "https://proton.me/pass",
+    "foss": true
+  },
+  "sandboxieplus": {
+    "name": "Sandboxie-Plus",
+    "category": "Segurança",
+    "description": "Abre programas suspeitos isolados do sistema.",
+    "winget": "Sandboxie.Plus",
+    "choco": "sandboxie-plus",
+    "link": "https://sandboxie-plus.com/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "simplewall": {
+    "name": "Simplewall",
+    "category": "Segurança",
+    "description": "Firewall simples para controlar o acesso à internet.",
+    "winget": "Henry++.simplewall",
+    "choco": "simplewall",
+    "link": "https://github.com/henrypp/simplewall",
+    "foss": true
+  },
+  "veracrypt": {
+    "name": "VeraCrypt",
+    "category": "Segurança",
+    "description": "Criptografa discos, partições e pendrives.",
+    "winget": "IDRIX.VeraCrypt",
+    "choco": "veracrypt",
+    "link": "https://veracrypt.io/",
+    "foss": true,
+    "novo": "2026-12-26"
+  },
+  "windowsfirewallcontrol": {
+    "name": "Windows Firewall Control",
+    "category": "Segurança",
+    "description": "Controle simples do Firewall do Windows.",
+    "winget": "BiniSoft.WindowsFirewallControl",
+    "choco": "windowsfirewallcontrol",
+    "link": "https://www.binisoft.org/wfc",
+    "foss": false,
+    "novo": "2026-12-26"
+  },
+  "yubicoauth": {
+    "name": "Yubico Authenticator",
+    "category": "Segurança",
+    "description": "Códigos de dois fatores com chave YubiKey.",
+    "winget": "Yubico.Authenticator",
+    "choco": "yubico-authenticator",
+    "link": "https://www.yubico.com/products/yubico-authenticator/",
+    "foss": true,
+    "novo": "2026-12-26"
   }
 }

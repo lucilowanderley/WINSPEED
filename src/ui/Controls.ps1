@@ -184,6 +184,20 @@ function New-WSBadge {
     return $b
 }
 
+function New-WSNewTag {
+    <#
+    .SYNOPSIS
+        Etiqueta NOVO preenchida, para cartoes e filtros sem espaco para o selo comum.
+    #>
+    param([string]$Margin = '0')
+    $b = New-WSBadge -Text 'NOVO' -Brush AccentTextBrush
+    $b.Margin = $Margin
+    $b.Padding = '6,1'
+    $b.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentBrush')
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush')
+    return $b
+}
+
 function Register-WSFilterItem {
     param([string]$Page, $Container, [string]$Text, [string]$Category = '', $CheckBox)
     if (-not $sync.Filter) { $sync.Filter = @{} }
