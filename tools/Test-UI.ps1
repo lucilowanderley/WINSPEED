@@ -392,6 +392,32 @@ try {
 } catch { $failures.Add("Apps inventario: $($_.Exception.Message)") }
 $sync.UI.NavHome.IsChecked = $true
 
+# Instalacao de apps: nao fica presa (programa parado, programa que o instalador deixa aberto, disputa com a deteccao)
+try {
+    $ti = Get-Date
+    $r1 = Invoke-WSPackageTool -FilePath 'cmd.exe' -Arguments @('/c', 'start /b ping.exe -n 45 127.0.0.1 >nul & exit 7')
+    $s1 = [int]((Get-Date) - $ti).TotalSeconds
+    if ($r1.ExitCode -ne 7 -or $s1 -gt 20) { $failures.Add("Instalador que deixa um programa aberto: codigo $($r1.ExitCode) em $s1 s") }
+    $ti = Get-Date
+    $r2 = Invoke-WSPackageTool -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-Command', 'Start-Sleep 90') -StallSeconds 8
+    $s2 = [int]((Get-Date) - $ti).TotalSeconds
+    if (-not $r2.Stalled -or $s2 -gt 60) { $failures.Add("Programa parado nao foi encerrado ($s2 s)") }
+    $ti = Get-Date
+    $sync.Busy = $true
+    try { $r3 = Invoke-WSPackageTool -FilePath 'ping.exe' -Arguments @('-n', '45', '127.0.0.1') -Yield } finally { $sync.Busy = $false }
+    $s3 = [int]((Get-Date) - $ti).TotalSeconds
+    if (-not $r3.Yielded -or $s3 -gt 15) { $failures.Add("Deteccao de apps nao cedeu a vez ($s3 s)") }
+    $sync.LowMemory = $true
+    $ti = Get-Date
+    $r4 = Invoke-WSApps -Keys @('notepadplus') -Action install
+    $s4 = [int]((Get-Date) - $ti).TotalSeconds
+    if (@($r4.Ok).Count -ne 1) { $failures.Add("Notepad++ nao foi instalado: $(@($sync.LogText.ToString() -split "`n" | Select-Object -Last 6) -join ' / ')") }
+    $quick = Get-WSAppInventory -Quick
+    if (@($quick.CatalogInstalled) -notcontains 'notepadplus') { $failures.Add('Deteccao rapida nao achou o Notepad++') }
+    Write-Host "Instalacao de apps: filho aberto=$s1 s, parado=$s2 s, cedeu=$s3 s, Notepad++=$s4 s"
+} catch { $failures.Add("Instalacao de apps: $($_.Exception.Message)") }
+finally { $sync.LowMemory = $null }
+
 # Clone: copia de sombra + captura DISM de uma pasta pequena
 $cloneDir = Join-Path $env:TEMP 'ws-clone-teste'
 $shadowT = $null

@@ -585,7 +585,9 @@ function Set-WSAppInstalledState {
 function Update-WSAppInventory {
     param([switch]$ShowOthers)
     if ($ShowOthers) { $sync.ShowOtherPrograms = $true }
-    Start-WSJob -Background -Name "Detectando aplicativos instalados" -ScriptBlock { Get-WSAppInventory } -OnComplete {
+    # Com pouca memoria, o WinGet so entra na deteccao quando o usuario pede (Detectar instalados)
+    $quick = (Test-WSLowMemory) -and -not $ShowOthers
+    Start-WSJob -Background -Name "Detectando aplicativos instalados" -Arguments @{ Q = $quick } -ScriptBlock { param($Q) Get-WSAppInventory -Quick:$Q } -OnComplete {
         $r = @($args[0] | Where-Object { $_ -and $_.PSObject.Properties['CatalogInstalled'] })[-1]
         if (-not $r) { return }
         Set-WSAppInstalledState -Installed $r.CatalogInstalled
