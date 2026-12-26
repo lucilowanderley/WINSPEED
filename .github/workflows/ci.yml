@@ -32,6 +32,16 @@ jobs:
             exit 1
           fi
 
+  svchost:
+    name: Testar analise do svchost no Windows
+    runs-on: windows-latest
+    needs: compilar
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testar no Windows PowerShell 5.1
+        shell: powershell
+        run: ./tools/Test-Svchost.ps1
+
   interface:
     name: Testar interface no Windows
     runs-on: windows-latest
