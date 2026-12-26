@@ -50,12 +50,14 @@ function Get-WSNameDistance {
     for ($j = 0; $j -le $B.Length; $j++) { $d[0, $j] = $j }
     for ($i = 1; $i -le $A.Length; $i++) {
         for ($j = 1; $j -le $B.Length; $j++) {
+            # O PowerShell 5.1 nao aceita $d[$x, $y] dentro de [Math]::Min(...)
             $i1 = $i - 1; $j1 = $j - 1
-            $cost = if ($A[$i1] -eq $B[$j1]) { 0 } else { 1 }
-            $v = [Math]::Min([Math]::Min($d[$i1, $j] + 1, $d[$i, $j1] + 1), $d[$i1, $j1] + $cost)
+            $del = $d[$i1, $j]; $ins = $d[$i, $j1]; $v = $d[$i1, $j1]
+            if ($A[$i1] -ne $B[$j1]) { $v = 1 + (@($del, $ins, $v) | Measure-Object -Minimum).Minimum }
             if ($i -gt 1 -and $j -gt 1 -and $A[$i1] -eq $B[$j - 2] -and $A[$i - 2] -eq $B[$j1]) {
                 $i2 = $i - 2; $j2 = $j - 2
-                $v = [Math]::Min($v, $d[$i2, $j2] + 1)
+                $swap = $d[$i2, $j2] + 1
+                if ($swap -lt $v) { $v = $swap }
             }
             $d[$i, $j] = $v
         }

@@ -649,7 +649,7 @@ $expected = @(Get-WSItems $sync.configs.tweaks | Where-Object { Test-WSNew $_.Va
 Write-Host "Etiqueta NOVO: $($tagged.Count) de $($expected.Count)"
 if ($tagged.Count -ne $expected.Count) { $failures.Add('Etiqueta NOVO nao confere com o catalogo') }
 
-# Analise do svchost: PC limpo e depois com imitacoes inofensivas
+# Tela Seguranca: analise do svchost pela interface (a analise em si e testada no Test-Svchost.ps1)
 $sync.UI.NavSecurity.IsChecked = $true
 Wait-UI 300
 if (@($sync.UI.NavSecurity.Content.Children)[-1].Child.Text -ne 'NOVO') { $failures.Add('Menu Seguranca sem a etiqueta NOVO') }
@@ -659,49 +659,16 @@ Wait-Jobs -TimeoutSeconds 300
 $sv = $sync.SvcHostResult
 if (-not $sv) { $failures.Add('Analise do svchost sem resultado') }
 else {
-    Write-Host (Get-WSSvcHostReport -Result $sv)
-    if ($sv.Processes -lt 10 -or $sv.Services -lt 50 -or $sv.Files -lt 100) { $failures.Add("Analise do svchost leu pouco: $($sv.Processes)/$($sv.Services)/$($sv.Files)") }
-    if ($sv.State -ne 'ok') { $failures.Add("Analise do svchost acusou um Windows limpo: $($sv.Bad)/$($sv.Warn)") }
+    if ((Get-WSSvcHostReport -Result $sv) -notmatch "$($sv.Processes) processos") { $failures.Add('Relatorio do svchost errado') }
     Save-Shot '47-Seguranca-svchost'
-    $fk = Join-Path $env:TEMP 'ws_svchost'
-    New-Item $fk -ItemType Directory -Force | Out-Null
-    $kids = @()
-    try {
-        foreach ($n in 'svchost.exe', 'scvhost.exe') {
-            Copy-Item "$env:SystemRoot\System32\PING.EXE" "$fk\$n" -Force
-            $kids += Start-Process "$fk\$n" -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru
-        }
-        Add-Type -TypeDefinition 'public class WSTesteSvc { }' -OutputAssembly "$fk\ws_teste.dll"
-        New-Service -Name WSTesteSvc -BinaryPathName "$env:SystemRoot\System32\svchost.exe -k netsvcs" -StartupType Manual | Out-Null
-        New-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\WSTesteSvc\Parameters' -Force | Out-Null
-        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WSTesteSvc\Parameters' -Name ServiceDll -Type ExpandString -Value "$fk\ws_teste.dll"
-        Start-WSSvcHostAnalysis
-        Wait-Jobs -TimeoutSeconds 300
-        $sv = $sync.SvcHostResult
-        Write-Host (Get-WSSvcHostReport -Result $sv)
-        foreach ($e in @(@('svchost.exe', 'bad'), @('scvhost.exe', 'warn'), @('ws_teste.dll', 'bad'))) {
-            if (-not @($sv.Items | Where-Object { $_.Path -like "*\ws_svchost\$($e[0])" -and $_.State -eq $e[1] -and $_.Sha256 }).Count) { $failures.Add("Analise do svchost nao acusou $($e[0]) como $($e[1])") }
-        }
-        if ($sv.Bad + $sv.Warn -ne 3) { $failures.Add("Analise do svchost: esperava 3 itens, veio $($sv.Bad + $sv.Warn)") }
-        Save-Shot '48-Seguranca-svchost-suspeito'
-    } catch { $failures.Add("Analise do svchost: $($_.Exception.Message)") }
-    finally {
-        $kids | Stop-Process -Force -ErrorAction SilentlyContinue
-        & sc.exe delete WSTesteSvc | Out-Null
-        Start-Sleep 1
-        Remove-Item $fk -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-. ([scriptblock]::Create((Get-WSModuleText -Name svchost)))
-foreach ($n in 'scvhost.exe', 'svch0st.exe', 'svhost.exe', 'svchosts.exe', 'svchost32.exe', 'svchost.exe.exe') { if (-not (Test-WSSvcHostLookalike $n)) { $failures.Add("Imitador nao reconhecido: $n") } }
-foreach ($n in 'svchost.exe', 'sihost.exe', 'dashost.exe', 'conhost.exe', 'taskhostw.exe', 'services.exe') { if (Test-WSSvcHostLookalike $n) { $failures.Add("Nome legitimo acusado: $n") } }
-$real = "$env:SystemRoot\System32\svchost.exe"
-foreach ($c in @(
-        @('ok', 'services.exe', "$real -k netsvcs -p", 'microsoft'), @('ok', 'services.exe', '', 'microsoft'), @('ok', 'MsMpEng.exe', $real, 'microsoft'),
-        @('bad', 'services.exe', $real, 'microsoft'), @('warn', 'explorer.exe', "$real -k netsvcs", 'microsoft'), @('warn', '', "$real -k netsvcs", 'microsoft'),
-        @('warn', 'services.exe', "$real -k grupofalso", 'microsoft'), @('bad', 'services.exe', "$real -k netsvcs", 'unsigned'))) {
-    $r = Test-WSSvcHostProcess -Path $real -ParentName $c[1] -CommandLine $c[2] -Trust $c[3] -Groups @('netsvcs')
-    if ($r.State -ne $c[0]) { $failures.Add("Test-WSSvcHostProcess: esperava $($c[0]), veio $($r.State) ($($c -join ' | '))") }
+    $sv.State = 'bad'; $sv.Bad = 1; $sv.Warn = 1
+    $sv.Items = @(
+        [pscustomobject]@{ State = 'bad'; Title = 'svchost.exe (processo 4321)'; Detail = "Exemplo de item suspeito."; Path = 'C:\Users\Teste\AppData\Local\Temp\svchost.exe'; Trust = 'unsigned'; Sha256 = ('A' * 64) },
+        [pscustomobject]@{ State = 'warn'; Title = 'exemplo.dll'; Detail = "Exemplo de item para conferir."; Path = 'C:\Windows\System32\exemplo.dll'; Trust = 'unsigned'; Sha256 = ('B' * 64) }
+    ) + @($sv.Items)
+    Show-WSSvcHostResult -Result $sv
+    if ($sync.UI.SvcHostResults.Children.Count -ne $sv.Items.Count + 1) { $failures.Add('Tela Seguranca nao mostrou todos os itens') }
+    Save-Shot '48-Seguranca-svchost-suspeito'
 }
 $sync.UI.NavHome.IsChecked = $true
 
