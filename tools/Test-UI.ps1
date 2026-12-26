@@ -565,6 +565,12 @@ Invoke-WSTweak -Key TweakMemKernel
 if ((Get-WSTweakState -Key TweakMemKernel) -ne 'nao' -or $sync.SkippedTweaks.Count -ne 1) { $failures.Add('Ajuste de 16 GB nao foi pulado em PC com 4 GB') }
 function Get-WSRamGB { 32 }
 foreach ($item in @(Get-WSItems $sync.configs.tweaks | Where-Object { $_.Value.category -in 'memoria', 'discos', 'janelas' })) {
+    if ($item.Key -eq 'TweakDiskPower') {
+        # Valores diferentes de zero antes, para provar que aplicar zera e desfazer devolve
+        powercfg.exe /setacvalueindex SCHEME_CURRENT 0012ee47-9041-4b5d-9b77-535fba8b1442 6738e2c4-e8a5-4a42-b16a-e040e769756e 600
+        powercfg.exe /setacvalueindex SCHEME_CURRENT 0012ee47-9041-4b5d-9b77-535fba8b1442 0b2d69d7-a2a1-449c-9680-f91c70521c60 1
+        powercfg.exe /setacvalueindex SCHEME_CURRENT 501a4d13-42af-4429-9fd1-a8218c268e20 ee12f906-d277-404b-b6da-e5fa1a576df5 2
+    }
     Invoke-WSTweak -Key $item.Key
     $on = Get-WSTweakState -Key $item.Key
     if ($item.Key -eq 'TweakDiskPower') {
@@ -572,11 +578,15 @@ foreach ($item in @(Get-WSItems $sync.configs.tweaks | Where-Object { $_.Value.c
         $saved = @($pw.GetValueNames() | ForEach-Object { [pscustomobject]@{ Id = $_ -split '\|'; Old = $pw.GetValue($_) } })
         $read = { param($i) [Convert]::ToInt64(@([regex]::Matches((powercfg.exe /qh $i[0] $i[1] $i[2] | Out-String), ':\s*0x([0-9a-fA-F]{8})\s') | ForEach-Object { $_.Groups[1].Value })[-2], 16) }
         Write-Host "Energia dos discos: $($saved.Count) opcoes, antes=$(@($saved.Old) -join ',')"
-        if (-not $saved.Count) { $failures.Add('Energia dos discos: nenhuma opcao lida') }
+        if ((@($saved.Old | Sort-Object) -join ',') -ne '1,2,600') { $failures.Add('Energia dos discos: valores anteriores nao foram guardados') }
         foreach ($s in $saved) { if ((& $read $s.Id) -ne 0) { $failures.Add("Energia dos discos nao aplicada: $($s.Id[2])") } }
         Invoke-WSTweak -Key $item.Key -Undo
         foreach ($s in $saved) { if ((& $read $s.Id) -ne $s.Old) { $failures.Add("Energia dos discos nao desfeita: $($s.Id[2])") } }
         continue
+    }
+    if ($item.Key -eq 'TweakDiskDefaults') {
+        $pf = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters').EnablePrefetcher
+        Write-Host "SysMain: $((Get-Service SysMain).StartType) / $((Get-Service SysMain).Status); EnablePrefetcher depois de iniciar=$pf"
     }
     if ($item.Key -eq 'TweakWindowAnimations') {
         $m = (Get-ItemProperty $desk).UserPreferencesMask
