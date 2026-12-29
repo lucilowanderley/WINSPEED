@@ -147,21 +147,22 @@ function Invoke-WSCleanup {
         switch ($t.Special) {
             'RecycleBin' { Clear-WSRecycleBin }
             'WUCache' {
-                Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
+                Set-WSServiceState -Name wuauserv, bits -State Stopped
                 foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
-                Start-Service -Name wuauserv, bits -ErrorAction SilentlyContinue
+                Set-WSServiceState -Name wuauserv, bits -State Running
             }
             'DeliveryOpt' {
                 if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
                 foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
             }
             'WinSxS' {
-                Start-Process -FilePath dism.exe -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' -NoNewWindow -Wait
+                [void](Invoke-WSProcess -FilePath dism.exe -Arguments '/Online', '/Cleanup-Image', '/StartComponentCleanup' -IdleSeconds 0 -Label "A limpeza de componentes (DISM)")
             }
             'WindowsOld' {
                 $path = "$env:SystemDrive\Windows.old"
                 if (Test-Path $path) {
-                    takeown.exe /F $path /R /A /D Y 2>&1 | Out-Null
+                    # A resposta do /D muda com o idioma do Windows (S em portugues, Y em ingles)
+                    foreach ($yes in 'S', 'Y') { takeown.exe /F $path /R /A /D $yes 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { break } }
                     icacls.exe $path /grant '*S-1-5-32-544:F' /T /C /Q 2>&1 | Out-Null
                     Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
                 }
@@ -175,7 +176,7 @@ function Invoke-WSCleanup {
             }
         }
         $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
-        $diff = [Math]::Max(0, $before - $after)
+        $diff = [Math]::Max(0.0, [double]$before - [double]$after)   # com 0 inteiro, mais de 2 GB dava erro
         $freed += $diff
         $remaining[$t.Key] = if ($t.Special -eq 'WinSxS') { -1 } else { $after }
         if ($after -gt 1MB) { Write-WSLog ("{0}: {1} ficaram (arquivos em uso ou sem permissão)" -f $t.Name, (Format-WSSize $after)) -Level WARN }

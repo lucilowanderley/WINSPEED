@@ -281,11 +281,16 @@ function New-WSRestorePoint {
     param([string]$Description = 'WINSPEED')
     try {
         Write-WSLog "Criando ponto de restauração..."
-        Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue
         $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
         Set-ItemProperty -Path $key -Name 'SystemRestorePointCreationFrequency' -Type DWord -Value 0 -Force
-        Checkpoint-Computer -Description $Description -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        # A copia de sombra pode nunca responder (disco com defeito, servico VSS preso)
+        Invoke-WSLimited -TimeoutSeconds 300 -Label "O ponto de restauração" -ArgumentList $Description, "$env:SystemDrive\" -ScriptBlock {
+            param($Description, $Drive)
+            $ProgressPreference = 'SilentlyContinue'
+            Enable-ComputerRestore -Drive $Drive -ErrorAction SilentlyContinue
+            Checkpoint-Computer -Description $Description -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        } | Out-Null
         Write-WSLog "Ponto de restauração criado." -Level OK
         return $true
     } catch {

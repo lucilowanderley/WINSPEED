@@ -277,6 +277,7 @@ function Build-WSRepairPage {
                 $keys = Get-WSChecked -Group features
                 if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um recurso." | Out-Null; return }
                 Start-WSJob -Name "Instalando recursos do Windows" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Install-WSFeatures -Keys $Keys } -OnComplete {
+                    if ($sync.LastJobCancelled) { return }
                     Show-WSMessage -Message "Recursos configurados. Reinicie o computador para concluir." -Title "Recursos" | Out-Null
                 } | Out-Null
             }))

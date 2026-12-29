@@ -510,6 +510,71 @@ $tc = Get-Date
 while ($sync.Busy -and ((Get-Date) - $tc).TotalSeconds -lt 20) { Wait-UI 300 }
 Write-Host "Cancelar: filhos ping=$($kidsT.Count) ocupado=$($sync.Busy) botao=$($sync.UI.BtnCancelJob.Visibility) status=$($sync.UI.StatusText.Text)"
 if ($sync.Busy) { $failures.Add('Cancelar nao encerrou a tarefa presa') }
+
+# Travamentos: nada pode prender a fila de tarefas nem esperar uma resposta no terminal
+function Wait-Idle([int]$Seconds) { $t = Get-Date; while ($sync.Busy -and ((Get-Date) - $t).TotalSeconds -lt $Seconds) { Wait-UI 200 }; [int]((Get-Date) - $t).TotalSeconds }
+try {
+    Wait-Jobs
+    # 1. Leituras lentas em segundo plano nao seguram a tarefa do usuario
+    $slow = 1..([Math]::Max(4, [Environment]::ProcessorCount) + 1) | ForEach-Object { Start-WSJob -Background -Name "Lenta $_ (teste)" -ScriptBlock { Start-Sleep 25 } }
+    [void](Start-WSJob -Name 'Fila (teste)' -ScriptBlock { 'ok' })
+    $t1 = Wait-Idle 60
+    if ($t1 -gt 12) { $failures.Add("Tarefa do usuario esperou as leituras em segundo plano ($t1 s)") }
+    Wait-Jobs
+
+    # 2. Comando que pergunta no terminal da erro em vez de esperar
+    $ask = Join-Path $env:TEMP 'ws-pergunta'; New-Item "$ask\sub" -ItemType Directory -Force | Out-Null; Set-Content "$ask\sub\a.txt" 'x'
+    [void](Start-WSJob -Name 'Pergunta (teste)' -Arguments @{ P = $ask } -ScriptBlock { param($P) try { Remove-Item $P } catch { }; try { Read-Host 'x' } catch { }; $sync.TestAsk = 'passou' })
+    $t2 = Wait-Idle 30
+    if ($sync.TestAsk -ne 'passou') { $failures.Add("Comando com pergunta prendeu a tarefa ($t2 s)"); Stop-WSCurrentJob -Force; [void](Wait-Idle 20) }
+    Remove-Item $ask -Recurse -Force -ErrorAction SilentlyContinue
+
+    # 3. Cancelar libera a janela mesmo com a tarefa presa num comando que nao pode ser interrompido
+    [void](Start-WSJob -Name 'Presa no Windows (teste)' -ScriptBlock { [Threading.Thread]::Sleep(60000) })
+    Wait-UI 1000
+    Stop-WSCurrentJob -Force
+    $t3 = Wait-Idle 30
+    if ($sync.Busy) { $failures.Add('Cancelar nao liberou a janela') }
+    $sync.TestAfter = $null
+    [void](Start-WSJob -Name 'Depois de cancelar (teste)' -ScriptBlock { $sync.TestAfter = 'ok' })
+    [void](Wait-Idle 20)
+    if ($sync.TestAfter -ne 'ok') { $failures.Add('Depois de cancelar, outra tarefa nao rodou') }
+
+    # 4. Cancelar nao fecha o que ja estava aberto antes da tarefa
+    $old = Start-Process ping.exe -ArgumentList '-n', '120', '127.0.0.1' -WindowStyle Hidden -PassThru
+    Start-Sleep -Seconds 3
+    [void](Start-WSJob -Name 'Cancelar (teste)' -ScriptBlock { Start-Sleep 60 })
+    Wait-UI 500
+    Stop-WSCurrentJob -Force
+    [void](Wait-Idle 20)
+    if ($old.HasExited) { $failures.Add('Cancelar fechou um programa aberto antes da tarefa') } else { $old.Kill() }
+
+    # 5. Limite de tempo, programa que deixa outro aberto e programa parado com janela
+    $t5 = [Diagnostics.Stopwatch]::StartNew(); $msg5 = ''
+    try { Invoke-WSLimited -TimeoutSeconds 3 -ScriptBlock { Start-Sleep 60 } } catch { $msg5 = $_.Exception.Message }
+    if ($t5.Elapsed.TotalSeconds -gt 15 -or $msg5 -notmatch '3 segundos') { $failures.Add("Limite de tempo falhou: $msg5") }
+    if (@(Invoke-WSLimited -ArgumentList (, [string[]]@('a', 'b')) -ScriptBlock { param([string[]]$L) $L.Count })[-1] -ne 2) { $failures.Add('Limite de tempo: lista de argumentos') }
+    $t5.Restart()
+    $p5 = Invoke-WSProcess -FilePath cmd.exe -Arguments '/c', 'start /b ping.exe -n 45 127.0.0.1 >nul & exit 3'
+    if ($p5.ExitCode -ne 3 -or $t5.Elapsed.TotalSeconds -gt 25) { $failures.Add("Invoke-WSProcess: codigo $($p5.ExitCode) em $([int]$t5.Elapsed.TotalSeconds) s") }
+    $t5.Restart()
+    $p6 = Invoke-WSProcess -FilePath notepad.exe -WindowStyle Normal -IdleSeconds 10 -Only
+    if (-not $p6.Stalled -or $t5.Elapsed.TotalSeconds -gt 60) { $failures.Add("Programa parado com janela nao foi encerrado ($([int]$t5.Elapsed.TotalSeconds) s)") }
+
+    # 6. Servicos: para e inicia dentro do limite
+    Set-WSServiceState -Name wuauserv -State Running
+    Set-WSServiceState -Name wuauserv -State Stopped
+    if ((Get-Service wuauserv).Status -notin 'Stopped', 'StopPending') { $failures.Add('Set-WSServiceState nao parou o Windows Update') }
+
+    # 7. O ajuste que ficou 6 minutos preso: a janela final da Limpeza de Disco (sem o DISM, que demora)
+    $clean = ($sync.configs.tweaks.TweakDiskCleanup.invokeScript -split "`n" | Where-Object { $_ -match 'cleanmgr\.exe' }) -join "`n"
+    $t5.Restart()
+    [void](Start-WSJob -Name 'Limpeza de Disco (teste)' -Arguments @{ S = $clean } -ScriptBlock { param($S) Invoke-WSScript -Script $S -Name 'Limpeza de Disco' })
+    [void](Wait-Idle 400)
+    $t7 = [int]$t5.Elapsed.TotalSeconds
+    if ($sync.Busy) { $failures.Add('Limpeza de Disco nao terminou'); Stop-WSCurrentJob -Force; [void](Wait-Idle 20) }
+    Write-Host "Travamentos: fila=$t1 s, pergunta=$t2 s, cancelar preso=$t3 s, limpeza de disco=$t7 s"
+} catch { $failures.Add("Travamentos: $($_.Exception.Message)") }
 if (Get-Process ping -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @($kidsT | ForEach-Object ProcessId) }) { $failures.Add('Cancelar nao fechou o processo preso') }
 
 # Exclusoes do Defender: avisos de risco e ciclo completo (adicionar, listar, remover) com itens de teste
@@ -928,7 +993,8 @@ try {
     $binDir = Join-Path "$env:SystemDrive\`$Recycle.Bin" $sid
     New-Item -Path $binDir -ItemType Directory -Force | Out-Null
     $fake = Join-Path $binDir '$RWSTEST.bin'
-    [System.IO.File]::WriteAllBytes($fake, (New-Object byte[] 2MB))
+    # 3 GB: acima de 2 GB a conta do espaco liberado dava erro
+    $big = [System.IO.File]::Create($fake); $big.SetLength(3GB); $big.Close()
     # Pasta apagada com caminho longo (mais de 260 caracteres) e arquivo somente leitura, como node_modules
     $deep = Join-Path $binDir ('$RWSDEEP\' + ((1..12 | ForEach-Object { 'pasta_bem_comprida_' + $_ }) -join '\'))
     [void][System.IO.Directory]::CreateDirectory('\\?\' + $deep)
@@ -940,6 +1006,7 @@ try {
     Write-Host "Limpeza da lixeira (antes|liberado|sobrou): $out"
     $parts = "$out" -split '\|'
     if ([long]$parts[0] -lt 2MB) { $failures.Add("Lixeira: o arquivo de teste nao foi contado ($out)") }
+    elseif ([long]$parts[1] -lt 3GB) { $failures.Add("Lixeira: espaco liberado errado ($out)") }
     elseif ([long]$parts[2] -ne 0) { $failures.Add("Lixeira nao foi esvaziada ($out)") }
     if ([System.IO.Directory]::Exists('\\?\' + (Join-Path $binDir '$RWSDEEP'))) { $failures.Add('Lixeira: pasta com caminho longo nao foi apagada') }
 } catch { $failures.Add("Lixeira: $($_.Exception.Message)") }

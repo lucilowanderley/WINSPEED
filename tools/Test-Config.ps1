@@ -77,6 +77,10 @@ foreach ($s in $allScripts) {
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($s[1], [ref]$null, [ref]$errors)
     if ($errors.Count) { Fail "$($s[0]): erro de sintaxe: $($errors[0].Message)" }
     Test-Calls $ast $s[0]
+    # Comandos que podem esperar para sempre: use Invoke-WSProcess, Set-WSServiceState e Invoke-WSWingetPackage
+    foreach ($m in [regex]::Matches($s[1], '(?m)^(?!\s*#).*(Start-Process\b.*\s-Wait\b|\bwinget(\.exe)?\s+(install|uninstall|upgrade)\b|\b(Stop|Start|Restart)-Service\b|\bCheckpoint-Computer\b)')) {
+        Fail "$($s[0]): comando sem limite de tempo: $($m.Value.Trim())"
+    }
 }
 foreach ($f in Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) {
     $errors = $null

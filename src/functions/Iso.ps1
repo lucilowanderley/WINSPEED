@@ -482,7 +482,7 @@ function Export-WSIsoFile {
     $label = 'WINSPEED_' + (Get-Date -Format 'yyMMdd')
     $arguments = @('-m', '-o', '-u2', '-udfver102', "-bootdata:$bootData", "-l$label", "`"$Folder`"", "`"$Output`"")
     Write-WSLog "oscdimg $($arguments -join ' ')"
-    $p = Start-Process -FilePath $oscdimg -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    $p = Invoke-WSProcess -FilePath $oscdimg -Arguments $arguments -IdleSeconds 0 -Label "O oscdimg"
     if ($p.ExitCode -ne 0) { throw "O oscdimg terminou com erro (código $($p.ExitCode))." }
     Write-WSLog ("ISO criada: {0} ({1})" -f $Output, (Format-WSSize (Get-Item $Output).Length)) -Level OK
     return $Output

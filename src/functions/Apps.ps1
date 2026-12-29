@@ -31,12 +31,10 @@ function Get-WSReceivedBytes {
 function Invoke-WSPackageTool {
     <#
     .SYNOPSIS
-        Executa o WinGet/Chocolatey, mostra o tempo na barra de status e encerra o programa se ele travar.
+        Executa o WinGet/Chocolatey e encerra o programa se ele travar.
     .DESCRIPTION
-        Espera so o proprio programa. "Start-Process -Wait" espera tambem tudo o que o instalador
-        deixou aberto, e a tarefa nunca terminava.
         Travado = por StallSeconds nao escreveu nada, nao baixou nada, quase nao usou o processador
-        e nao tem instalador aberto. Com um instalador aberto nunca e encerrado (ha o botao Cancelar).
+        nem o disco e nao tem instalador aberto. Com um instalador aberto o limite e InstallerStallSeconds.
     .PARAMETER Yield
         Leitura em segundo plano: desiste quando uma tarefa do usuario comeca, para nao disputar
         memoria e o WinGet com a instalacao.
@@ -45,47 +43,23 @@ function Invoke-WSPackageTool {
         [Parameter(Mandatory)][string]$FilePath,
         [Parameter(Mandatory)][string[]]$Arguments,
         [int]$StallSeconds = 300,
+        [int]$InstallerStallSeconds = 900,
         [switch]$Yield
     )
-    $out = Join-Path $env:TEMP ("winspeed-saida-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    $base = Join-Path $env:TEMP ("winspeed-saida-{0}" -f [guid]::NewGuid().ToString('N'))
+    $out = "$base.txt"; $err = "$base.erro.txt"
     $r = New-Object PSObject -Property @{ ExitCode = $null; Stalled = $false; Yielded = $false; Output = @() }
-    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $out
+    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
     # Sem guardar o Handle, o PowerShell 5.1 perde o codigo de saida
     [void]$p.Handle
-    $started = Get-Date
-    $lastChange = $started
-    $nextCheck = $started
-    $signature = ''
-    $baseText = [string]$sync.Status.Text
     try {
-        while (-not $p.WaitForExit(1000)) {
-            $now = Get-Date
-            if ($Yield) {
-                if ($sync.Busy) { $r.Yielded = $true; break }
-            } else {
-                $elapsed = $now - $started
-                Set-WSStatus -Text ("{0} - {1}:{2:00}" -f $baseText, [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds) -Percent $sync.Status.Percent
-            }
-            if ($now -lt $nextCheck) { continue }
-            $nextCheck = $now.AddSeconds([Math]::Min(15, [Math]::Max(1, $StallSeconds / 4)))
-            $kids = @(Get-WSChildProcesses -ParentId $p.Id | Where-Object { $_.Name -ne 'conhost.exe' })
-            $cpu = try { $p.Refresh(); $p.TotalProcessorTime.TotalSeconds } catch { 0 }
-            $size = try { (Get-Item -LiteralPath $out -ErrorAction Stop).Length } catch { 0 }
-            $new = "{0}|{1}|{2}" -f $size, [Math]::Floor($cpu / 10), [Math]::Floor((Get-WSReceivedBytes) / 5MB)
-            if ($kids.Count -or $new -ne $signature) { $signature = $new; $lastChange = $now; continue }
-            if (($now - $lastChange).TotalSeconds -ge $StallSeconds) { $r.Stalled = $true; break }
-        }
-        if ($r.Stalled -or $r.Yielded) {
-            foreach ($k in @(Get-WSChildProcesses -ParentId $p.Id)) { Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue }
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-            [void]$p.WaitForExit(10000)
-        } else {
-            $r.ExitCode = $p.ExitCode
-        }
+        $how = Wait-WSProcess -Process $p -AloneSeconds $StallSeconds -IdleSeconds ([Math]::Max($StallSeconds, $InstallerStallSeconds)) -OutputFile $out -Label "O instalador" -Yield:$Yield
+        $r.Stalled = $how -eq 'stalled'
+        $r.Yielded = $how -eq 'yielded'
+        if ($how -eq 'exited') { $r.ExitCode = $p.ExitCode }
     } finally {
-        if (-not $Yield) { $sync.Status.Text = $baseText }
-        $r.Output = @(Get-Content -LiteralPath $out -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' })
-        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+        $r.Output = @(Get-Content -LiteralPath $out, $err -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' })
+        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
     }
     return $r
 }
@@ -112,15 +86,18 @@ function Install-WSWinget {
     Write-WSLog "Instalando/reparando o WinGet..."
     Set-WSStatus -Text "Preparando o WinGet" -Percent -1
     try {
-        Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop | Out-Null
+        Invoke-WSLimited -TimeoutSeconds 90 -ScriptBlock { Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop } | Out-Null
     } catch { }
     if (-not $Force -and (Test-WSWinget)) { return $true }
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Install-PackageProvider -Name NuGet -Force -ErrorAction Stop | Out-Null
-        Install-Module -Name Microsoft.WinGet.Client -Force -AllowClobber -Scope AllUsers -ErrorAction Stop
-        Import-Module Microsoft.WinGet.Client -ErrorAction Stop
-        Repair-WinGetPackageManager -AllUsers -Latest -ErrorAction Stop | Out-Null
+        Invoke-WSLimited -TimeoutSeconds 900 -Label "A instalação do WinGet" -ScriptBlock {
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Install-PackageProvider -Name NuGet -Force -ErrorAction Stop | Out-Null
+            Install-Module -Name Microsoft.WinGet.Client -Force -AllowClobber -Scope AllUsers -ErrorAction Stop
+            Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+            Repair-WinGetPackageManager -AllUsers -Latest -ErrorAction Stop | Out-Null
+        } | Out-Null
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     } catch {
         Write-WSLog "Falha ao instalar o WinGet: $($_.Exception.Message)" -Level ERROR
@@ -135,9 +112,12 @@ function Install-WSChoco {
     Write-WSLog "Instalando o Chocolatey..."
     Set-WSStatus -Text "Instalando o Chocolatey" -Percent -1
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $installer = (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1')
-        & ([scriptblock]::Create($installer)) | Out-Host
+        Invoke-WSLimited -TimeoutSeconds 600 -Label "A instalação do Chocolatey" -ScriptBlock {
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $installer = (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1')
+            & ([scriptblock]::Create($installer))
+        } | Out-Null
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     } catch {
         Write-WSLog "Falha ao instalar o Chocolatey: $($_.Exception.Message)" -Level ERROR
@@ -231,7 +211,8 @@ function Install-WSOffice {
     $cfg = Join-Path $dir 'office-pt-br.xml'
     [IO.File]::WriteAllText($cfg, (Get-WSOfficeConfigXml -Language $Language), (New-Object System.Text.UTF8Encoding($false)))
     Write-WSLog "Instalando o Microsoft 365 só em $Language (pode levar de 10 a 30 minutos)..."
-    $p = Start-Process -FilePath $setup -ArgumentList @('/configure', "`"$cfg`"") -WorkingDirectory $dir -Wait -PassThru -WindowStyle Hidden
+    $p = Invoke-WSProcess -FilePath $setup -Arguments @('/configure', "`"$cfg`"") -WorkingDirectory $dir -IdleSeconds 1800 -Label "O instalador do Office"
+    if ($p.Stalled) { return $false }
     if ($p.ExitCode -ne 0) { Write-WSLog "A instalação do Office terminou com código $($p.ExitCode)." -Level WARN; return $false }
     return $true
 }
@@ -344,16 +325,21 @@ function Get-WSInstalledApps {
 function Remove-WSAppx {
     param([string]$Name)
     Write-WSLog "Removendo $Name..."
-    $packages = Get-AppxPackage -Name "*$Name*" -AllUsers -ErrorAction SilentlyContinue | Sort-Object PackageFullName -Unique
-    foreach ($pkg in $packages) {
-        try {
-            Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction Stop
-        } catch {
-            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop } catch {
-                Write-WSLog "Não foi possível remover $($pkg.Name): $($_.Exception.Message)" -Level WARN
+    $packages = @(Get-AppxPackage -Name "*$Name*" -AllUsers -ErrorAction SilentlyContinue | Sort-Object PackageFullName -Unique)
+    if ($packages.Count -eq 0) { return }
+    # O servico de apps do Windows as vezes nao responde: um pacote preso nao pode parar os outros
+    try {
+        $errors = Invoke-WSLimited -TimeoutSeconds 240 -Label "A remoção de $Name" -ArgumentList (, [string[]]@($packages | ForEach-Object PackageFullName)) -ScriptBlock {
+            param([string[]]$FullNames)
+            $ProgressPreference = 'SilentlyContinue'
+            foreach ($n in $FullNames) {
+                try { Remove-AppxPackage -Package $n -AllUsers -ErrorAction Stop } catch {
+                    try { Remove-AppxPackage -Package $n -ErrorAction Stop } catch { "${n}: $($_.Exception.Message)" }
+                }
             }
         }
-    }
+        foreach ($e in @($errors)) { if ($e) { Write-WSLog "Não foi possível remover $e" -Level WARN } }
+    } catch { Write-WSLog $_.Exception.Message -Level WARN }
 }
 
 function Remove-WSProvisionedAppx {
@@ -492,7 +478,8 @@ function Uninstall-WSProgram {
     if (-not $cmd) { Write-WSLog "$Name não tem desinstalador registrado." -Level WARN; return $false }
     if ($cmd -match 'msiexec(\.exe)?\s+/[IX]\s*(\{[0-9A-Fa-f-]+\})') { $cmd = "msiexec.exe /X $($Matches[2]) /qb /norestart" }
     Write-WSLog "Desinstalando $Name..."
-    $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$cmd`"" -Wait -PassThru -WindowStyle Normal
+    # Pode ter janela esperando o usuario: nunca e encerrado sozinho, mas avisa se ficar parado
+    $p = Invoke-WSProcess -FilePath 'cmd.exe' -Arguments @('/c', "`"$cmd`"") -WindowStyle Normal -IdleSeconds 0 -Label "O desinstalador de $Name" -FollowUninstaller
     $ok = $p.ExitCode -in 0, 3010, 1605, 1641
     if ($ok) { Write-WSLog "$Name desinstalado." -Level OK } else { Write-WSLog "O desinstalador de $Name terminou com código $($p.ExitCode)." -Level WARN }
     return $ok

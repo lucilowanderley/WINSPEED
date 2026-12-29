@@ -45,7 +45,7 @@ function Invoke-WSSystemRepair {
         $n++
         Set-WSStatus -Text "$($step.Label) - etapa $n de 3" -Percent ([int](($n - 1) / 3 * 100))
         Write-WSLog $step.Label
-        $p = Start-Process cmd.exe -ArgumentList $step.Args -NoNewWindow -Wait -PassThru
+        $p = Invoke-WSProcess -FilePath cmd.exe -Arguments $step.Args -IdleSeconds 0 -Label $step.Label
         if ($step.Ok -contains $p.ExitCode) {
             Write-WSLog "$($step.Label): concluído (código $($p.ExitCode))" -Level OK
         } else {
@@ -61,7 +61,7 @@ function Reset-WSWindowsUpdate {
     $sync.RestartNeeded = $true
     if ($Aggressive) { Invoke-WSSystemRepair }
     Set-WSStatus -Text "Parando serviços do Windows Update" -Percent 10
-    foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue }
+    Set-WSServiceState -Name 'BITS', 'wuauserv', 'appidsvc', 'cryptsvc' -State Stopped
 
     Set-WSStatus -Text "Limpando arquivos temporários do Windows Update" -Percent 25
     Remove-Item "$env:ALLUSERSPROFILE\Application Data\Microsoft\Network\Downloader\qmgr*.dat" -ErrorAction SilentlyContinue
@@ -83,7 +83,7 @@ function Reset-WSWindowsUpdate {
         'wuweb.dll', 'qmgr.dll', 'qmgrprxy.dll', 'wucltux.dll', 'muweb.dll', 'wuwebv.dll'
     foreach ($dll in $dlls) {
         $path = Join-Path "$env:SystemRoot\System32" $dll
-        if (Test-Path $path) { Start-Process -FilePath regsvr32.exe -ArgumentList '/s', $path -NoNewWindow -Wait }
+        if (Test-Path $path) { [void](Invoke-WSProcess -FilePath regsvr32.exe -Arguments '/s', $path -IdleSeconds 60 -Only) }
     }
 
     Set-WSStatus -Text "Removendo configurações de WSUS e políticas antigas" -Percent 65
@@ -104,7 +104,7 @@ function Reset-WSWindowsUpdate {
     Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name appidsvc -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name cryptsvc -StartupType Automatic -ErrorAction SilentlyContinue
-    foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Start-Service -Name $svc -ErrorAction SilentlyContinue }
+    Set-WSServiceState -Name 'BITS', 'wuauserv', 'appidsvc', 'cryptsvc' -State Running
 
     Set-WSStatus -Text "Procurando atualizações" -Percent 95
     try { (New-Object -ComObject Microsoft.Update.AutoUpdate).DetectNow() } catch { }
@@ -130,7 +130,7 @@ function Set-WSUpdates {
         Set-WSRegistry -Path $au -Name 'AUOptions' -Type DWord -Value 1
         Set-WSRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' -Name 'DODownloadMode' -Type DWord -Value 0
         foreach ($svc in 'BITS', 'wuauserv', 'UsoSvc') {
-            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+            Set-WSServiceState -Name $svc -State Stopped
             Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
         }
         Remove-Item -Path "$env:windir\SoftwareDistribution\*" -Recurse -Force -ErrorAction SilentlyContinue
@@ -152,7 +152,7 @@ function Set-WSUpdates {
     Set-Service -Name BITS -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name UsoSvc -StartupType Automatic -ErrorAction SilentlyContinue
-    Start-Service -Name UsoSvc -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name UsoSvc -State Running
     $medic = 'HKLM:\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc'
     if ((Get-ItemProperty -Path $medic -Name Start -ErrorAction SilentlyContinue).Start -ne 3) {
         Set-ItemProperty -Path $medic -Name Start -Type DWord -Value 3 -ErrorAction SilentlyContinue
@@ -316,9 +316,10 @@ function Test-WSDNSLatency {
 }
 
 function Set-WSNtpPool {
-    Start-Service w32time -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name w32time -State Running
     w32tm /config /update /manualpeerlist:"a.ntp.br,0x8 b.ntp.br,0x8 pool.ntp.org,0x8" /syncfromflags:MANUAL | Out-Null
-    Restart-Service w32time -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name w32time -State Stopped
+    Set-WSServiceState -Name w32time -State Running
     w32tm /resync | Out-Null
     Write-WSLog "Relógio sincronizado com ntp.br e pool.ntp.org." -Level OK
 }
@@ -337,9 +338,9 @@ function Enable-WSSSHServer {
         Get-WindowsCapability -Name 'OpenSSH.Server*' -Online | Add-WindowsCapability -Online | Out-Null
     }
     Set-Service -Name sshd -StartupType Automatic
-    Start-Service -Name sshd
+    Set-WSServiceState -Name sshd -State Running
     Set-Service -Name ssh-agent -StartupType Automatic -ErrorAction SilentlyContinue
-    Start-Service -Name ssh-agent -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name ssh-agent -State Running
     if (-not (Get-NetFirewallRule -Name 'sshd' -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
     } else {

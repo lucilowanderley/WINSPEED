@@ -397,15 +397,10 @@ function Get-WSCatalogDownloadUrl {
 function Save-WSDownload {
     <#
     .SYNOPSIS
-        Baixa um arquivo (BITS, com WebClient como alternativa).
+        Baixa um arquivo. Sem BITS: ele repete a conexao por ate 14 dias sem avisar.
     #>
     param([string]$Url, [string]$Path)
-    New-Item -Path (Split-Path $Path) -ItemType Directory -Force | Out-Null
-    try { Start-BitsTransfer -Source $Url -Destination $Path -ErrorAction Stop }
-    catch {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        (New-Object System.Net.WebClient).DownloadFile($Url, $Path)
-    }
+    Save-WSFile -Uri $Url -Destination $Path -Label ([IO.Path]::GetFileName($Path))
     if (-not (Test-Path $Path)) { throw "Download falhou: $Url" }
 }
 
@@ -510,7 +505,7 @@ function Install-WSNvidiaDriver {
     }
     Set-WSStatus -Text "Instalando o driver NVIDIA $($Driver.Version) (a tela pode piscar)" -Percent -1
     Write-WSLog "Instalando o driver NVIDIA $($Driver.Version). A tela pode piscar algumas vezes."
-    $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot', '-noeula' -Wait -PassThru
+    $p = Invoke-WSProcess -FilePath $file -Arguments '-s', '-noreboot', '-noeula' -WindowStyle Normal -Label "O instalador da NVIDIA"
     $ok = $p.ExitCode -in 0, 1
     $sync.RestartNeeded = $true
     if ($ok) { Write-WSLog "Driver NVIDIA $($Driver.Version) instalado." -Level OK } else { Write-WSLog "O instalador da NVIDIA terminou com código $($p.ExitCode)." -Level WARN }
