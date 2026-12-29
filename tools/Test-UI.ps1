@@ -58,11 +58,56 @@ $sync.TestErrors = New-Object System.Collections.ArrayList
 
 Initialize-WSRunspacePool
 $window = Initialize-WSWindow
-$window.WindowStartupLocation = 'Manual'
-$window.Left = 0; $window.Top = 0
-$window.Width = 1280; $window.Height = 820
+
+# Tamanho da janela em telas de notebook (area util ja sem a barra de tarefas, em unidades do WPF)
+foreach ($t in @(
+        @{ N = '1920x1080 a 100%'; W = 1920; H = 1032; S = 1 }, @{ N = '1920x1080 a 150%'; W = 1280; H = 672; S = 1 },
+        @{ N = '1366x768 a 100%'; W = 1366; H = 720; S = 1 }, @{ N = '1366x768 a 125%'; W = 1092.8; H = 566.4; S = 1 },
+        @{ N = '1366x768 a 150%'; W = 910.7; H = 464; S = 0.82 }, @{ N = '1024x768 a 100%'; W = 1024; H = 720; S = 0.98 })) {
+    $f = Get-WSWindowFit -AreaWidth $t.W -AreaHeight $t.H
+    Write-Host ("Janela em {0}: {1:N0} x {2:N0}, escala {3:N2}" -f $t.N, $f.Width, $f.Height, $f.Scale)
+    if ($f.Width -gt $t.W -or $f.Height -gt $t.H -or $f.MinWidth -gt $f.Width -or $f.MinHeight -gt $f.Height) { $failures.Add("Janela nao cabe em $($t.N)") }
+    if ([Math]::Abs($f.Scale - $t.S) -gt 0.01) { $failures.Add("Escala errada em $($t.N): $($f.Scale)") }
+}
+# Abertura real no monitor do executor: a janela inteira fica dentro da area util
 $window.ShowActivated = $false
 $window.Show()
+Wait-UI 500
+$area = Get-WSScreenArea
+$desc = "janela $($window.Left),$($window.Top) $($window.ActualWidth) x $($window.ActualHeight); area util $area; tela $([System.Windows.SystemParameters]::PrimaryScreenWidth) x $([System.Windows.SystemParameters]::PrimaryScreenHeight)"
+Write-Host "Abertura: $desc"
+if ($window.Left -lt $area.Left - 1 -or $window.Top -lt $area.Top - 1 -or $window.Left + $window.ActualWidth -gt $area.Right + 1 -or $window.Top + $window.ActualHeight -gt $area.Bottom + 1) { $failures.Add("Janela abriu fora da tela: $desc") }
+# Maximizada nao pode passar da area util (o conteudo tem margem de 7 para a borda que sobra)
+$window.WindowState = 'Maximized'
+Wait-UI 500
+$p1 = $sync.UI.RootBorder.PointToScreen((New-Object System.Windows.Point(0, 0)))
+$p2 = $sync.UI.RootBorder.PointToScreen((New-Object System.Windows.Point($sync.UI.RootBorder.ActualWidth, $sync.UI.RootBorder.ActualHeight)))
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+Write-Host "Maximizada: conteudo de $p1 a $p2; area util $wa"
+if ($p1.X -lt $wa.Left - 1 -or $p1.Y -lt $wa.Top - 1 -or $p2.X -gt $wa.Right + 1 -or $p2.Y -gt $wa.Bottom + 1) { $failures.Add("Maximizada passa da area util: $p1 a $p2, area $wa") }
+$window.WindowState = 'Normal'
+# Telas pequenas simuladas: capturas para conferir se nada fica cortado
+foreach ($t in @(@{ N = '1366x768-125'; W = 1092; H = 566 }, @{ N = '1366x768-150'; W = 910; H = 464 })) {
+    Set-WSWindowFit -Area (New-Object System.Windows.Rect(0, 0, $t.W, $t.H))
+    $window.Width = $t.W; $window.Height = $t.H
+    Wait-UI 300
+    if ($window.ActualWidth -gt $t.W + 1 -or $window.ActualHeight -gt $t.H + 1) { $failures.Add("Janela maior que a tela $($t.N): $($window.ActualWidth) x $($window.ActualHeight)") }
+    foreach ($pg in 'Home', 'Apps', 'Tweaks') {
+        $sync.UI[$WSPages[$pg].Nav].IsChecked = $true
+        if ($pg -eq 'Home') { Show-WSPage -Name Home }
+        Wait-Jobs 180
+        Save-Shot "00-Tela-$($t.N)-$pg"
+    }
+    Show-WSRestartPanel
+    Save-Shot "00-Tela-$($t.N)-Reiniciar"
+    Hide-WSRestartPanel
+}
+$sync.UI.NavHome.IsChecked = $true
+
+# O resto do teste usa o tamanho normal
+Set-WSWindowFit -Area (New-Object System.Windows.Rect(0, 0, 1920, 1040))
+$window.Left = 0; $window.Top = 0
+$window.Width = 1280; $window.Height = 820
 
 Set-WSTheme -Theme Dark
 foreach ($name in $WSPages.Keys) {

@@ -10,8 +10,9 @@
         FontSize="13"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
-        WindowStyle="None" ResizeMode="CanResize">
+        WindowStyle="SingleBorderWindow" ResizeMode="CanResize">
 
+    <!-- SingleBorderWindow, e não None: com None a janela maximizada cobre a barra de tarefas. O WindowChrome esconde a moldura. -->
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="56" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
