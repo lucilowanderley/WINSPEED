@@ -428,6 +428,7 @@ function Select-WSListItem {
     [void]$s.Children.Add((New-WSText -Text $Message -Wrap -Margin '0,0,0,12'))
     $lb = New-Object System.Windows.Controls.ListBox
     $lb.MinHeight = 80
+    $lb.MaxHeight = 260
     $lb.Padding = '4'
     $lb.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'InputBrush')
     $lb.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextBrush')

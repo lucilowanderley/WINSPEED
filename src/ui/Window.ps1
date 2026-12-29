@@ -262,6 +262,70 @@ function Invoke-WSRestartChoice {
     }
 }
 
+function Get-WSWindowFit {
+    <#
+    .SYNOPSIS
+        Calcula tamanho, minimos e escala da janela para caber na area util do monitor (tela sem a barra de tarefas).
+    .DESCRIPTION
+        O layout precisa de pelo menos 1040 x 560. Em telas menores que isso o conteudo e reduzido por igual,
+        para nenhum botao ficar cortado.
+    #>
+    param([double]$AreaWidth, [double]$AreaHeight)
+    $scale = [Math]::Min(1, [Math]::Min($AreaWidth / 1040, $AreaHeight / 560))
+    $scale = [Math]::Max(0.6, $scale)
+    return [pscustomobject]@{
+        Width     = [Math]::Min(1280, $AreaWidth)
+        Height    = [Math]::Min(820, $AreaHeight)
+        MinWidth  = [Math]::Min(1040 * $scale, $AreaWidth)
+        MinHeight = [Math]::Min(660, $AreaHeight)
+        Scale     = $scale
+    }
+}
+
+function Get-WSScreenArea {
+    <#
+    .SYNOPSIS
+        Area util, nas unidades do WPF, do monitor onde a janela esta (ou onde vai abrir: o do cursor do mouse).
+    #>
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $handle = (New-Object System.Windows.Interop.WindowInteropHelper($sync.Form)).Handle
+        $screen = if ($handle -ne [IntPtr]::Zero) { [System.Windows.Forms.Screen]::FromHandle($handle) } else { [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position) }
+        # Pixels para unidades do WPF: depende da escala do Windows (125%, 150%...)
+        $f = [System.Windows.SystemParameters]::PrimaryScreenWidth / [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+        $a = $screen.WorkingArea
+        if ($a.Width -gt 0 -and $a.Height -gt 0) { return New-Object System.Windows.Rect(($a.X * $f), ($a.Y * $f), ($a.Width * $f), ($a.Height * $f)) }
+    } catch { }
+    return [System.Windows.SystemParameters]::WorkArea
+}
+
+function Set-WSWindowFit {
+    <#
+    .SYNOPSIS
+        Ajusta a janela ao monitor. Com a janela ja aberta, so encolhe e reposiciona se ela passar da tela.
+    #>
+    param($Area = (Get-WSScreenArea))
+    $w = $sync.Form
+    $fit = Get-WSWindowFit -AreaWidth $Area.Width -AreaHeight $Area.Height
+    $w.MinWidth = $fit.MinWidth
+    $w.MinHeight = $fit.MinHeight
+    if (-not $w.IsLoaded) {
+        $w.Width = $fit.Width
+        $w.Height = $fit.Height
+    } elseif ($w.WindowState -eq 'Normal') {
+        if ($w.Width -gt $Area.Width) { $w.Width = $Area.Width }
+        if ($w.Height -gt $Area.Height) { $w.Height = $Area.Height }
+        $w.Left = [Math]::Max($Area.Left, [Math]::Min($w.Left, $Area.Right - $w.Width))
+        $w.Top = [Math]::Max($Area.Top, [Math]::Min($w.Top, $Area.Bottom - $w.Height))
+    }
+    $sync.UI.RootBorder.LayoutTransform = New-Object System.Windows.Media.ScaleTransform($fit.Scale, $fit.Scale)
+    # O modo Display so e nitido sem escala
+    $mode = if ($fit.Scale -lt 1) { 'Ideal' } else { 'Display' }
+    [System.Windows.Media.TextOptions]::SetTextFormattingMode($w, $mode)
+    [System.Windows.Shell.WindowChrome]::GetWindowChrome($w).CaptionHeight = 56 * $fit.Scale
+    $sync.WorkArea = [System.Windows.SystemParameters]::WorkArea
+}
+
 function Initialize-WSWindow {
     [xml]$xml = $inputXML
     $reader = New-Object System.Xml.XmlNodeReader $xml
@@ -301,6 +365,8 @@ function Initialize-WSWindow {
                 if ($answer -ne 'Yes') { $_.Cancel = $true }
             }
         })
+
+    Set-WSWindowFit
 
     # Tema
     $sync.UI.ThemeSwitch.Add_Click({
@@ -349,6 +415,8 @@ function Initialize-WSWindow {
     $sync.Timer = New-Object System.Windows.Threading.DispatcherTimer
     $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
     $sync.Timer.Add_Tick({
+            # Resolucao, escala ou barra de tarefas mudou com a janela aberta
+            if ($sync.WorkArea -ne [System.Windows.SystemParameters]::WorkArea) { Set-WSWindowFit }
             try { Update-WSUi } catch { Write-Host "Erro no temporizador: $($_.Exception.Message)" -ForegroundColor Red }
         })
 
