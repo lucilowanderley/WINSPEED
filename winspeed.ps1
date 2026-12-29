@@ -11086,13 +11086,14 @@ function Get-WSWindowFit {
         para nenhum botao ficar cortado.
     #>
     param([double]$AreaWidth, [double]$AreaHeight)
-    $scale = [Math]::Min(1, [Math]::Min($AreaWidth / 1040, $AreaHeight / 560))
+    # 1.0, 1280.0 e 820.0 com casa decimal: com inteiro o PowerShell 5.1 arredonda o resultado
+    $scale = [Math]::Min(1.0, [Math]::Min($AreaWidth / 1040, $AreaHeight / 560))
     $scale = [Math]::Max(0.6, $scale)
     return [pscustomobject]@{
-        Width     = [Math]::Min(1280, $AreaWidth)
-        Height    = [Math]::Min(820, $AreaHeight)
+        Width     = [Math]::Min(1280.0, $AreaWidth)
+        Height    = [Math]::Min(820.0, $AreaHeight)
         MinWidth  = [Math]::Min(1040 * $scale, $AreaWidth)
-        MinHeight = [Math]::Min(660, $AreaHeight)
+        MinHeight = [Math]::Min(660.0, $AreaHeight)
         Scale     = $scale
     }
 }
@@ -17693,8 +17694,9 @@ $inputXML = @'
         FontSize="13"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
-        WindowStyle="None" ResizeMode="CanResize">
+        WindowStyle="SingleBorderWindow" ResizeMode="CanResize">
 
+    <!-- SingleBorderWindow, e n&#xE3;o None: com None a janela maximizada cobre a barra de tarefas. O WindowChrome esconde a moldura. -->
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="56" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
