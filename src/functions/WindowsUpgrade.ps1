@@ -213,7 +213,7 @@ function Install-WSPcHealthCheck {
         Remove-Item $msi -Force -ErrorAction SilentlyContinue
         throw "A assinatura do instalador da Verificação de Integridade do PC não confere."
     }
-    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
+    $p = Invoke-WSProcess -FilePath msiexec.exe -Arguments @('/i', "`"$msi`"", '/qn', '/norestart') -Label "O instalador da Verificação de Integridade"
     Remove-Item $msi -Force -ErrorAction SilentlyContinue
     if ($p.ExitCode -notin 0, 3010, 1638) { throw "A instalação da Verificação de Integridade do PC falhou (código $($p.ExitCode))." }
     if (-not (Test-WSPcHealthCheck)) { Write-WSLog "O instalador terminou (código $($p.ExitCode)), mas o app não aparece como instalado." -Level WARN }

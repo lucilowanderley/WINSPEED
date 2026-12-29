@@ -37,11 +37,16 @@ if (-not $env:WS_TESTE) {
     } catch { }
 }
 Start-WSPendingRebootCheck
+Start-WSConsoleWriter
 $sync.Timer.Start()
 [void]$window.ShowDialog()
 
 # Encerramento
 $sync.Timer.Stop()
-foreach ($job in @($sync.Jobs)) { try { $job.PowerShell.Stop(); $job.PowerShell.Dispose() } catch { } }
-try { $sync.RunspacePool.Close(); $sync.RunspacePool.Dispose() } catch { }
+# Sem esperar: uma tarefa presa num comando do Windows deixava o terminal aberto para sempre
+foreach ($job in @($sync.Jobs)) { try { [void]$job.PowerShell.BeginStop($null, $null) } catch { } }
+$end = (Get-Date).AddSeconds(3)
+while (@($sync.Jobs | Where-Object { -not $_.Handle.IsCompleted }).Count -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+foreach ($pool in $sync.RunspacePool, $sync.JobPool) { try { [void]$pool.BeginClose($null, $null) } catch { } }
+$sync.ConsoleQueue = $null
 Write-Host "WINSPEED encerrado. Até logo!" -ForegroundColor Cyan

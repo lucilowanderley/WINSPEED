@@ -418,6 +418,7 @@ function Invoke-WSQuickOptimize {
         $freed = Invoke-WSCleanup -Keys $Cleanup
         return $freed
     } -OnComplete {
+        if ($sync.LastJobCancelled) { return }
         $freed = @($args[0])[-1]
         Show-WSMessage -Message ("Otimização concluída! {0} liberados.`n`nReinicie o computador para que todas as mudanças tenham efeito." -f (Format-WSSize $freed)) -Title "WINSPEED" | Out-Null
         Update-WSHomeInfoAsync
@@ -695,6 +696,7 @@ function Build-WSTweaksPage {
             if ($answer -eq 'Yes') { $keys = @('TweakRestorePoint') + $keys }
         }
         Start-WSJob -Name "Aplicando $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys } -OnComplete {
+            if ($sync.LastJobCancelled) { return }
             $msg = "Ajustes aplicados! Alguns só terão efeito depois de reiniciar o computador."
             if (@($sync.SkippedTweaks).Count) { $msg += "`n`nNão aplicados, porque este PC tem pouca memória RAM para eles:`n  - " + (@($sync.SkippedTweaks) -join "`n  - ") }
             Show-WSMessage -Message $msg -Title "Ajustes" | Out-Null

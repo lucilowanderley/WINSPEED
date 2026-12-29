@@ -14,7 +14,8 @@ function Write-WSLog {
     )
     $line = "[{0}] {1,-5} {2}" -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
     $color = switch ($Level) { 'WARN' { 'Yellow' } 'ERROR' { 'Red' } 'OK' { 'Green' } default { 'Gray' } }
-    Write-Host $line -ForegroundColor $color
+    # Clicar no terminal pausa tudo o que escreve nele: com a janela aberta, so a tarefa do terminal escreve
+    if ($sync -and $sync.ConsoleQueue) { $sync.ConsoleQueue.Enqueue("$color|$line") } else { Write-Host $line -ForegroundColor $color }
     if ($sync -and $sync.LogQueue) { $sync.LogQueue.Enqueue($line) }
     if ($sync -and $sync.logFile) {
         try { [IO.File]::AppendAllText($sync.logFile, $line + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { }
@@ -54,8 +55,40 @@ function Initialize-WSRunspacePool {
     }
     $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry -ArgumentList 'sync', $sync, 'Estado compartilhado do WINSPEED'))
     $iss.ExecutionPolicy = 'Bypass'
-    $sync.RunspacePool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Max(2, [Environment]::ProcessorCount), $iss, $Host)
+    # Sem $Host: um comando que faria uma pergunta no terminal (minimizado) da erro em vez de esperar para sempre.
+    # Leituras em segundo plano e tarefas do usuario em filas separadas: num PC de 2 nucleos, duas leituras
+    # lentas ocupavam a fila toda, e a instalacao ou os ajustes nem comecavam.
+    $sync.RunspacePool = [RunspaceFactory]::CreateRunspacePool($iss)
+    [void]$sync.RunspacePool.SetMaxRunspaces([Math]::Max(4, [Environment]::ProcessorCount))
     $sync.RunspacePool.Open()
+    $sync.JobPool = [RunspaceFactory]::CreateRunspacePool($iss)
+    [void]$sync.JobPool.SetMaxRunspaces(2)
+    $sync.JobPool.Open()
+}
+
+function Start-WSConsoleWriter {
+    <#
+    .SYNOPSIS
+        Copia o registro para o terminal numa tarefa separada. Se o usuario clicar no terminal (modo de
+        selecao), so essa copia para; a janela e as tarefas continuam.
+    #>
+    $sync.ConsoleQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $rs = [RunspaceFactory]::CreateRunspace($Host)
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('sync', $sync)
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+            $item = $null
+            while ($sync.ConsoleQueue) {
+                while ($sync.ConsoleQueue -and $sync.ConsoleQueue.TryDequeue([ref]$item)) {
+                    $color, $line = $item -split '\|', 2
+                    Write-Host $line -ForegroundColor $color
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }.ToString())
+    [void]$ps.BeginInvoke()
 }
 
 function Start-WSJob {
@@ -80,12 +113,13 @@ function Start-WSJob {
             return $false
         }
         $sync.Busy = $true
+        $sync.BusySince = Get-Date
         $sync.Status.State = 'busy'
         Set-WSStatus -Text "$Name..." -Percent -1
         Write-WSLog "Iniciando: $Name"
     }
     $ps = [PowerShell]::Create()
-    $ps.RunspacePool = $sync.RunspacePool
+    $ps.RunspacePool = if ($Background) { $sync.RunspacePool } else { $sync.JobPool }
     [void]$ps.AddScript($ScriptBlock.ToString())
     # GetEnumerator: com uma entrada chamada "Keys", $Arguments.Keys devolveria o valor dela
     foreach ($e in $Arguments.GetEnumerator()) { [void]$ps.AddParameter([string]$e.Key, $e.Value) }
@@ -107,7 +141,21 @@ function Update-WSJobs {
         Chamado pelo temporizador da interface: finaliza tarefas concluidas.
     #>
     foreach ($job in @($sync.Jobs)) {
-        if (-not $job.Handle.IsCompleted) { continue }
+        if (-not $job.Handle.IsCompleted) {
+            # Cancelada, mas presa dentro de um comando do Windows que nao aceita ser interrompido: libera a
+            # janela; a tarefa se encerra sozinha quando o comando devolver o controle.
+            if ($job.PSObject.Properties['CancelledAt'] -and ((Get-Date) - $job.CancelledAt).TotalSeconds -ge 10) {
+                $sync.Jobs.Remove($job)
+                [void]$sync.JobPool.SetMaxRunspaces($sync.JobPool.GetMaxRunspaces() + 1)
+                $sync.Busy = $false
+                $sync.Status.State = 'idle'
+                Set-WSStatus -Text "Cancelado: $($job.Name)" -Percent -2
+                Write-WSLog "Cancelado: $($job.Name). O Windows ainda pode estar terminando o último passo em segundo plano." -Level WARN
+                $sync.HealthStale = $true
+                if (Get-Command Set-WSPagesStale -ErrorAction SilentlyContinue) { Set-WSPagesStale -CurrentHandled $false }
+            }
+            continue
+        }
         $sync.Jobs.Remove($job)
         $result = $null
         $failed = $false
@@ -143,7 +191,10 @@ function Update-WSJobs {
                 Write-WSLog "Concluído: $($job.Name) em $elapsed s" -Level OK
             }
         }
+        if (-not $job.Background) { $sync.LastJobCancelled = [bool]$job.PSObject.Properties['Cancelled'] }
         if ($job.OnComplete) {
+            # O aviso de conclusao para o relogio da interface: sem isto a barra ficava em "Instalando..."
+            if (-not $job.Background -and (Get-Command Update-WSStatusBar -ErrorAction SilentlyContinue)) { Update-WSStatusBar }
             try { & $job.OnComplete $result } catch { Write-WSLog "Erro ao atualizar a interface: $($_.Exception.Message)" -Level ERROR }
         }
         if (-not $job.Background -and -not $sync.RestartNeeded -and (Get-Command Start-WSPendingRebootCheck -ErrorAction SilentlyContinue)) {
@@ -220,47 +271,70 @@ public class WinSpeedNative {
         Write-WSLog "Reiniciando o Explorador de Arquivos..."
         $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
         Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId } | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 800
-        if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })) {
-            Start-Process explorer.exe
+        # O Windows costuma reabrir sozinho; so abre se ele nao voltar
+        for ($i = 0; $i -lt 8; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId }) { return }
         }
+        Start-Process explorer.exe
     }
 }
 
 function Save-WSFile {
     <#
     .SYNOPSIS
-        Baixa um arquivo mostrando o progresso na barra de status.
+        Baixa um arquivo mostrando o progresso na barra de status. Desiste se a internet parar
+        de responder e tenta de novo; nunca deixa um arquivo pela metade no destino.
     #>
-    param([string]$Uri, [string]$Destination, [string]$Label = 'arquivo')
+    param([string]$Uri, [string]$Destination, [string]$Label = 'arquivo', [int]$Attempts = 3)
+    $ErrorActionPreference = 'Stop'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $folder = Split-Path $Destination -Parent
     if (-not (Test-Path $folder)) { New-Item -Path $folder -ItemType Directory -Force | Out-Null }
-    $request = [Net.HttpWebRequest]::Create($Uri)
-    $request.UserAgent = 'WINSPEED'
-    $response = $request.GetResponse()
-    $total = $response.ContentLength
-    $stream = $response.GetResponseStream()
-    $file = [IO.File]::Create($Destination)
-    try {
-        $buffer = New-Object byte[] 81920
-        $read = 0L
-        $lastPercent = -1
-        while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $file.Write($buffer, 0, $n)
-            $read += $n
-            if ($total -gt 0) {
-                $percent = [int](($read / $total) * 100)
-                if ($percent -ne $lastPercent) {
-                    Set-WSStatus -Text "Baixando $Label ($percent%)" -Percent $percent
-                    $lastPercent = $percent
+    $part = "$Destination.parcial"
+    $before = [string]$sync.Status.Text
+    for ($try = 1; $try -le $Attempts; $try++) {
+        $response = $null; $stream = $null; $file = $null
+        try {
+            $request = [Net.HttpWebRequest]::Create($Uri)
+            $request.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WINSPEED'
+            $request.Timeout = 30000
+            $request.ReadWriteTimeout = 60000
+            $response = $request.GetResponse()
+            $total = [long]$response.ContentLength
+            $stream = $response.GetResponseStream()
+            $file = [IO.File]::Create($part)
+            $buffer = New-Object byte[] 262144
+            $read = 0L
+            $lastPercent = -1
+            while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $file.Write($buffer, 0, $n)
+                $read += $n
+                if ($total -gt 0) {
+                    $percent = [int](($read / $total) * 100)
+                    if ($percent -ne $lastPercent) {
+                        Set-WSStatus -Text "Baixando $Label ($percent%)" -Percent $percent
+                        $lastPercent = $percent
+                    }
                 }
             }
+            $file.Close(); $file = $null
+            if ($total -gt 0 -and $read -ne $total) { throw "o download foi interrompido" }
+            Move-Item -LiteralPath $part -Destination $Destination -Force
+            Set-WSStatus -Text $before -Percent -1
+            return
+        } catch {
+            $reason = $_.Exception.Message
+            if ($file) { $file.Close(); $file = $null }
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+            if ($try -ge $Attempts) { throw "Não foi possível baixar ${Label}: $reason" }
+            Write-WSLog "Download de $Label falhou ($reason). Tentando de novo ($($try + 1) de $Attempts)..." -Level WARN
+            Start-Sleep -Seconds 3
+        } finally {
+            if ($file) { $file.Close() }
+            if ($stream) { $stream.Close() }
+            if ($response) { $response.Close() }
         }
-    } finally {
-        $file.Close()
-        $stream.Close()
-        $response.Close()
     }
 }
 
@@ -289,9 +363,12 @@ function Get-WSModuleText {
         $url = $(if ($sync.Url) { $sync.Url } else { $WSUrl }) -replace 'winspeed\.ps1$', "modulos/$Name.ps1"
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            $wc = New-Object System.Net.WebClient
-            $wc.Encoding = [Text.Encoding]::UTF8
-            $text = $wc.DownloadString($url)
+            # Com limite: algumas telas chamam isto na propria janela
+            $request = [Net.HttpWebRequest]::Create($url)
+            $request.Timeout = 15000
+            $request.ReadWriteTimeout = 15000
+            $response = $request.GetResponse()
+            try { $text = (New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } finally { $response.Close() }
         } catch { throw "Não foi possível baixar o módulo '$Name' ($url). Se o antivírus bloqueou, adicione o endereço como confiável. Detalhe: $($_.Exception.Message)" }
     }
     if ($text -notmatch 'WINSPEED') { throw "O módulo '$Name' baixado não é válido (o antivírus ou a rede devolveu outra página)." }
@@ -303,22 +380,38 @@ function Get-WSModuleText {
 function Get-WSChildProcesses {
     <#
     .SYNOPSIS
-        Todos os processos abertos a partir do WINSPEED (filhos, netos...), do mais novo ao mais antigo.
+        Processos abertos a partir do WINSPEED (filhos, netos...), do mais novo ao mais antigo.
+        O Explorador fica de fora: reiniciado por um ajuste, ele e "pai" de tudo o que o usuario abre.
+    .PARAMETER Since
+        So os abertos a partir desse momento.
     #>
-    param([int]$ParentId = $PID)
-    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate -ErrorAction SilentlyContinue)
-    $found = New-Object System.Collections.ArrayList
+    param([int]$ParentId = $PID, $Table, [datetime]$Since = [datetime]::MinValue)
+    $all = if ($null -ne $Table) { @($Table) } else { @(Get-WSProcessTable) }
+    $byParent = @{}
+    $born = @{}
+    foreach ($p in $all) {
+        $born[[int]$p.ProcessId] = $p.CreationDate
+        $k = [int]$p.ParentProcessId
+        if (-not $byParent.ContainsKey($k)) { $byParent[$k] = New-Object System.Collections.ArrayList }
+        [void]$byParent[$k].Add($p)
+    }
+    $found = @{}
     $queue = New-Object System.Collections.Queue
     $queue.Enqueue($ParentId)
     while ($queue.Count) {
-        $p = $queue.Dequeue()
-        foreach ($c in @($all | Where-Object { $_.ParentProcessId -eq $p -and $_.ProcessId -ne $p })) {
-            # o pai precisa ser mais velho que o filho (o Windows reaproveita numeros de processo)
-            if ($c.ProcessId -in @($found | ForEach-Object ProcessId)) { continue }
-            [void]$found.Add($c); $queue.Enqueue([int]$c.ProcessId)
+        $p = [int]$queue.Dequeue()
+        foreach ($c in @($byParent[$p])) {
+            if ($null -eq $c) { continue }
+            $id = [int]$c.ProcessId
+            if ($id -eq $p -or $id -eq $ParentId -or $found.ContainsKey($id) -or $c.Name -eq 'explorer.exe') { continue }
+            # O Windows reaproveita numeros de processo: o pai de verdade e mais velho que o filho
+            if ($born[$p] -and $c.CreationDate -and $c.CreationDate -lt $born[$p]) { continue }
+            if ($c.CreationDate -and $c.CreationDate -lt $Since) { continue }
+            $found[$id] = $c
+            $queue.Enqueue($id)
         }
     }
-    return @($found | Sort-Object CreationDate -Descending)
+    return @($found.Values | Sort-Object CreationDate -Descending)
 }
 
 function Stop-WSCurrentJob {
@@ -330,7 +423,8 @@ function Stop-WSCurrentJob {
     param([switch]$Force)
     $job = @($sync.Jobs | Where-Object { -not $_.Background }) | Select-Object -First 1
     if (-not $job) { return }
-    $kids = @(Get-WSChildProcesses | Where-Object { $_.Name -notin 'conhost.exe' })
+    # So o que foi aberto depois que a tarefa comecou: o navegador aberto por um link do WINSPEED nao entra
+    $kids = @(Get-WSChildProcesses -Since $job.Started.AddSeconds(-1) | Where-Object { $_.Name -notin 'conhost.exe' })
     $names = (@($kids | ForEach-Object Name | Select-Object -Unique) -join ', ')
     if (-not $Force) {
         $msg = "Cancelar '$($job.Name)'?" + $(if ($names) { "`n`nVão ser fechados: $names" } else { '' }) + "`n`nSe for uma instalação ou desinstalação, o programa pode ficar pela metade; rode de novo depois."
@@ -338,6 +432,7 @@ function Stop-WSCurrentJob {
     }
     $sync.Cancelling = $true
     $job | Add-Member -NotePropertyName Cancelled -NotePropertyValue $true -Force
+    $job | Add-Member -NotePropertyName CancelledAt -NotePropertyValue (Get-Date) -Force
     Write-WSLog "Cancelando '$($job.Name)'..." -Level WARN
     foreach ($k in $kids) {
         try { Stop-Process -Id $k.ProcessId -Force -ErrorAction Stop; Write-WSLog "  fechado: $($k.Name) ($($k.ProcessId))" -Level WARN } catch { }

@@ -166,9 +166,27 @@ function Update-WSUi {
         if ($sync.LogText.Length -gt 300000) { [void]$sync.LogText.Remove(0, $sync.LogText.Length - 200000) }
         $box.ScrollToEnd()
     }
-    # Barra de status
+    Update-WSStatusBar
+    Update-WSJobs
+    $cv = if ($sync.Busy -and -not $sync.Cancelling) { 'Visible' } else { 'Collapsed' }
+    if ($sync.UI.BtnCancelJob -and $sync.UI.BtnCancelJob.Visibility -ne $cv) { $sync.UI.BtnCancelJob.Visibility = $cv }
+    Update-WSRestartIndicator
+    if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
+    if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
+    if ($sync.SpeedRunning) { Update-WSSpeedGauge }
+    # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
+    if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
+}
+
+function Update-WSStatusBar {
     $st = $sync.Status
-    if ($sync.UI.StatusText.Text -ne $st.Text) { $sync.UI.StatusText.Text = $st.Text }
+    $text = [string]$st.Text
+    if ($sync.Busy -and $sync.BusySince) {
+        # O tempo correndo mostra que a tarefa esta viva, mesmo num passo demorado
+        $elapsed = (Get-Date) - $sync.BusySince
+        $text = "{0} - {1}:{2:00}" -f $text, [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds
+    }
+    if ($sync.UI.StatusText.Text -ne $text) { $sync.UI.StatusText.Text = $text }
     $bar = $sync.UI.StatusProgress
     if ($st.Percent -eq -2 -or ($st.State -ne 'busy' -and -not $sync.Busy)) {
         $bar.Visibility = 'Collapsed'
@@ -181,15 +199,6 @@ function Update-WSUi {
         $sync.UI.StatusDot.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, $dot)
         $sync.LastDot = $dot
     }
-    Update-WSJobs
-    $cv = if ($sync.Busy -and -not $sync.Cancelling) { 'Visible' } else { 'Collapsed' }
-    if ($sync.UI.BtnCancelJob -and $sync.UI.BtnCancelJob.Visibility -ne $cv) { $sync.UI.BtnCancelJob.Visibility = $cv }
-    Update-WSRestartIndicator
-    if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
-    if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
-    if ($sync.SpeedRunning) { Update-WSSpeedGauge }
-    # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
-    if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----
@@ -417,8 +426,13 @@ function Initialize-WSWindow {
     $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
     $sync.Timer.Add_Tick({
             # Resolucao, escala ou barra de tarefas mudou com a janela aberta
-            if ($sync.WorkArea -ne [System.Windows.SystemParameters]::WorkArea) { Set-WSWindowFit }
-            try { Update-WSUi } catch { Write-Host "Erro no temporizador: $($_.Exception.Message)" -ForegroundColor Red }
+            try {
+                if ($sync.WorkArea -ne [System.Windows.SystemParameters]::WorkArea) { Set-WSWindowFit }
+                Update-WSUi
+            } catch {
+                $e = $_.Exception.Message
+                if ($sync.LastTimerError -ne $e) { $sync.LastTimerError = $e; Write-WSLog "Erro no temporizador: $e" -Level ERROR }
+            }
         })
 
     # Atalhos de teclado: Ctrl+F pesquisa, F5 recarrega informacoes

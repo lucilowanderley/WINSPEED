@@ -209,7 +209,7 @@ function New-WSCloneIso {
         $flags = if ($est.EditionId) { $est.EditionId } else { 'Professional' }
         $dargs = @('/Capture-Image', "/ImageFile:`"$wim`"", "/CaptureDir:`"$($shadow.Path)`"", "/Name:`"$name`"", "/Description:`"Clone do Windows criado pelo WINSPEED`"", "/Compress:max", "/ConfigFile:`"$cfg`"", "/Flags:$flags", '/CheckIntegrity')
         Write-WSLog "dism $($dargs -join ' ')"
-        $p = Start-Process -FilePath dism.exe -ArgumentList $dargs -NoNewWindow -Wait -PassThru
+        $p = Invoke-WSProcess -FilePath dism.exe -Arguments $dargs -IdleSeconds 0 -Label "O DISM"
         if ($p.ExitCode -ne 0) { throw "O DISM n$([char]0x00E3)o conseguiu capturar o Windows (c$([char]0x00F3)digo $($p.ExitCode)). Veja C:\Windows\Logs\DISM\dism.log." }
         Remove-WSShadowCopy -Shadow $shadow; $shadow = $null
 

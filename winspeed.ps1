@@ -126,12 +126,10 @@ function Get-WSReceivedBytes {
 function Invoke-WSPackageTool {
     <#
     .SYNOPSIS
-        Executa o WinGet/Chocolatey, mostra o tempo na barra de status e encerra o programa se ele travar.
+        Executa o WinGet/Chocolatey e encerra o programa se ele travar.
     .DESCRIPTION
-        Espera so o proprio programa. "Start-Process -Wait" espera tambem tudo o que o instalador
-        deixou aberto, e a tarefa nunca terminava.
         Travado = por StallSeconds nao escreveu nada, nao baixou nada, quase nao usou o processador
-        e nao tem instalador aberto. Com um instalador aberto nunca e encerrado (ha o botao Cancelar).
+        nem o disco e nao tem instalador aberto. Com um instalador aberto o limite e InstallerStallSeconds.
     .PARAMETER Yield
         Leitura em segundo plano: desiste quando uma tarefa do usuario comeca, para nao disputar
         memoria e o WinGet com a instalacao.
@@ -140,47 +138,23 @@ function Invoke-WSPackageTool {
         [Parameter(Mandatory)][string]$FilePath,
         [Parameter(Mandatory)][string[]]$Arguments,
         [int]$StallSeconds = 300,
+        [int]$InstallerStallSeconds = 900,
         [switch]$Yield
     )
-    $out = Join-Path $env:TEMP ("winspeed-saida-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    $base = Join-Path $env:TEMP ("winspeed-saida-{0}" -f [guid]::NewGuid().ToString('N'))
+    $out = "$base.txt"; $err = "$base.erro.txt"
     $r = New-Object PSObject -Property @{ ExitCode = $null; Stalled = $false; Yielded = $false; Output = @() }
-    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $out
+    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
     # Sem guardar o Handle, o PowerShell 5.1 perde o codigo de saida
     [void]$p.Handle
-    $started = Get-Date
-    $lastChange = $started
-    $nextCheck = $started
-    $signature = ''
-    $baseText = [string]$sync.Status.Text
     try {
-        while (-not $p.WaitForExit(1000)) {
-            $now = Get-Date
-            if ($Yield) {
-                if ($sync.Busy) { $r.Yielded = $true; break }
-            } else {
-                $elapsed = $now - $started
-                Set-WSStatus -Text ("{0} - {1}:{2:00}" -f $baseText, [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds) -Percent $sync.Status.Percent
-            }
-            if ($now -lt $nextCheck) { continue }
-            $nextCheck = $now.AddSeconds([Math]::Min(15, [Math]::Max(1, $StallSeconds / 4)))
-            $kids = @(Get-WSChildProcesses -ParentId $p.Id | Where-Object { $_.Name -ne 'conhost.exe' })
-            $cpu = try { $p.Refresh(); $p.TotalProcessorTime.TotalSeconds } catch { 0 }
-            $size = try { (Get-Item -LiteralPath $out -ErrorAction Stop).Length } catch { 0 }
-            $new = "{0}|{1}|{2}" -f $size, [Math]::Floor($cpu / 10), [Math]::Floor((Get-WSReceivedBytes) / 5MB)
-            if ($kids.Count -or $new -ne $signature) { $signature = $new; $lastChange = $now; continue }
-            if (($now - $lastChange).TotalSeconds -ge $StallSeconds) { $r.Stalled = $true; break }
-        }
-        if ($r.Stalled -or $r.Yielded) {
-            foreach ($k in @(Get-WSChildProcesses -ParentId $p.Id)) { Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue }
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-            [void]$p.WaitForExit(10000)
-        } else {
-            $r.ExitCode = $p.ExitCode
-        }
+        $how = Wait-WSProcess -Process $p -AloneSeconds $StallSeconds -IdleSeconds ([Math]::Max($StallSeconds, $InstallerStallSeconds)) -OutputFile $out -Label "O instalador" -Yield:$Yield
+        $r.Stalled = $how -eq 'stalled'
+        $r.Yielded = $how -eq 'yielded'
+        if ($how -eq 'exited') { $r.ExitCode = $p.ExitCode }
     } finally {
-        if (-not $Yield) { $sync.Status.Text = $baseText }
-        $r.Output = @(Get-Content -LiteralPath $out -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' })
-        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+        $r.Output = @(Get-Content -LiteralPath $out, $err -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' })
+        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
     }
     return $r
 }
@@ -207,15 +181,18 @@ function Install-WSWinget {
     Write-WSLog "Instalando/reparando o WinGet..."
     Set-WSStatus -Text "Preparando o WinGet" -Percent -1
     try {
-        Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop | Out-Null
+        Invoke-WSLimited -TimeoutSeconds 90 -ScriptBlock { Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop } | Out-Null
     } catch { }
     if (-not $Force -and (Test-WSWinget)) { return $true }
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Install-PackageProvider -Name NuGet -Force -ErrorAction Stop | Out-Null
-        Install-Module -Name Microsoft.WinGet.Client -Force -AllowClobber -Scope AllUsers -ErrorAction Stop
-        Import-Module Microsoft.WinGet.Client -ErrorAction Stop
-        Repair-WinGetPackageManager -AllUsers -Latest -ErrorAction Stop | Out-Null
+        Invoke-WSLimited -TimeoutSeconds 900 -Label "A instala$([char]0x00E7)$([char]0x00E3)o do WinGet" -ScriptBlock {
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Install-PackageProvider -Name NuGet -Force -ErrorAction Stop | Out-Null
+            Install-Module -Name Microsoft.WinGet.Client -Force -AllowClobber -Scope AllUsers -ErrorAction Stop
+            Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+            Repair-WinGetPackageManager -AllUsers -Latest -ErrorAction Stop | Out-Null
+        } | Out-Null
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     } catch {
         Write-WSLog "Falha ao instalar o WinGet: $($_.Exception.Message)" -Level ERROR
@@ -230,9 +207,12 @@ function Install-WSChoco {
     Write-WSLog "Instalando o Chocolatey..."
     Set-WSStatus -Text "Instalando o Chocolatey" -Percent -1
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $installer = (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1')
-        & ([scriptblock]::Create($installer)) | Out-Host
+        Invoke-WSLimited -TimeoutSeconds 600 -Label "A instala$([char]0x00E7)$([char]0x00E3)o do Chocolatey" -ScriptBlock {
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $installer = (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1')
+            & ([scriptblock]::Create($installer))
+        } | Out-Null
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     } catch {
         Write-WSLog "Falha ao instalar o Chocolatey: $($_.Exception.Message)" -Level ERROR
@@ -326,7 +306,8 @@ function Install-WSOffice {
     $cfg = Join-Path $dir 'office-pt-br.xml'
     [IO.File]::WriteAllText($cfg, (Get-WSOfficeConfigXml -Language $Language), (New-Object System.Text.UTF8Encoding($false)))
     Write-WSLog "Instalando o Microsoft 365 s$([char]0x00F3) em $Language (pode levar de 10 a 30 minutos)..."
-    $p = Start-Process -FilePath $setup -ArgumentList @('/configure', "`"$cfg`"") -WorkingDirectory $dir -Wait -PassThru -WindowStyle Hidden
+    $p = Invoke-WSProcess -FilePath $setup -Arguments @('/configure', "`"$cfg`"") -WorkingDirectory $dir -IdleSeconds 1800 -Label "O instalador do Office"
+    if ($p.Stalled) { return $false }
     if ($p.ExitCode -ne 0) { Write-WSLog "A instala$([char]0x00E7)$([char]0x00E3)o do Office terminou com c$([char]0x00F3)digo $($p.ExitCode)." -Level WARN; return $false }
     return $true
 }
@@ -439,16 +420,21 @@ function Get-WSInstalledApps {
 function Remove-WSAppx {
     param([string]$Name)
     Write-WSLog "Removendo $Name..."
-    $packages = Get-AppxPackage -Name "*$Name*" -AllUsers -ErrorAction SilentlyContinue | Sort-Object PackageFullName -Unique
-    foreach ($pkg in $packages) {
-        try {
-            Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction Stop
-        } catch {
-            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop } catch {
-                Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel remover $($pkg.Name): $($_.Exception.Message)" -Level WARN
+    $packages = @(Get-AppxPackage -Name "*$Name*" -AllUsers -ErrorAction SilentlyContinue | Sort-Object PackageFullName -Unique)
+    if ($packages.Count -eq 0) { return }
+    # O servico de apps do Windows as vezes nao responde: um pacote preso nao pode parar os outros
+    try {
+        $errors = Invoke-WSLimited -TimeoutSeconds 240 -Label "A remo$([char]0x00E7)$([char]0x00E3)o de $Name" -ArgumentList (, [string[]]@($packages | ForEach-Object PackageFullName)) -ScriptBlock {
+            param([string[]]$FullNames)
+            $ProgressPreference = 'SilentlyContinue'
+            foreach ($n in $FullNames) {
+                try { Remove-AppxPackage -Package $n -AllUsers -ErrorAction Stop } catch {
+                    try { Remove-AppxPackage -Package $n -ErrorAction Stop } catch { "${n}: $($_.Exception.Message)" }
+                }
             }
         }
-    }
+        foreach ($e in @($errors)) { if ($e) { Write-WSLog "N$([char]0x00E3)o foi poss$([char]0x00ED)vel remover $e" -Level WARN } }
+    } catch { Write-WSLog $_.Exception.Message -Level WARN }
 }
 
 function Remove-WSProvisionedAppx {
@@ -587,7 +573,8 @@ function Uninstall-WSProgram {
     if (-not $cmd) { Write-WSLog "$Name n$([char]0x00E3)o tem desinstalador registrado." -Level WARN; return $false }
     if ($cmd -match 'msiexec(\.exe)?\s+/[IX]\s*(\{[0-9A-Fa-f-]+\})') { $cmd = "msiexec.exe /X $($Matches[2]) /qb /norestart" }
     Write-WSLog "Desinstalando $Name..."
-    $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$cmd`"" -Wait -PassThru -WindowStyle Normal
+    # Pode ter janela esperando o usuario: nunca e encerrado sozinho, mas avisa se ficar parado
+    $p = Invoke-WSProcess -FilePath 'cmd.exe' -Arguments @('/c', "`"$cmd`"") -WindowStyle Normal -IdleSeconds 0 -Label "O desinstalador de $Name" -FollowUninstaller
     $ok = $p.ExitCode -in 0, 3010, 1605, 1641
     if ($ok) { Write-WSLog "$Name desinstalado." -Level OK } else { Write-WSLog "O desinstalador de $Name terminou com c$([char]0x00F3)digo $($p.ExitCode)." -Level WARN }
     return $ok
@@ -893,21 +880,22 @@ function Invoke-WSCleanup {
         switch ($t.Special) {
             'RecycleBin' { Clear-WSRecycleBin }
             'WUCache' {
-                Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
+                Set-WSServiceState -Name wuauserv, bits -State Stopped
                 foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
-                Start-Service -Name wuauserv, bits -ErrorAction SilentlyContinue
+                Set-WSServiceState -Name wuauserv, bits -State Running
             }
             'DeliveryOpt' {
                 if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
                 foreach ($p in $t.Paths) { Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue }
             }
             'WinSxS' {
-                Start-Process -FilePath dism.exe -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' -NoNewWindow -Wait
+                [void](Invoke-WSProcess -FilePath dism.exe -Arguments '/Online', '/Cleanup-Image', '/StartComponentCleanup' -IdleSeconds 0 -Label "A limpeza de componentes (DISM)")
             }
             'WindowsOld' {
                 $path = "$env:SystemDrive\Windows.old"
                 if (Test-Path $path) {
-                    takeown.exe /F $path /R /A /D Y 2>&1 | Out-Null
+                    # A resposta do /D muda com o idioma do Windows (S em portugues, Y em ingles)
+                    foreach ($yes in 'S', 'Y') { takeown.exe /F $path /R /A /D $yes 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { break } }
                     icacls.exe $path /grant '*S-1-5-32-544:F' /T /C /Q 2>&1 | Out-Null
                     Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
                 }
@@ -921,7 +909,7 @@ function Invoke-WSCleanup {
             }
         }
         $after = if ($t.Special -eq 'RecycleBin') { Get-WSRecycleBinSize } elseif ($t.Special -eq 'WinSxS') { 0 } else { Get-WSPathSize -Paths $t.Paths }
-        $diff = [Math]::Max(0, $before - $after)
+        $diff = [Math]::Max(0.0, [double]$before - [double]$after)   # com 0 inteiro, mais de 2 GB dava erro
         $freed += $diff
         $remaining[$t.Key] = if ($t.Special -eq 'WinSxS') { -1 } else { $after }
         if ($after -gt 1MB) { Write-WSLog ("{0}: {1} ficaram (arquivos em uso ou sem permiss$([char]0x00E3)o)" -f $t.Name, (Format-WSSize $after)) -Level WARN }
@@ -1269,7 +1257,8 @@ function Write-WSLog {
     )
     $line = "[{0}] {1,-5} {2}" -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
     $color = switch ($Level) { 'WARN' { 'Yellow' } 'ERROR' { 'Red' } 'OK' { 'Green' } default { 'Gray' } }
-    Write-Host $line -ForegroundColor $color
+    # Clicar no terminal pausa tudo o que escreve nele: com a janela aberta, so a tarefa do terminal escreve
+    if ($sync -and $sync.ConsoleQueue) { $sync.ConsoleQueue.Enqueue("$color|$line") } else { Write-Host $line -ForegroundColor $color }
     if ($sync -and $sync.LogQueue) { $sync.LogQueue.Enqueue($line) }
     if ($sync -and $sync.logFile) {
         try { [IO.File]::AppendAllText($sync.logFile, $line + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { }
@@ -1309,8 +1298,40 @@ function Initialize-WSRunspacePool {
     }
     $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry -ArgumentList 'sync', $sync, 'Estado compartilhado do WINSPEED'))
     $iss.ExecutionPolicy = 'Bypass'
-    $sync.RunspacePool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Max(2, [Environment]::ProcessorCount), $iss, $Host)
+    # Sem $Host: um comando que faria uma pergunta no terminal (minimizado) da erro em vez de esperar para sempre.
+    # Leituras em segundo plano e tarefas do usuario em filas separadas: num PC de 2 nucleos, duas leituras
+    # lentas ocupavam a fila toda, e a instalacao ou os ajustes nem comecavam.
+    $sync.RunspacePool = [RunspaceFactory]::CreateRunspacePool($iss)
+    [void]$sync.RunspacePool.SetMaxRunspaces([Math]::Max(4, [Environment]::ProcessorCount))
     $sync.RunspacePool.Open()
+    $sync.JobPool = [RunspaceFactory]::CreateRunspacePool($iss)
+    [void]$sync.JobPool.SetMaxRunspaces(2)
+    $sync.JobPool.Open()
+}
+
+function Start-WSConsoleWriter {
+    <#
+    .SYNOPSIS
+        Copia o registro para o terminal numa tarefa separada. Se o usuario clicar no terminal (modo de
+        selecao), so essa copia para; a janela e as tarefas continuam.
+    #>
+    $sync.ConsoleQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $rs = [RunspaceFactory]::CreateRunspace($Host)
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('sync', $sync)
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+            $item = $null
+            while ($sync.ConsoleQueue) {
+                while ($sync.ConsoleQueue -and $sync.ConsoleQueue.TryDequeue([ref]$item)) {
+                    $color, $line = $item -split '\|', 2
+                    Write-Host $line -ForegroundColor $color
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }.ToString())
+    [void]$ps.BeginInvoke()
 }
 
 function Start-WSJob {
@@ -1335,12 +1356,13 @@ function Start-WSJob {
             return $false
         }
         $sync.Busy = $true
+        $sync.BusySince = Get-Date
         $sync.Status.State = 'busy'
         Set-WSStatus -Text "$Name..." -Percent -1
         Write-WSLog "Iniciando: $Name"
     }
     $ps = [PowerShell]::Create()
-    $ps.RunspacePool = $sync.RunspacePool
+    $ps.RunspacePool = if ($Background) { $sync.RunspacePool } else { $sync.JobPool }
     [void]$ps.AddScript($ScriptBlock.ToString())
     # GetEnumerator: com uma entrada chamada "Keys", $Arguments.Keys devolveria o valor dela
     foreach ($e in $Arguments.GetEnumerator()) { [void]$ps.AddParameter([string]$e.Key, $e.Value) }
@@ -1362,7 +1384,21 @@ function Update-WSJobs {
         Chamado pelo temporizador da interface: finaliza tarefas concluidas.
     #>
     foreach ($job in @($sync.Jobs)) {
-        if (-not $job.Handle.IsCompleted) { continue }
+        if (-not $job.Handle.IsCompleted) {
+            # Cancelada, mas presa dentro de um comando do Windows que nao aceita ser interrompido: libera a
+            # janela; a tarefa se encerra sozinha quando o comando devolver o controle.
+            if ($job.PSObject.Properties['CancelledAt'] -and ((Get-Date) - $job.CancelledAt).TotalSeconds -ge 10) {
+                $sync.Jobs.Remove($job)
+                [void]$sync.JobPool.SetMaxRunspaces($sync.JobPool.GetMaxRunspaces() + 1)
+                $sync.Busy = $false
+                $sync.Status.State = 'idle'
+                Set-WSStatus -Text "Cancelado: $($job.Name)" -Percent -2
+                Write-WSLog "Cancelado: $($job.Name). O Windows ainda pode estar terminando o $([char]0x00FA)ltimo passo em segundo plano." -Level WARN
+                $sync.HealthStale = $true
+                if (Get-Command Set-WSPagesStale -ErrorAction SilentlyContinue) { Set-WSPagesStale -CurrentHandled $false }
+            }
+            continue
+        }
         $sync.Jobs.Remove($job)
         $result = $null
         $failed = $false
@@ -1398,7 +1434,10 @@ function Update-WSJobs {
                 Write-WSLog "Conclu$([char]0x00ED)do: $($job.Name) em $elapsed s" -Level OK
             }
         }
+        if (-not $job.Background) { $sync.LastJobCancelled = [bool]$job.PSObject.Properties['Cancelled'] }
         if ($job.OnComplete) {
+            # O aviso de conclusao para o relogio da interface: sem isto a barra ficava em "Instalando..."
+            if (-not $job.Background -and (Get-Command Update-WSStatusBar -ErrorAction SilentlyContinue)) { Update-WSStatusBar }
             try { & $job.OnComplete $result } catch { Write-WSLog "Erro ao atualizar a interface: $($_.Exception.Message)" -Level ERROR }
         }
         if (-not $job.Background -and -not $sync.RestartNeeded -and (Get-Command Start-WSPendingRebootCheck -ErrorAction SilentlyContinue)) {
@@ -1475,47 +1514,70 @@ public class WinSpeedNative {
         Write-WSLog "Reiniciando o Explorador de Arquivos..."
         $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
         Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId } | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 800
-        if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })) {
-            Start-Process explorer.exe
+        # O Windows costuma reabrir sozinho; so abre se ele nao voltar
+        for ($i = 0; $i -lt 8; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId }) { return }
         }
+        Start-Process explorer.exe
     }
 }
 
 function Save-WSFile {
     <#
     .SYNOPSIS
-        Baixa um arquivo mostrando o progresso na barra de status.
+        Baixa um arquivo mostrando o progresso na barra de status. Desiste se a internet parar
+        de responder e tenta de novo; nunca deixa um arquivo pela metade no destino.
     #>
-    param([string]$Uri, [string]$Destination, [string]$Label = 'arquivo')
+    param([string]$Uri, [string]$Destination, [string]$Label = 'arquivo', [int]$Attempts = 3)
+    $ErrorActionPreference = 'Stop'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $folder = Split-Path $Destination -Parent
     if (-not (Test-Path $folder)) { New-Item -Path $folder -ItemType Directory -Force | Out-Null }
-    $request = [Net.HttpWebRequest]::Create($Uri)
-    $request.UserAgent = 'WINSPEED'
-    $response = $request.GetResponse()
-    $total = $response.ContentLength
-    $stream = $response.GetResponseStream()
-    $file = [IO.File]::Create($Destination)
-    try {
-        $buffer = New-Object byte[] 81920
-        $read = 0L
-        $lastPercent = -1
-        while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $file.Write($buffer, 0, $n)
-            $read += $n
-            if ($total -gt 0) {
-                $percent = [int](($read / $total) * 100)
-                if ($percent -ne $lastPercent) {
-                    Set-WSStatus -Text "Baixando $Label ($percent%)" -Percent $percent
-                    $lastPercent = $percent
+    $part = "$Destination.parcial"
+    $before = [string]$sync.Status.Text
+    for ($try = 1; $try -le $Attempts; $try++) {
+        $response = $null; $stream = $null; $file = $null
+        try {
+            $request = [Net.HttpWebRequest]::Create($Uri)
+            $request.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WINSPEED'
+            $request.Timeout = 30000
+            $request.ReadWriteTimeout = 60000
+            $response = $request.GetResponse()
+            $total = [long]$response.ContentLength
+            $stream = $response.GetResponseStream()
+            $file = [IO.File]::Create($part)
+            $buffer = New-Object byte[] 262144
+            $read = 0L
+            $lastPercent = -1
+            while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $file.Write($buffer, 0, $n)
+                $read += $n
+                if ($total -gt 0) {
+                    $percent = [int](($read / $total) * 100)
+                    if ($percent -ne $lastPercent) {
+                        Set-WSStatus -Text "Baixando $Label ($percent%)" -Percent $percent
+                        $lastPercent = $percent
+                    }
                 }
             }
+            $file.Close(); $file = $null
+            if ($total -gt 0 -and $read -ne $total) { throw "o download foi interrompido" }
+            Move-Item -LiteralPath $part -Destination $Destination -Force
+            Set-WSStatus -Text $before -Percent -1
+            return
+        } catch {
+            $reason = $_.Exception.Message
+            if ($file) { $file.Close(); $file = $null }
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+            if ($try -ge $Attempts) { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel baixar ${Label}: $reason" }
+            Write-WSLog "Download de $Label falhou ($reason). Tentando de novo ($($try + 1) de $Attempts)..." -Level WARN
+            Start-Sleep -Seconds 3
+        } finally {
+            if ($file) { $file.Close() }
+            if ($stream) { $stream.Close() }
+            if ($response) { $response.Close() }
         }
-    } finally {
-        $file.Close()
-        $stream.Close()
-        $response.Close()
     }
 }
 
@@ -1544,9 +1606,12 @@ function Get-WSModuleText {
         $url = $(if ($sync.Url) { $sync.Url } else { $WSUrl }) -replace 'winspeed\.ps1$', "modulos/$Name.ps1"
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            $wc = New-Object System.Net.WebClient
-            $wc.Encoding = [Text.Encoding]::UTF8
-            $text = $wc.DownloadString($url)
+            # Com limite: algumas telas chamam isto na propria janela
+            $request = [Net.HttpWebRequest]::Create($url)
+            $request.Timeout = 15000
+            $request.ReadWriteTimeout = 15000
+            $response = $request.GetResponse()
+            try { $text = (New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } finally { $response.Close() }
         } catch { throw "N$([char]0x00E3)o foi poss$([char]0x00ED)vel baixar o m$([char]0x00F3)dulo '$Name' ($url). Se o antiv$([char]0x00ED)rus bloqueou, adicione o endere$([char]0x00E7)o como confi$([char]0x00E1)vel. Detalhe: $($_.Exception.Message)" }
     }
     if ($text -notmatch 'WINSPEED') { throw "O m$([char]0x00F3)dulo '$Name' baixado n$([char]0x00E3)o $([char]0x00E9) v$([char]0x00E1)lido (o antiv$([char]0x00ED)rus ou a rede devolveu outra p$([char]0x00E1)gina)." }
@@ -1558,22 +1623,38 @@ function Get-WSModuleText {
 function Get-WSChildProcesses {
     <#
     .SYNOPSIS
-        Todos os processos abertos a partir do WINSPEED (filhos, netos...), do mais novo ao mais antigo.
+        Processos abertos a partir do WINSPEED (filhos, netos...), do mais novo ao mais antigo.
+        O Explorador fica de fora: reiniciado por um ajuste, ele e "pai" de tudo o que o usuario abre.
+    .PARAMETER Since
+        So os abertos a partir desse momento.
     #>
-    param([int]$ParentId = $PID)
-    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate -ErrorAction SilentlyContinue)
-    $found = New-Object System.Collections.ArrayList
+    param([int]$ParentId = $PID, $Table, [datetime]$Since = [datetime]::MinValue)
+    $all = if ($null -ne $Table) { @($Table) } else { @(Get-WSProcessTable) }
+    $byParent = @{}
+    $born = @{}
+    foreach ($p in $all) {
+        $born[[int]$p.ProcessId] = $p.CreationDate
+        $k = [int]$p.ParentProcessId
+        if (-not $byParent.ContainsKey($k)) { $byParent[$k] = New-Object System.Collections.ArrayList }
+        [void]$byParent[$k].Add($p)
+    }
+    $found = @{}
     $queue = New-Object System.Collections.Queue
     $queue.Enqueue($ParentId)
     while ($queue.Count) {
-        $p = $queue.Dequeue()
-        foreach ($c in @($all | Where-Object { $_.ParentProcessId -eq $p -and $_.ProcessId -ne $p })) {
-            # o pai precisa ser mais velho que o filho (o Windows reaproveita numeros de processo)
-            if ($c.ProcessId -in @($found | ForEach-Object ProcessId)) { continue }
-            [void]$found.Add($c); $queue.Enqueue([int]$c.ProcessId)
+        $p = [int]$queue.Dequeue()
+        foreach ($c in @($byParent[$p])) {
+            if ($null -eq $c) { continue }
+            $id = [int]$c.ProcessId
+            if ($id -eq $p -or $id -eq $ParentId -or $found.ContainsKey($id) -or $c.Name -eq 'explorer.exe') { continue }
+            # O Windows reaproveita numeros de processo: o pai de verdade e mais velho que o filho
+            if ($born[$p] -and $c.CreationDate -and $c.CreationDate -lt $born[$p]) { continue }
+            if ($c.CreationDate -and $c.CreationDate -lt $Since) { continue }
+            $found[$id] = $c
+            $queue.Enqueue($id)
         }
     }
-    return @($found | Sort-Object CreationDate -Descending)
+    return @($found.Values | Sort-Object CreationDate -Descending)
 }
 
 function Stop-WSCurrentJob {
@@ -1585,7 +1666,8 @@ function Stop-WSCurrentJob {
     param([switch]$Force)
     $job = @($sync.Jobs | Where-Object { -not $_.Background }) | Select-Object -First 1
     if (-not $job) { return }
-    $kids = @(Get-WSChildProcesses | Where-Object { $_.Name -notin 'conhost.exe' })
+    # So o que foi aberto depois que a tarefa comecou: o navegador aberto por um link do WINSPEED nao entra
+    $kids = @(Get-WSChildProcesses -Since $job.Started.AddSeconds(-1) | Where-Object { $_.Name -notin 'conhost.exe' })
     $names = (@($kids | ForEach-Object Name | Select-Object -Unique) -join ', ')
     if (-not $Force) {
         $msg = "Cancelar '$($job.Name)'?" + $(if ($names) { "`n`nV$([char]0x00E3)o ser fechados: $names" } else { '' }) + "`n`nSe for uma instala$([char]0x00E7)$([char]0x00E3)o ou desinstala$([char]0x00E7)$([char]0x00E3)o, o programa pode ficar pela metade; rode de novo depois."
@@ -1593,6 +1675,7 @@ function Stop-WSCurrentJob {
     }
     $sync.Cancelling = $true
     $job | Add-Member -NotePropertyName Cancelled -NotePropertyValue $true -Force
+    $job | Add-Member -NotePropertyName CancelledAt -NotePropertyValue (Get-Date) -Force
     Write-WSLog "Cancelando '$($job.Name)'..." -Level WARN
     foreach ($k in $kids) {
         try { Stop-Process -Id $k.ProcessId -Force -ErrorAction Stop; Write-WSLog "  fechado: $($k.Name) ($($k.ProcessId))" -Level WARN } catch { }
@@ -2003,15 +2086,10 @@ function Get-WSCatalogDownloadUrl {
 function Save-WSDownload {
     <#
     .SYNOPSIS
-        Baixa um arquivo (BITS, com WebClient como alternativa).
+        Baixa um arquivo. Sem BITS: ele repete a conexao por ate 14 dias sem avisar.
     #>
     param([string]$Url, [string]$Path)
-    New-Item -Path (Split-Path $Path) -ItemType Directory -Force | Out-Null
-    try { Start-BitsTransfer -Source $Url -Destination $Path -ErrorAction Stop }
-    catch {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        (New-Object System.Net.WebClient).DownloadFile($Url, $Path)
-    }
+    Save-WSFile -Uri $Url -Destination $Path -Label ([IO.Path]::GetFileName($Path))
     if (-not (Test-Path $Path)) { throw "Download falhou: $Url" }
 }
 
@@ -2116,7 +2194,7 @@ function Install-WSNvidiaDriver {
     }
     Set-WSStatus -Text "Instalando o driver NVIDIA $($Driver.Version) (a tela pode piscar)" -Percent -1
     Write-WSLog "Instalando o driver NVIDIA $($Driver.Version). A tela pode piscar algumas vezes."
-    $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot', '-noeula' -Wait -PassThru
+    $p = Invoke-WSProcess -FilePath $file -Arguments '-s', '-noreboot', '-noeula' -WindowStyle Normal -Label "O instalador da NVIDIA"
     $ok = $p.ExitCode -in 0, 1
     $sync.RestartNeeded = $true
     if ($ok) { Write-WSLog "Driver NVIDIA $($Driver.Version) instalado." -Level OK } else { Write-WSLog "O instalador da NVIDIA terminou com c$([char]0x00F3)digo $($p.ExitCode)." -Level WARN }
@@ -3986,7 +4064,7 @@ function Export-WSIsoFile {
     $label = 'WINSPEED_' + (Get-Date -Format 'yyMMdd')
     $arguments = @('-m', '-o', '-u2', '-udfver102', "-bootdata:$bootData", "-l$label", "`"$Folder`"", "`"$Output`"")
     Write-WSLog "oscdimg $($arguments -join ' ')"
-    $p = Start-Process -FilePath $oscdimg -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    $p = Invoke-WSProcess -FilePath $oscdimg -Arguments $arguments -IdleSeconds 0 -Label "O oscdimg"
     if ($p.ExitCode -ne 0) { throw "O oscdimg terminou com erro (c$([char]0x00F3)digo $($p.ExitCode))." }
     Write-WSLog ("ISO criada: {0} ({1})" -f $Output, (Format-WSSize (Get-Item $Output).Length)) -Level OK
     return $Output
@@ -4655,6 +4733,202 @@ function Restart-WSComputer {
 
 #endregion
 
+#region Process.ps1
+# ============================================================================
+#  Execucao com limite: programas externos, comandos do Windows e servicos
+#  Nada aqui pode esperar para sempre: e o que deixava a aplicacao de ajustes
+#  e a instalacao de apps presas.
+# ============================================================================
+
+function Get-WSProcessTable {
+    # Uma consulta so, com limite: o WMI com defeito nao pode prender a tarefa
+    return @(Get-CimInstance -Query 'SELECT ProcessId, ParentProcessId, Name, CreationDate, KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount FROM Win32_Process' -OperationTimeoutSec 20 -ErrorAction SilentlyContinue)
+}
+
+function Get-WSProcessActivity {
+    <#
+    .SYNOPSIS
+        Texto que muda enquanto os processos trabalham (processador, disco ou rede).
+        Inclui os servicos que instalam em nome de outros programas (Windows Installer, Office, DISM).
+    .PARAMETER Network
+        Conta tambem a rede do PC inteiro (o WinGet baixa por um servico do Windows).
+    .PARAMETER Only
+        So os processos informados, sem os servicos.
+    #>
+    param($Table, [int[]]$Ids, [switch]$Network, [switch]$Only)
+    $helpers = if ($Only) { @() } else { 'msiexec.exe', 'OfficeClickToRun.exe', 'TiWorker.exe', 'TrustedInstaller.exe', 'dismhost.exe' }
+    $cpu = 0.0; $io = 0.0
+    foreach ($p in $Table) {
+        if ($Ids -notcontains [int]$p.ProcessId -and $helpers -notcontains $p.Name) { continue }
+        $cpu += [double]$p.KernelModeTime + [double]$p.UserModeTime
+        $io += [double]$p.ReadTransferCount + [double]$p.WriteTransferCount
+    }
+    # 1 s de processador, 1 MB de disco ou 5 MB de rede contam como trabalho
+    return "{0}|{1}|{2}" -f [Math]::Floor($cpu / 10000000), [Math]::Floor($io / 1MB), $(if ($Network) { [Math]::Floor((Get-WSReceivedBytes) / 5MB) } else { 0 })
+}
+
+function Stop-WSProcessTree {
+    param([Parameter(Mandatory)]$Process)
+    foreach ($k in @(Get-WSChildProcesses -ParentId $Process.Id)) { Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+    [void]$Process.WaitForExit(10000)
+}
+
+function Wait-WSProcess {
+    <#
+    .SYNOPSIS
+        Espera um programa terminar e devolve 'exited', 'stalled' (parado e encerrado) ou 'yielded'.
+    .DESCRIPTION
+        Espera so o programa. "Start-Process -Wait" espera tambem tudo o que ele deixou aberto
+        (navegador, o app recem-instalado), e a tarefa nunca terminava.
+    .PARAMETER IdleSeconds
+        Tempo sem nenhum sinal de trabalho para encerrar o programa. 0 = nunca encerra.
+    .PARAMETER AloneSeconds
+        O mesmo, enquanto o programa nao abriu nenhum outro (ex.: WinGet sem instalador aberto).
+    .PARAMETER OutputFile
+        Arquivo que recebe a saida do programa: se ele cresce, o programa esta trabalhando.
+    .PARAMETER Only
+        Olha so o programa e o que ele abriu, sem os servicos do Windows nem a rede.
+    .PARAMETER Yield
+        Leitura em segundo plano: desiste quando uma tarefa do usuario comeca.
+    .PARAMETER FollowUninstaller
+        Muitos desinstaladores se copiam para a pasta temporaria e terminam na hora: espera a copia.
+    #>
+    param(
+        [Parameter(Mandatory)]$Process,
+        [int]$IdleSeconds = 900,
+        [int]$AloneSeconds = $IdleSeconds,
+        [string]$OutputFile,
+        [string]$Label,
+        [switch]$Yield,
+        [switch]$Only,
+        [switch]$FollowUninstaller
+    )
+    $started = Get-Date
+    $lastChange = $started
+    $nextCheck = $started
+    $signature = ''
+    $warned = $false
+    $shortest = @($IdleSeconds, $AloneSeconds | Where-Object { $_ -gt 0 } | Sort-Object)[0]
+    $interval = if ($shortest) { [Math]::Min(15.0, [Math]::Max(1.0, $shortest / 4)) } else { 15.0 }
+    while (-not $Process.WaitForExit(1000)) {
+        if ($Yield -and $sync.Busy) { Stop-WSProcessTree -Process $Process; return 'yielded' }
+        $now = Get-Date
+        if ($now -lt $nextCheck) { continue }
+        $nextCheck = $now.AddSeconds($interval)
+        $table = @(Get-WSProcessTable)
+        $kids = @(Get-WSChildProcesses -ParentId $Process.Id -Table $table | Where-Object { $_.Name -ne 'conhost.exe' })
+        $size = 0
+        if ($OutputFile) { try { $size = (Get-Item -LiteralPath $OutputFile -ErrorAction Stop).Length } catch { } }
+        $new = "{0}|{1}|{2}" -f $size, $kids.Count, (Get-WSProcessActivity -Table $table -Only:$Only -Network:(-not $Only -and $kids.Count -eq 0) -Ids (@([int]$Process.Id) + @($kids | ForEach-Object { [int]$_.ProcessId })))
+        if ($new -ne $signature) { $signature = $new; $lastChange = $now; $warned = $false; continue }
+        $idle = ($now - $lastChange).TotalSeconds
+        # Sem a lista de processos nao da para saber se ha um instalador aberto: vale o limite maior
+        $limit = if ($kids.Count -or $table.Count -eq 0) { $IdleSeconds } else { $AloneSeconds }
+        if ($limit -gt 0 -and $idle -ge $limit) { Stop-WSProcessTree -Process $Process; return 'stalled' }
+        if (-not $warned -and -not $Yield -and $idle -ge 180) {
+            $warned = $true
+            $names = @($kids | ForEach-Object Name | Select-Object -Unique) -join ', '
+            Write-WSLog ("{0}: sem atividade h$([char]0x00E1) 3 minutos{1}. Veja se h$([char]0x00E1) uma janela dele esperando resposta ou clique em Cancelar." -f $(if ($Label) { $Label } else { "O programa" }), $(if ($names) { " ($names)" } else { '' })) -Level WARN
+        }
+    }
+    if ($FollowUninstaller) {
+        $quiet = 0; $signature = ''
+        while ($quiet -lt 30) {
+            $table = @(Get-WSProcessTable)
+            $left = @($table | Where-Object { $_.CreationDate -ge $started.AddSeconds(-2) -and $_.Name -match '^(Au_|Bu_|Un_|_iu|_un|unins|uninst)' })
+            if ($left.Count -eq 0) { break }
+            $new = Get-WSProcessActivity -Only -Table $table -Ids @($left | ForEach-Object { [int]$_.ProcessId })
+            if ($new -ne $signature) { $signature = $new; $quiet = 0 } else { $quiet += 2 }
+            Start-Sleep -Seconds 2
+        }
+    }
+    return 'exited'
+}
+
+function Invoke-WSProcess {
+    <#
+    .SYNOPSIS
+        Abre um programa, espera ele terminar (com limite) e devolve o codigo de saida.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory,
+        [ValidateSet('Normal', 'Hidden')][string]$WindowStyle = 'Hidden',
+        [int]$IdleSeconds = 900,
+        [string]$Label,
+        [switch]$Only,
+        [switch]$Quiet,
+        [switch]$FollowUninstaller
+    )
+    $start = @{ FilePath = $FilePath; PassThru = $true; WindowStyle = $WindowStyle; ErrorAction = 'Stop' }
+    if ($Arguments) { $start.ArgumentList = $Arguments }
+    if ($WorkingDirectory) { $start.WorkingDirectory = $WorkingDirectory }
+    $p = Start-Process @start
+    # Sem guardar o Handle, o PowerShell 5.1 perde o codigo de saida
+    [void]$p.Handle
+    if (-not $Label) { $Label = [IO.Path]::GetFileName($FilePath) }
+    $how = Wait-WSProcess -Process $p -IdleSeconds $IdleSeconds -Label $Label -Only:$Only -FollowUninstaller:$FollowUninstaller
+    if ($how -eq 'stalled' -and -not $Quiet) { Write-WSLog "${Label}: ficou sem atividade e foi encerrado." -Level WARN }
+    return New-Object PSObject -Property @{ ExitCode = $(if ($how -eq 'exited') { $p.ExitCode } else { $null }); Stalled = ($how -eq 'stalled') }
+}
+
+function Invoke-WSLimited {
+    <#
+    .SYNOPSIS
+        Executa comandos do Windows que podem nunca responder (ponto de restauracao, servicos, AppX)
+        com um limite de tempo. Passou do limite, da erro e a tarefa segue.
+    .DESCRIPTION
+        O bloco roda separado: nao enxerga as funcoes do WINSPEED nem as variaveis de quem chamou.
+    #>
+    param(
+        [Parameter(Mandatory)][scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @(),
+        [int]$TimeoutSeconds = 300,
+        [string]$Label = "O comando"
+    )
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    $iss.ExecutionPolicy = 'Bypass'
+    $ps = [PowerShell]::Create($iss)
+    [void]$ps.AddScript($ScriptBlock.ToString())
+    foreach ($a in $ArgumentList) { [void]$ps.AddArgument($a) }
+    $handle = $ps.BeginInvoke()
+    try {
+        $end = (Get-Date).AddSeconds($TimeoutSeconds)
+        # Em fatias curtas para o botao Cancelar funcionar
+        while (-not $handle.AsyncWaitHandle.WaitOne(250)) {
+            if ((Get-Date) -ge $end) { throw "$Label n$([char]0x00E3)o respondeu em $TimeoutSeconds segundos." }
+        }
+        try { $ps.EndInvoke($handle) }
+        catch {
+            $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+            throw $ex.Message
+        }
+    } finally {
+        if ($handle.IsCompleted) { $ps.Dispose() } else { try { [void]$ps.BeginStop($null, $null) } catch { } }
+    }
+}
+
+function Set-WSServiceState {
+    <#
+    .SYNOPSIS
+        Inicia ou para servicos com limite de tempo. Stop-Service e Start-Service esperam para sempre
+        por um servico preso em "Parando" (comum no Windows Update).
+    #>
+    param([Parameter(Mandatory)][string[]]$Name, [Parameter(Mandatory)][ValidateSet('Running', 'Stopped')][string]$State, [int]$TimeoutSeconds = 45)
+    foreach ($n in $Name) {
+        $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+        if (-not $svc -or [string]$svc.Status -eq $State) { continue }
+        try {
+            if ($State -eq 'Stopped') { Invoke-WSLimited -TimeoutSeconds $TimeoutSeconds -Label "O servi$([char]0x00E7)o $n" -ArgumentList $n -ScriptBlock { param($n) Stop-Service -Name $n -Force -WarningAction SilentlyContinue -ErrorAction Stop } }
+            else { Invoke-WSLimited -TimeoutSeconds $TimeoutSeconds -Label "O servi$([char]0x00E7)o $n" -ArgumentList $n -ScriptBlock { param($n) Start-Service -Name $n -WarningAction SilentlyContinue -ErrorAction Stop } }
+        } catch { Write-WSLog "Servi$([char]0x00E7)o ${n}: $($_.Exception.Message)" -Level WARN }
+    }
+}
+
+#endregion
+
 #region Scan.ps1
 # ============================================================================
 #  Escanear o PC (o que ja esta aplicado) e perfis do usuario
@@ -5051,7 +5325,7 @@ function Invoke-WSSystemRepair {
         $n++
         Set-WSStatus -Text "$($step.Label) - etapa $n de 3" -Percent ([int](($n - 1) / 3 * 100))
         Write-WSLog $step.Label
-        $p = Start-Process cmd.exe -ArgumentList $step.Args -NoNewWindow -Wait -PassThru
+        $p = Invoke-WSProcess -FilePath cmd.exe -Arguments $step.Args -IdleSeconds 0 -Label $step.Label
         if ($step.Ok -contains $p.ExitCode) {
             Write-WSLog "$($step.Label): conclu$([char]0x00ED)do (c$([char]0x00F3)digo $($p.ExitCode))" -Level OK
         } else {
@@ -5067,7 +5341,7 @@ function Reset-WSWindowsUpdate {
     $sync.RestartNeeded = $true
     if ($Aggressive) { Invoke-WSSystemRepair }
     Set-WSStatus -Text "Parando servi$([char]0x00E7)os do Windows Update" -Percent 10
-    foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue }
+    Set-WSServiceState -Name 'BITS', 'wuauserv', 'appidsvc', 'cryptsvc' -State Stopped
 
     Set-WSStatus -Text "Limpando arquivos tempor$([char]0x00E1)rios do Windows Update" -Percent 25
     Remove-Item "$env:ALLUSERSPROFILE\Application Data\Microsoft\Network\Downloader\qmgr*.dat" -ErrorAction SilentlyContinue
@@ -5089,7 +5363,7 @@ function Reset-WSWindowsUpdate {
         'wuweb.dll', 'qmgr.dll', 'qmgrprxy.dll', 'wucltux.dll', 'muweb.dll', 'wuwebv.dll'
     foreach ($dll in $dlls) {
         $path = Join-Path "$env:SystemRoot\System32" $dll
-        if (Test-Path $path) { Start-Process -FilePath regsvr32.exe -ArgumentList '/s', $path -NoNewWindow -Wait }
+        if (Test-Path $path) { [void](Invoke-WSProcess -FilePath regsvr32.exe -Arguments '/s', $path -IdleSeconds 60 -Only) }
     }
 
     Set-WSStatus -Text "Removendo configura$([char]0x00E7)$([char]0x00F5)es de WSUS e pol$([char]0x00ED)ticas antigas" -Percent 65
@@ -5110,7 +5384,7 @@ function Reset-WSWindowsUpdate {
     Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name appidsvc -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name cryptsvc -StartupType Automatic -ErrorAction SilentlyContinue
-    foreach ($svc in @('BITS', 'wuauserv', 'appidsvc', 'cryptsvc')) { Start-Service -Name $svc -ErrorAction SilentlyContinue }
+    Set-WSServiceState -Name 'BITS', 'wuauserv', 'appidsvc', 'cryptsvc' -State Running
 
     Set-WSStatus -Text "Procurando atualiza$([char]0x00E7)$([char]0x00F5)es" -Percent 95
     try { (New-Object -ComObject Microsoft.Update.AutoUpdate).DetectNow() } catch { }
@@ -5136,7 +5410,7 @@ function Set-WSUpdates {
         Set-WSRegistry -Path $au -Name 'AUOptions' -Type DWord -Value 1
         Set-WSRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' -Name 'DODownloadMode' -Type DWord -Value 0
         foreach ($svc in 'BITS', 'wuauserv', 'UsoSvc') {
-            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+            Set-WSServiceState -Name $svc -State Stopped
             Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
         }
         Remove-Item -Path "$env:windir\SoftwareDistribution\*" -Recurse -Force -ErrorAction SilentlyContinue
@@ -5158,7 +5432,7 @@ function Set-WSUpdates {
     Set-Service -Name BITS -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
     Set-Service -Name UsoSvc -StartupType Automatic -ErrorAction SilentlyContinue
-    Start-Service -Name UsoSvc -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name UsoSvc -State Running
     $medic = 'HKLM:\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc'
     if ((Get-ItemProperty -Path $medic -Name Start -ErrorAction SilentlyContinue).Start -ne 3) {
         Set-ItemProperty -Path $medic -Name Start -Type DWord -Value 3 -ErrorAction SilentlyContinue
@@ -5322,9 +5596,10 @@ function Test-WSDNSLatency {
 }
 
 function Set-WSNtpPool {
-    Start-Service w32time -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name w32time -State Running
     w32tm /config /update /manualpeerlist:"a.ntp.br,0x8 b.ntp.br,0x8 pool.ntp.org,0x8" /syncfromflags:MANUAL | Out-Null
-    Restart-Service w32time -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name w32time -State Stopped
+    Set-WSServiceState -Name w32time -State Running
     w32tm /resync | Out-Null
     Write-WSLog "Rel$([char]0x00F3)gio sincronizado com ntp.br e pool.ntp.org." -Level OK
 }
@@ -5343,9 +5618,9 @@ function Enable-WSSSHServer {
         Get-WindowsCapability -Name 'OpenSSH.Server*' -Online | Add-WindowsCapability -Online | Out-Null
     }
     Set-Service -Name sshd -StartupType Automatic
-    Start-Service -Name sshd
+    Set-WSServiceState -Name sshd -State Running
     Set-Service -Name ssh-agent -StartupType Automatic -ErrorAction SilentlyContinue
-    Start-Service -Name ssh-agent -ErrorAction SilentlyContinue
+    Set-WSServiceState -Name ssh-agent -State Running
     if (-not (Get-NetFirewallRule -Name 'sshd' -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
     } else {
@@ -5803,11 +6078,16 @@ function New-WSRestorePoint {
     param([string]$Description = 'WINSPEED')
     try {
         Write-WSLog "Criando ponto de restaura$([char]0x00E7)$([char]0x00E3)o..."
-        Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue
         $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
         Set-ItemProperty -Path $key -Name 'SystemRestorePointCreationFrequency' -Type DWord -Value 0 -Force
-        Checkpoint-Computer -Description $Description -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        # A copia de sombra pode nunca responder (disco com defeito, servico VSS preso)
+        Invoke-WSLimited -TimeoutSeconds 300 -Label "O ponto de restaura$([char]0x00E7)$([char]0x00E3)o" -ArgumentList $Description, "$env:SystemDrive\" -ScriptBlock {
+            param($Description, $Drive)
+            $ProgressPreference = 'SilentlyContinue'
+            Enable-ComputerRestore -Drive $Drive -ErrorAction SilentlyContinue
+            Checkpoint-Computer -Description $Description -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        } | Out-Null
         Write-WSLog "Ponto de restaura$([char]0x00E7)$([char]0x00E3)o criado." -Level OK
         return $true
     } catch {
@@ -6341,7 +6621,7 @@ function Install-WSPcHealthCheck {
         Remove-Item $msi -Force -ErrorAction SilentlyContinue
         throw "A assinatura do instalador da Verifica$([char]0x00E7)$([char]0x00E3)o de Integridade do PC n$([char]0x00E3)o confere."
     }
-    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
+    $p = Invoke-WSProcess -FilePath msiexec.exe -Arguments @('/i', "`"$msi`"", '/qn', '/norestart') -Label "O instalador da Verifica$([char]0x00E7)$([char]0x00E3)o de Integridade"
     Remove-Item $msi -Force -ErrorAction SilentlyContinue
     if ($p.ExitCode -notin 0, 3010, 1638) { throw "A instala$([char]0x00E7)$([char]0x00E3)o da Verifica$([char]0x00E7)$([char]0x00E3)o de Integridade do PC falhou (c$([char]0x00F3)digo $($p.ExitCode))." }
     if (-not (Test-WSPcHealthCheck)) { Write-WSLog "O instalador terminou (c$([char]0x00F3)digo $($p.ExitCode)), mas o app n$([char]0x00E3)o aparece como instalado." -Level WARN }
@@ -7585,6 +7865,7 @@ function Invoke-WSQuickOptimize {
         $freed = Invoke-WSCleanup -Keys $Cleanup
         return $freed
     } -OnComplete {
+        if ($sync.LastJobCancelled) { return }
         $freed = @($args[0])[-1]
         Show-WSMessage -Message ("Otimiza$([char]0x00E7)$([char]0x00E3)o conclu$([char]0x00ED)da! {0} liberados.`n`nReinicie o computador para que todas as mudan$([char]0x00E7)as tenham efeito." -f (Format-WSSize $freed)) -Title "WINSPEED" | Out-Null
         Update-WSHomeInfoAsync
@@ -7862,6 +8143,7 @@ function Build-WSTweaksPage {
             if ($answer -eq 'Yes') { $keys = @('TweakRestorePoint') + $keys }
         }
         Start-WSJob -Name "Aplicando $($keys.Count) ajuste(s)" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Invoke-WSTweaks -Keys $Keys } -OnComplete {
+            if ($sync.LastJobCancelled) { return }
             $msg = "Ajustes aplicados! Alguns s$([char]0x00F3) ter$([char]0x00E3)o efeito depois de reiniciar o computador."
             if (@($sync.SkippedTweaks).Count) { $msg += "`n`nN$([char]0x00E3)o aplicados, porque este PC tem pouca mem$([char]0x00F3)ria RAM para eles:`n  - " + (@($sync.SkippedTweaks) -join "`n  - ") }
             Show-WSMessage -Message $msg -Title "Ajustes" | Out-Null
@@ -8277,6 +8559,7 @@ function Build-WSRepairPage {
                 $keys = Get-WSChecked -Group features
                 if ($keys.Count -eq 0) { Show-WSMessage -Message "Selecione ao menos um recurso." | Out-Null; return }
                 Start-WSJob -Name "Instalando recursos do Windows" -Arguments @{ Keys = [string[]]$keys } -ScriptBlock { param($Keys) Install-WSFeatures -Keys $Keys } -OnComplete {
+                    if ($sync.LastJobCancelled) { return }
                     Show-WSMessage -Message "Recursos configurados. Reinicie o computador para concluir." -Title "Recursos" | Out-Null
                 } | Out-Null
             }))
@@ -10981,9 +11264,27 @@ function Update-WSUi {
         if ($sync.LogText.Length -gt 300000) { [void]$sync.LogText.Remove(0, $sync.LogText.Length - 200000) }
         $box.ScrollToEnd()
     }
-    # Barra de status
+    Update-WSStatusBar
+    Update-WSJobs
+    $cv = if ($sync.Busy -and -not $sync.Cancelling) { 'Visible' } else { 'Collapsed' }
+    if ($sync.UI.BtnCancelJob -and $sync.UI.BtnCancelJob.Visibility -ne $cv) { $sync.UI.BtnCancelJob.Visibility = $cv }
+    Update-WSRestartIndicator
+    if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
+    if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
+    if ($sync.SpeedRunning) { Update-WSSpeedGauge }
+    # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
+    if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
+}
+
+function Update-WSStatusBar {
     $st = $sync.Status
-    if ($sync.UI.StatusText.Text -ne $st.Text) { $sync.UI.StatusText.Text = $st.Text }
+    $text = [string]$st.Text
+    if ($sync.Busy -and $sync.BusySince) {
+        # O tempo correndo mostra que a tarefa esta viva, mesmo num passo demorado
+        $elapsed = (Get-Date) - $sync.BusySince
+        $text = "{0} - {1}:{2:00}" -f $text, [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds
+    }
+    if ($sync.UI.StatusText.Text -ne $text) { $sync.UI.StatusText.Text = $text }
     $bar = $sync.UI.StatusProgress
     if ($st.Percent -eq -2 -or ($st.State -ne 'busy' -and -not $sync.Busy)) {
         $bar.Visibility = 'Collapsed'
@@ -10996,15 +11297,6 @@ function Update-WSUi {
         $sync.UI.StatusDot.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, $dot)
         $sync.LastDot = $dot
     }
-    Update-WSJobs
-    $cv = if ($sync.Busy -and -not $sync.Cancelling) { 'Visible' } else { 'Collapsed' }
-    if ($sync.UI.BtnCancelJob -and $sync.UI.BtnCancelJob.Visibility -ne $cv) { $sync.UI.BtnCancelJob.Visibility = $cv }
-    Update-WSRestartIndicator
-    if ($sync.HealthStale -and $sync.CurrentPage -eq 'Home' -and -not $sync.Busy) { $sync.HealthStale = $false; Update-WSHealthAsync }
-    if ($sync.StalePages -and $sync.StalePages.Count -gt 0 -and -not $sync.Busy) { Update-WSStalePage -Name $sync.CurrentPage }
-    if ($sync.SpeedRunning) { Update-WSSpeedGauge }
-    # Salva a selecao do usuario quando ela muda (no maximo a cada 2 segundos)
-    if (-not $sync.LastSelSave -or ((Get-Date) - $sync.LastSelSave).TotalSeconds -ge 2) { $sync.LastSelSave = Get-Date; Save-WSAutoSelection }
 }
 
 # ---------------------------------------------------- Reiniciar/desligar ----
@@ -11232,8 +11524,13 @@ function Initialize-WSWindow {
     $sync.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
     $sync.Timer.Add_Tick({
             # Resolucao, escala ou barra de tarefas mudou com a janela aberta
-            if ($sync.WorkArea -ne [System.Windows.SystemParameters]::WorkArea) { Set-WSWindowFit }
-            try { Update-WSUi } catch { Write-Host "Erro no temporizador: $($_.Exception.Message)" -ForegroundColor Red }
+            try {
+                if ($sync.WorkArea -ne [System.Windows.SystemParameters]::WorkArea) { Set-WSWindowFit }
+                Update-WSUi
+            } catch {
+                $e = $_.Exception.Message
+                if ($sync.LastTimerError -ne $e) { $sync.LastTimerError = $e; Write-WSLog "Erro no temporizador: $e" -Level ERROR }
+            }
         })
 
     # Atalhos de teclado: Ctrl+F pesquisa, F5 recarrega informacoes
@@ -15580,7 +15877,7 @@ $sync.configs.tweaks = @'
       }
     ],
     "invokeScript": [
-      "if (-not (Get-ComputerRestorePoint)) {\n    Enable-ComputerRestore -Drive $Env:SystemDrive\n}\n\nCheckpoint-Computer -Description \"Ponto de restauracao criado pelo WINSPEED\" -RestorePointType MODIFY_SETTINGS\nWrite-Host \"System Restore Point Created Successfully\" -ForegroundColor Green"
+      "[void](New-WSRestorePoint -Description \"Ponto de restauracao criado pelo WINSPEED\")"
     ]
   },
   "TweakDeleteTempFiles": {
@@ -15853,7 +16150,7 @@ $sync.configs.tweaks = @'
     "description": "Executa a Limpeza de Disco no C: e remove arquivos de atualiza\u00e7\u00f5es antigas. Pode demorar.",
     "category": "essencial",
     "invokeScript": [
-      "cleanmgr.exe /d C: /VERYLOWDISK\nDism.exe /online /Cleanup-Image /StartComponentCleanup /ResetBase"
+      "# O cleanmgr termina com uma janela que espera um clique: parado, ele e fechado\n[void](Invoke-WSProcess -FilePath cleanmgr.exe -Arguments '/d', $Env:SystemDrive, '/VERYLOWDISK' -WindowStyle Normal -IdleSeconds 60 -Only -Quiet -Label 'Limpeza de Disco')\n[void](Invoke-WSProcess -FilePath dism.exe -Arguments '/online', '/Cleanup-Image', '/StartComponentCleanup', '/ResetBase' -IdleSeconds 0 -Label 'DISM')"
     ]
   },
   "TweakEndTaskOnTaskbar": {
@@ -15910,7 +16207,7 @@ $sync.configs.tweaks = @'
     "description": "Remove o painel de Widgets (not\u00edcias e clima) da barra de tarefas.",
     "category": "essencial",
     "invokeScript": [
-      "# Sometimes if you dont stop the Widgets process the removal may fail\n\nGet-Process *Widget* | Stop-Process\nGet-AppxPackage Microsoft.WidgetsPlatformRuntime -AllUsers | Remove-AppxPackage -AllUsers\nGet-AppxPackage MicrosoftWindows.Client.WebExperience -AllUsers | Remove-AppxPackage -AllUsers\n\nInvoke-WSExplorerUpdate -action \"restart\"\nWrite-Host \"Removed widgets\""
+      "# Sometimes if you dont stop the Widgets process the removal may fail\n\nGet-Process *Widget* | Stop-Process -Force -ErrorAction SilentlyContinue\nRemove-WSAppx -Name Microsoft.WidgetsPlatformRuntime\nRemove-WSAppx -Name MicrosoftWindows.Client.WebExperience\n\nInvoke-WSExplorerUpdate -action \"restart\"\nWrite-Host \"Removed widgets\""
     ]
   },
   "TweakServices": {
@@ -16810,7 +17107,7 @@ $sync.configs.tweaks = @'
       }
     ],
     "invokeScript": [
-      "Set-WSRegistry -Name EnablePrefetcher -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Type DWord -Value 3\n# Ao iniciar, o SysMain pode trocar ou apagar o EnablePrefetcher: por isso ele nao entra na conferencia\nSet-WSService -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain -ErrorAction SilentlyContinue"
+      "Set-WSRegistry -Name EnablePrefetcher -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Type DWord -Value 3\n# Ao iniciar, o SysMain pode trocar ou apagar o EnablePrefetcher: por isso ele nao entra na conferencia\nSet-WSService -Name SysMain -StartupType Automatic\nSet-WSServiceState -Name SysMain -State Running"
     ]
   },
   "TweakDiskPower": {
@@ -17001,7 +17298,7 @@ $sync.configs.tweaks = @'
     "description": "Bloqueia, via arquivo hosts, conex\u00f5es com servidores de ativa\u00e7\u00e3o e telemetria da Adobe. Cr\u00e9dito: Ruddernation-Designs.",
     "category": "avancado",
     "invokeScript": [
-      "$hostsUrl = Invoke-RestMethod -Uri https://github.com/Ruddernation-Designs/Adobe-URL-Block-List/raw/refs/heads/master/hosts\nAdd-Content -Path \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" -Value $hostsUrl\n\nipconfig /flushdns\nWrite-Host 'Added Adobe url block list from host file'"
+      "$hostsUrl = Invoke-RestMethod -Uri https://github.com/Ruddernation-Designs/Adobe-URL-Block-List/raw/refs/heads/master/hosts -TimeoutSec 30\nAdd-Content -Path \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" -Value $hostsUrl\n\nipconfig /flushdns\nWrite-Host 'Added Adobe url block list from host file'"
     ],
     "undoScript": [
       "Set-Content \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\" (\n    (Get-Content \"$Env:SystemRoot\\System32\\drivers\\etc\\hosts\") -join \"`n\" -replace '(?s)#New Ver.*', ''\n)\n\nipconfig /flushdns\nWrite-Host 'Removed Adobe url block list from host file'"
@@ -17150,7 +17447,7 @@ $sync.configs.tweaks = @'
       }
     ],
     "invokeScript": [
-      "$Appx = (Get-AppxPackage MicrosoftWindows.Client.CoreAI).PackageFullName\n$Sid = (Get-LocalUser $Env:UserName).Sid.Value\n\nNew-Item \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\EndOfLife\\$Sid\\$Appx\" -Force\n\nGet-AppxPackage -AllUsers \"*Copilot*\" | Remove-AppxPackage -AllUsers\nwinget uninstall -e --name \"Copilot\" --silent --force --accept-source-agreements 2>$null\nGet-AppxPackage -AllUsers Microsoft.MicrosoftOfficeHub | Remove-AppxPackage -AllUsers\n\nif ($Appx) {\n    Remove-AppxPackage $Appx\n}\n\n# WSAIFabricSvc only exists on some Windows 11 builds; without the guard a\n# missing service aborts the rest of this script block and Recall stays enabled\nif (Get-Service -Name WSAIFabricSvc -ErrorAction SilentlyContinue) {\n    Set-Service -Name WSAIFabricSvc -StartupType Disabled\n}\n# Store/MSIX PowerShell 7 can hang or fail COM activation in DISM.\n$RecallCommand = {\n    Disable-WindowsOptionalFeature -FeatureName Recall -Online -NoRestart -ErrorAction Stop | Out-Null\n}\n$RecallOutput = powershell.exe -NoProfile -NonInteractive -Command $RecallCommand 2>&1\nif ($LASTEXITCODE -ne 0) {\n    throw \"Failed to disable Recall (exit code $LASTEXITCODE): $(($RecallOutput | Out-String).Trim())\"\n}\n$RecallOutput | ForEach-Object { Write-Host $_ }\n\nWrite-Host \"Windows AI Disabled\""
+      "$Appx = (Get-AppxPackage MicrosoftWindows.Client.CoreAI).PackageFullName\n$Sid = (Get-LocalUser $Env:UserName).Sid.Value\n\nNew-Item \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\EndOfLife\\$Sid\\$Appx\" -Force\n\nRemove-WSAppx -Name Copilot\nif (Test-WSWinget) {\n    [void](Invoke-WSPackageTool -FilePath winget.exe -Arguments 'uninstall', '--name', 'Copilot', '--exact', '--silent', '--force', '--accept-source-agreements', '--disable-interactivity')\n}\nRemove-WSAppx -Name Microsoft.MicrosoftOfficeHub\n\nif ($Appx) {\n    Remove-WSAppx -Name MicrosoftWindows.Client.CoreAI\n}\n\n# WSAIFabricSvc only exists on some Windows 11 builds; without the guard a\n# missing service aborts the rest of this script block and Recall stays enabled\nif (Get-Service -Name WSAIFabricSvc -ErrorAction SilentlyContinue) {\n    Set-Service -Name WSAIFabricSvc -StartupType Disabled\n}\n# Store/MSIX PowerShell 7 can hang or fail COM activation in DISM.\n$RecallCommand = {\n    Disable-WindowsOptionalFeature -FeatureName Recall -Online -NoRestart -ErrorAction Stop | Out-Null\n}\n$RecallOutput = powershell.exe -NoProfile -NonInteractive -Command $RecallCommand 2>&1\nif ($LASTEXITCODE -ne 0) {\n    throw \"Failed to disable Recall (exit code $LASTEXITCODE): $(($RecallOutput | Out-String).Trim())\"\n}\n$RecallOutput | ForEach-Object { Write-Host $_ }\n\nWrite-Host \"Windows AI Disabled\""
     ]
   },
   "TweakHiber": {
@@ -17192,10 +17489,10 @@ $sync.configs.tweaks = @'
       }
     ],
     "invokeScript": [
-      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Disabled' -and $search.Status -ne 'Stopped') {\n        Stop-Service -Name WSearch -Force -ErrorAction Stop\n      }"
+      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Disabled' -and $search.Status -ne 'Stopped') {\n        Set-WSServiceState -Name WSearch -State Stopped\n      }"
     ],
     "undoScript": [
-      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Automatic' -and $search.Status -ne 'Running') {\n        Start-Service -Name WSearch -ErrorAction Stop\n      }"
+      "$search = Get-Service -Name WSearch -ErrorAction SilentlyContinue\n      if ($search -and $search.StartType -eq 'Automatic' -and $search.Status -ne 'Running') {\n        Set-WSServiceState -Name WSearch -State Running\n      }"
     ]
   },
   "TweakDisableNotifications": {
@@ -17661,10 +17958,10 @@ $sync.configs.tweaks = @'
     "description": "Desinstala o Edge usando o desinstalador oficial. Alguns recursos do Windows que dependem do Edge podem deixar de funcionar.",
     "category": "avancado",
     "invokeScript": [
-      "$EdgeAppDir = \"$Env:ProgramFiles (x86)\\Microsoft\\Edge\\Application\"\n$Path = $null\nif (Test-Path -LiteralPath $EdgeAppDir -ErrorAction Stop) {\n    $InstallerPattern = Join-Path $EdgeAppDir \"*\\Installer\\setup.exe\"\n    if (Test-Path -Path $InstallerPattern -ErrorAction Stop) {\n        $Path = Resolve-Path -Path $InstallerPattern -ErrorAction Stop | Select-Object -Last 1\n    }\n}\n\nif ($Path) {\n    New-Item -Path \"$Env:SystemRoot\\SystemApps\\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\\MicrosoftEdge.exe\" -Force\n    Start-Process -FilePath $Path -ArgumentList \"--uninstall --system-level --force-uninstall --delete-profile\" -Wait\n    Write-Host \"Microsoft Edge was removed\"\n} else {\n    Write-Host \"Microsoft Edge is not installed\"\n}"
+      "$EdgeAppDir = \"$Env:ProgramFiles (x86)\\Microsoft\\Edge\\Application\"\n$Path = $null\nif (Test-Path -LiteralPath $EdgeAppDir -ErrorAction Stop) {\n    $InstallerPattern = Join-Path $EdgeAppDir \"*\\Installer\\setup.exe\"\n    if (Test-Path -Path $InstallerPattern -ErrorAction Stop) {\n        $Path = Resolve-Path -Path $InstallerPattern -ErrorAction Stop | Select-Object -Last 1\n    }\n}\n\nif ($Path) {\n    New-Item -Path \"$Env:SystemRoot\\SystemApps\\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\\MicrosoftEdge.exe\" -Force\n    [void](Invoke-WSProcess -FilePath $Path -Arguments '--uninstall', '--system-level', '--force-uninstall', '--delete-profile' -IdleSeconds 300 -Label 'Microsoft Edge')\n    Write-Host \"Microsoft Edge was removed\"\n} else {\n    Write-Host \"Microsoft Edge is not installed\"\n}"
     ],
     "undoScript": [
-      "Write-Host \"Installing Microsoft Edge...\"\nwinget install Microsoft.Edge --source winget"
+      "Write-Host \"Installing Microsoft Edge...\"\nif (Install-WSWinget) { [void](Invoke-WSWingetPackage -Action install -Id Microsoft.Edge) }"
     ]
   },
   "TweakRemoveOneDrive": {
@@ -17672,10 +17969,10 @@ $sync.configs.tweaks = @'
     "description": "Desinstala o OneDrive protegendo seus arquivos locais durante o processo.",
     "category": "avancado",
     "invokeScript": [
-      "$OneDriveSetupPath = $null\n$OneDriveStagingDir = $null\nif (-not [string]::IsNullOrWhiteSpace($Env:SystemRoot)) {\n    $OneDriveSetupPath = @(\n        (Join-Path $Env:SystemRoot \"System32\\OneDriveSetup.exe\"),\n        (Join-Path $Env:SystemRoot \"SysWOW64\\OneDriveSetup.exe\")\n    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1\n}\n\ntry {\n    if (-not $OneDriveSetupPath -and -not [string]::IsNullOrWhiteSpace($Env:SystemRoot) -and -not [string]::IsNullOrWhiteSpace($Env:LocalAppData)) {\n        $PerUserOneDriveRoot = Join-Path $Env:LocalAppData \"Microsoft\\OneDrive\"\n        if (Test-Path -LiteralPath $PerUserOneDriveRoot -PathType Container) {\n            $PerUserCandidates = @(Get-ChildItem -LiteralPath $PerUserOneDriveRoot -Directory -ErrorAction SilentlyContinue |\n                Where-Object { $v = $null; [version]::TryParse($_.Name, [ref]$v) } |\n                Sort-Object { [version]$_.Name } -Descending |\n                ForEach-Object { Join-Path $_.FullName \"OneDriveSetup.exe\" } |\n                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })\n\n            if ($PerUserCandidates.Count -gt 0) {\n                $OneDriveStagingDir = Join-Path $Env:SystemRoot (\"Temp\\WINSPEED_OneDriveSetup_\" + [guid]::NewGuid().ToString('N'))\n                [System.IO.Directory]::CreateDirectory($OneDriveStagingDir) | Out-Null\n                $StagingAcl = [System.Security.AccessControl.DirectorySecurity]::new()\n                $StagingAcl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access)\n                Set-Acl -LiteralPath $OneDriveStagingDir -AclObject $StagingAcl -ErrorAction Stop\n\n                $StagedSetupPath = Join-Path $OneDriveStagingDir \"OneDriveSetup.exe\"\n                foreach ($Candidate in $PerUserCandidates) {\n                    try {\n                        Copy-Item -LiteralPath $Candidate -Destination $StagedSetupPath -Force -ErrorAction Stop\n                        $sig = Get-AuthenticodeSignature -LiteralPath $StagedSetupPath -ErrorAction SilentlyContinue\n                        if ($sig -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match '(^|,\\s*)CN=Microsoft Corporation(,|$)') {\n                            $OneDriveSetupPath = $StagedSetupPath\n                            break\n                        }\n                    } catch {\n                        Write-Warning \"Skipping OneDrive uninstaller candidate '$Candidate': $($_.Exception.Message)\"\n                    }\n                    if (Test-Path -LiteralPath $StagedSetupPath -PathType Leaf) {\n                        try {\n                            [System.IO.File]::SetAttributes($StagedSetupPath, [System.IO.FileAttributes]::Normal)\n                            [System.IO.File]::Delete($StagedSetupPath)\n                        } catch { }\n                    }\n                }\n            }\n        }\n    }\n\n    if ($OneDriveSetupPath) {\n        $OneDrivePath = $Env:OneDrive\n        $OneDriveFolderExists = -not [string]::IsNullOrWhiteSpace($OneDrivePath) -and (Test-Path -LiteralPath $OneDrivePath -PathType Container -ErrorAction Stop)\n\n        if ($OneDriveFolderExists) {\n            $OneDriveAcl = Get-Acl -LiteralPath $OneDrivePath -ErrorAction Stop\n        } else {\n            Write-Host \"OneDrive folder is already absent; skipping folder permissions and cleanup.\"\n        }\n\n        try {\n            if ($OneDriveFolderExists) {\n                # Protect user files while the uninstaller runs.\n                icacls $OneDrivePath /deny \"*S-1-5-32-544:(D,DC)\"\n                if ($LASTEXITCODE -ne 0) { throw \"Unable to protect the OneDrive folder (icacls exit code $LASTEXITCODE).\" }\n            }\n\n            Write-Host \"Uninstalling OneDrive...\"\n            Start-Process -FilePath $OneDriveSetupPath -ArgumentList '/uninstall' -Wait -ErrorAction Stop\n\n            # Some of OneDrive files use explorer, and OneDrive uses FileCoAuth\n            Write-Host \"Removing leftover OneDrive Files...\"\n\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'FileCoAuth' -ErrorAction Stop | Stop-Process -ErrorAction Stop\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'Explorer' -ErrorAction Stop | Stop-Process -ErrorAction Stop\n\n            $OneDriveLeftovers = @(\"$Env:LocalAppData\\Microsoft\\OneDrive\", \"$Env:ProgramData\\Microsoft OneDrive\")\n            foreach ($LeftoverPath in $OneDriveLeftovers) {\n                if (Test-Path -LiteralPath $LeftoverPath -ErrorAction Stop) {\n                    Remove-Item -LiteralPath $LeftoverPath -Recurse -Force -ErrorAction Stop\n                }\n            }\n        } finally {\n            if ($OneDriveFolderExists) {\n                # Restore access even when uninstall or leftover cleanup fails.\n                Set-Acl -LiteralPath $OneDrivePath -AclObject $OneDriveAcl -ErrorAction Stop\n            }\n        }\n\n        if ($OneDriveFolderExists -and -not (Get-ChildItem -LiteralPath $OneDrivePath -Force -ErrorAction Stop)) {\n            # Refuse to delete if files appeared after the emptiness check.\n            [System.IO.Directory]::Delete($OneDrivePath, $false)\n            [Environment]::SetEnvironmentVariable('OneDrive', $null, 'User')\n        }\n    } else {\n        Write-Host \"OneDriveSetup.exe not found; skipping uninstaller and leftover cleanup.\"\n    }\n} finally {\n    if ($OneDriveStagingDir -and (Test-Path -LiteralPath $OneDriveStagingDir -PathType Container)) {\n        try {\n            foreach ($StagedEntry in [System.IO.Directory]::EnumerateFiles($OneDriveStagingDir, '*', [System.IO.SearchOption]::AllDirectories)) {\n                [System.IO.File]::SetAttributes($StagedEntry, [System.IO.FileAttributes]::Normal)\n            }\n            [System.IO.Directory]::Delete($OneDriveStagingDir, $true)\n        } catch {\n            Write-Warning \"Unable to remove temporary OneDrive staging directory '$OneDriveStagingDir': $($_.Exception.Message)\"\n        }\n    }\n}\n\n# OneSyncSvc is a per-user template; Get-Service only exposes user instances.\n# Skip the operation if this Windows installation has no template.\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Disabled\n}"
+      "$OneDriveSetupPath = $null\n$OneDriveStagingDir = $null\nif (-not [string]::IsNullOrWhiteSpace($Env:SystemRoot)) {\n    $OneDriveSetupPath = @(\n        (Join-Path $Env:SystemRoot \"System32\\OneDriveSetup.exe\"),\n        (Join-Path $Env:SystemRoot \"SysWOW64\\OneDriveSetup.exe\")\n    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1\n}\n\ntry {\n    if (-not $OneDriveSetupPath -and -not [string]::IsNullOrWhiteSpace($Env:SystemRoot) -and -not [string]::IsNullOrWhiteSpace($Env:LocalAppData)) {\n        $PerUserOneDriveRoot = Join-Path $Env:LocalAppData \"Microsoft\\OneDrive\"\n        if (Test-Path -LiteralPath $PerUserOneDriveRoot -PathType Container) {\n            $PerUserCandidates = @(Get-ChildItem -LiteralPath $PerUserOneDriveRoot -Directory -ErrorAction SilentlyContinue |\n                Where-Object { $v = $null; [version]::TryParse($_.Name, [ref]$v) } |\n                Sort-Object { [version]$_.Name } -Descending |\n                ForEach-Object { Join-Path $_.FullName \"OneDriveSetup.exe\" } |\n                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })\n\n            if ($PerUserCandidates.Count -gt 0) {\n                $OneDriveStagingDir = Join-Path $Env:SystemRoot (\"Temp\\WINSPEED_OneDriveSetup_\" + [guid]::NewGuid().ToString('N'))\n                [System.IO.Directory]::CreateDirectory($OneDriveStagingDir) | Out-Null\n                $StagingAcl = [System.Security.AccessControl.DirectorySecurity]::new()\n                $StagingAcl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access)\n                Set-Acl -LiteralPath $OneDriveStagingDir -AclObject $StagingAcl -ErrorAction Stop\n\n                $StagedSetupPath = Join-Path $OneDriveStagingDir \"OneDriveSetup.exe\"\n                foreach ($Candidate in $PerUserCandidates) {\n                    try {\n                        Copy-Item -LiteralPath $Candidate -Destination $StagedSetupPath -Force -ErrorAction Stop\n                        $sig = Get-AuthenticodeSignature -LiteralPath $StagedSetupPath -ErrorAction SilentlyContinue\n                        if ($sig -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match '(^|,\\s*)CN=Microsoft Corporation(,|$)') {\n                            $OneDriveSetupPath = $StagedSetupPath\n                            break\n                        }\n                    } catch {\n                        Write-Warning \"Skipping OneDrive uninstaller candidate '$Candidate': $($_.Exception.Message)\"\n                    }\n                    if (Test-Path -LiteralPath $StagedSetupPath -PathType Leaf) {\n                        try {\n                            [System.IO.File]::SetAttributes($StagedSetupPath, [System.IO.FileAttributes]::Normal)\n                            [System.IO.File]::Delete($StagedSetupPath)\n                        } catch { }\n                    }\n                }\n            }\n        }\n    }\n\n    if ($OneDriveSetupPath) {\n        $OneDrivePath = $Env:OneDrive\n        $OneDriveFolderExists = -not [string]::IsNullOrWhiteSpace($OneDrivePath) -and (Test-Path -LiteralPath $OneDrivePath -PathType Container -ErrorAction Stop)\n\n        if ($OneDriveFolderExists) {\n            $OneDriveAcl = Get-Acl -LiteralPath $OneDrivePath -ErrorAction Stop\n        } else {\n            Write-Host \"OneDrive folder is already absent; skipping folder permissions and cleanup.\"\n        }\n\n        try {\n            if ($OneDriveFolderExists) {\n                # Protect user files while the uninstaller runs.\n                icacls $OneDrivePath /deny \"*S-1-5-32-544:(D,DC)\"\n                if ($LASTEXITCODE -ne 0) { throw \"Unable to protect the OneDrive folder (icacls exit code $LASTEXITCODE).\" }\n            }\n\n            Write-Host \"Uninstalling OneDrive...\"\n            [void](Invoke-WSProcess -FilePath $OneDriveSetupPath -Arguments '/uninstall' -IdleSeconds 300 -Label 'OneDrive')\n\n            # Some of OneDrive files use explorer, and OneDrive uses FileCoAuth\n            Write-Host \"Removing leftover OneDrive Files...\"\n\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'FileCoAuth' -ErrorAction Stop | Stop-Process -Force -ErrorAction Stop\n            Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'Explorer' -ErrorAction Stop | Stop-Process -Force -ErrorAction Stop\n\n            $OneDriveLeftovers = @(\"$Env:LocalAppData\\Microsoft\\OneDrive\", \"$Env:ProgramData\\Microsoft OneDrive\")\n            foreach ($LeftoverPath in $OneDriveLeftovers) {\n                if (Test-Path -LiteralPath $LeftoverPath -ErrorAction Stop) {\n                    Remove-Item -LiteralPath $LeftoverPath -Recurse -Force -ErrorAction Stop\n                }\n            }\n        } finally {\n            if ($OneDriveFolderExists) {\n                # Restore access even when uninstall or leftover cleanup fails.\n                Set-Acl -LiteralPath $OneDrivePath -AclObject $OneDriveAcl -ErrorAction Stop\n            }\n        }\n\n        if ($OneDriveFolderExists -and -not (Get-ChildItem -LiteralPath $OneDrivePath -Force -ErrorAction Stop)) {\n            # Refuse to delete if files appeared after the emptiness check.\n            [System.IO.Directory]::Delete($OneDrivePath, $false)\n            [Environment]::SetEnvironmentVariable('OneDrive', $null, 'User')\n        }\n    } else {\n        Write-Host \"OneDriveSetup.exe not found; skipping uninstaller and leftover cleanup.\"\n    }\n} finally {\n    if ($OneDriveStagingDir -and (Test-Path -LiteralPath $OneDriveStagingDir -PathType Container)) {\n        try {\n            foreach ($StagedEntry in [System.IO.Directory]::EnumerateFiles($OneDriveStagingDir, '*', [System.IO.SearchOption]::AllDirectories)) {\n                [System.IO.File]::SetAttributes($StagedEntry, [System.IO.FileAttributes]::Normal)\n            }\n            [System.IO.Directory]::Delete($OneDriveStagingDir, $true)\n        } catch {\n            Write-Warning \"Unable to remove temporary OneDrive staging directory '$OneDriveStagingDir': $($_.Exception.Message)\"\n        }\n    }\n}\n\n# OneSyncSvc is a per-user template; Get-Service only exposes user instances.\n# Skip the operation if this Windows installation has no template.\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Disabled\n}"
     ],
     "undoScript": [
-      "Write-Host \"Installing OneDrive\"\nwinget install Microsoft.Onedrive --source winget\n\n# Enable OneSyncSvc when the per-user service template exists\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Automatic\n}"
+      "Write-Host \"Installing OneDrive\"\nif (Install-WSWinget) { [void](Invoke-WSWingetPackage -Action install -Id Microsoft.OneDrive) }\n\n# Enable OneSyncSvc when the per-user service template exists\nif (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\OneSyncSvc') {\n    Set-Service -Name OneSyncSvc -StartupType Automatic\n}"
     ]
   }
 }
@@ -18422,11 +18719,16 @@ if (-not $env:WS_TESTE) {
     } catch { }
 }
 Start-WSPendingRebootCheck
+Start-WSConsoleWriter
 $sync.Timer.Start()
 [void]$window.ShowDialog()
 
 # Encerramento
 $sync.Timer.Stop()
-foreach ($job in @($sync.Jobs)) { try { $job.PowerShell.Stop(); $job.PowerShell.Dispose() } catch { } }
-try { $sync.RunspacePool.Close(); $sync.RunspacePool.Dispose() } catch { }
+# Sem esperar: uma tarefa presa num comando do Windows deixava o terminal aberto para sempre
+foreach ($job in @($sync.Jobs)) { try { [void]$job.PowerShell.BeginStop($null, $null) } catch { } }
+$end = (Get-Date).AddSeconds(3)
+while (@($sync.Jobs | Where-Object { -not $_.Handle.IsCompleted }).Count -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+foreach ($pool in $sync.RunspacePool, $sync.JobPool) { try { [void]$pool.BeginClose($null, $null) } catch { } }
+$sync.ConsoleQueue = $null
 Write-Host "WINSPEED encerrado. At$([char]0x00E9) logo!" -ForegroundColor Cyan
